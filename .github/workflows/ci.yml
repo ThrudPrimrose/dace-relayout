@@ -36,6 +36,6 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y ninja-build libopenmpi-dev openmpi-bin
       - run: uv sync --locked --extra mpi
       # Pack / unpack of every layout case around an Alltoall, and OMEN SSE end to end (laid out and not).
-      - run: mpirun -n 2 --oversubscribe .venv/bin/python -m pytest -q -rfEs -m mpi tests
+      - run: mpirun -n 2 --oversubscribe .venv/bin/python -m pytest -q -rfEs --with-mpi -m mpi tests
         env:
           OMP_NUM_THREADS: "1"
