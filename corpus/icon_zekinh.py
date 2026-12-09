@@ -24,10 +24,10 @@ Two families of global layout decision are exposed, both transparent (the permut
 indirection's nested SDFG, so every candidate reproduces the oracle -- the sweep only picks the
 physical layout):
 
-  * the GATHERED field ``z_kin_hor_e`` -- ``[NB, NLEV, NPROMA]`` orderings (ICON's blocked
-    ``(nblock, nlev, nproma)`` Fortran default vs level-contiguous / vertical-first, etc.). The permute
-    carries through the double indirection because the whole gather lives in a nested SDFG whose
-    memlets are permuted with the field.
+  * the GATHERED field ``z_kin_hor_e`` -- ``[NB, NLEV, NPROMA]`` orderings (C-order listing of
+    ICON's blocked Fortran ``(nproma, nlev, nblocks)`` vs level-contiguous / vertical-first, etc.). The
+    permute carries through the double indirection because the whole gather lives in a nested SDFG
+    whose memlets are permuted with the field.
   * the CONNECTIVITY tables ``edge_idx`` / ``edge_blk`` -- ``[NB, NPROMA, 3]`` orderings (which of the
     block / in-block / stencil-arm axes is contiguous). These are read by affine subscripts, so every
     permutation carries like e6's ``cell_idx`` / ``vert_idx``.

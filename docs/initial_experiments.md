@@ -76,7 +76,8 @@ Derivations:
 - **Recursive-doubling allreduce.** `h` reduce-scatter and `h` allgather steps; each step moves `n` bytes
   on the critical path, and every step has a send and a receive, hence `2 h` messages.
 - **Ring allgather.** `P - 1` contributions cross the critical path, in `h` pipelined rounds; `h` messages
-  are charged, one per round.
+  are charged, one per round. This is a hypothesis: a ring needs `P - 1` steps, and the installed
+  library may use a different algorithm; `H` sensitivity is tested, not assumed.
 - **All-to-all.** Every rank sends to and receives from `P - 1` peers, giving `P - 1` sequential
   destination steps and two messages per step. Only the bytes to the other ranks count, `(P - 1) n / P`.
 
