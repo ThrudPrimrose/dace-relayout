@@ -1,4 +1,5 @@
 # Copyright 2019-2026 ETH Zurich and the DaCe authors. All rights reserved.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """k17 brute-force k-nearest-neighbour (1-NN) -- the layout+tiling witness over an argmin reduction.
 
 For each query point, scan every reference point and keep the nearest::

@@ -1,4 +1,5 @@
 # Copyright 2019-2026 ETH Zurich and the DaCe authors. All rights reserved.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """k15 row-store vs column-store -- aggregate columns of an (N, C) table.
 
     out[c] = sum_i T[i, c]     (a filter+sum scan, the canonical analytics access)

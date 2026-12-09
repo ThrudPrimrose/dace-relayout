@@ -1,4 +1,5 @@
 # Copyright 2019-2026 ETH Zurich and the DaCe authors. All rights reserved.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """k11 batched tridiagonal (Thomas) -- interleaved vs system-major coefficient layout.
 
 Solve NB independent K-point tridiagonal systems (a,b,c | d) -- the ICON implicit vertical-diffusion

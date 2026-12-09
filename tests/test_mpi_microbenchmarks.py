@@ -64,6 +64,7 @@ def test_a_real_ping_pong_carries_the_payload_back() -> None:
     np.testing.assert_array_equal(receive.view(np.uint8), np.full(64, expected, dtype=np.uint8))
 
 
+@pytest.mark.mpi
 def test_a_corrupted_payload_fails_on_every_rank() -> None:
     comm = comm_or_skip()
     if comm.Get_size() != 2:
@@ -72,5 +73,5 @@ def test_a_corrupted_payload_fails_on_every_rank() -> None:
     send, receive = module.operation_buffers("pingpong", 64, 2, comm.Get_rank())
     module.call_operation("pingpong", comm, send, receive)
     if comm.Get_rank() == 1:
-        receive[:] = 0
+        receive[:] = 9
     assert not module.check_result("pingpong", comm, send, receive, 64)

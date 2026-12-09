@@ -1,4 +1,5 @@
 # Copyright 2019-2026 ETH Zurich and the DaCe authors. All rights reserved.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """k07 ICON semi-structured stencil -- vertical-first vs horizontal-first as a global Permute.
 
 A 3D field ``A[NI, NJ, NK]`` (two horizontal grid axes I, J and a vertical / level axis K) is swept

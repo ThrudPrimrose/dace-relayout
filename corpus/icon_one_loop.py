@@ -1,4 +1,5 @@
 # Copyright 2019-2026 ETH Zurich and the DaCe authors. All rights reserved.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """icon_one_loop -- ICON velocity one-loop vertical block stencil (multi-output, vertical backref).
 
 A single ICON velocity ``one_loop`` sweep over a 3D field ``[NB, NLEV, NPROMA]`` (block index ``jb``,

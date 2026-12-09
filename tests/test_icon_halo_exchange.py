@@ -63,3 +63,13 @@ def test_repeated_sources_arrive_once() -> None:
     for exchange in exchanges.values():
         for cells in exchange.recv.values():
             assert len(cells) == len(set(cells))
+
+
+def test_reversed_table_keeps_the_same_wire_bytes() -> None:
+    module = halo()
+    _, blocked = module.make_mesh(9, 4, seed=4, mode="blocked")
+    _, reversed_table = module.make_mesh(9, 4, seed=4, mode="reversed")
+    owner = np.array([0] * 5 + [1] * 4)
+    assert module.payload_bytes(module.derive_exchange(blocked, owner)[0].counts, 4) == module.payload_bytes(
+        module.derive_exchange(reversed_table, owner)[0].counts, 4
+    )

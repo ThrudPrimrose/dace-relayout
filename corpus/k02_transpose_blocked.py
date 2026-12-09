@@ -1,4 +1,5 @@
 # Copyright 2019-2026 ETH Zurich and the DaCe authors. All rights reserved.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """k02 blocked transpose -- the Block/Permute witness (out-of-place 2D transpose).
 
     B[j, i] = A[i, j]        (out-of-place transpose)

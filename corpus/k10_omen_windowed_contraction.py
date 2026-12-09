@@ -1,4 +1,5 @@
 # Copyright 2019-2026 ETH Zurich and the DaCe authors. All rights reserved.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """k10 OMEN SSE windowed batched contraction -- the cross-phase Permute witness (complex128).
 
 Two phases share a tensor ``G`` of small ``M x M`` complex blocks indexed by an atom axis ``NA`` and

@@ -153,16 +153,6 @@ def measure_operation(
     calls = 1 if one <= 0 else max(1, min(max_calls, math.ceil(sample_seconds / one)))
     comm.Barrier()
 
-    # A coarse Wtime can quantize a fast batch to zero; grow the batch until the elapsed time
-    # is positive (or the cap is hit) so no zero sample reaches the analysis.
-    probed = 0.0
-    while calls < max_calls:
-        probed = sample_time(comm, calls, run) * calls
-        if probed > 0:
-            break
-        calls = min(max_calls, calls * 10 + 1)
-    comm.Barrier()
-
     samples = [sample_time(comm, calls, run) for _ in range(repeats)]
     timing = Timing(tuple(float(value) for value in samples))
     # Below the timer resolution the true time is unknowable; report the resolution itself so no

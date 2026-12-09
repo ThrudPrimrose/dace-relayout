@@ -7,8 +7,6 @@ Standalone drivers for the first experimental slice, plus `icon_halo_exchange.py
 communication experiments build on. Each driver prints a Markdown summary and writes JSON
 with the raw repetitions; driver JSON records carry `"kind": "measured"` or `"kind": "fitted"`.
 The analysis and measurement protocol are in [docs/initial_experiments.md](../../docs/initial_experiments.md).
-`icon_cell_exchange.py` (pack/exchange/unpack/stencil complete path) is maintained separately and
-is not covered here.
 
 ## ICON velocity tendencies: layout x precision
 

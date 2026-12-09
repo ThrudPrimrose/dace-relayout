@@ -1,4 +1,5 @@
 # Copyright 2019-2026 ETH Zurich and the DaCe authors. All rights reserved.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """k09 particle field affinity -- the Zip/Block AoSoA witness (SoA <-> AoS <-> AoSoA).
 
 A per-particle drift+kick+decay update over F=8 fields (x,y,z, vx,vy,vz, q, m). The state starts
