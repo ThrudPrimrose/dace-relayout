@@ -110,7 +110,11 @@ def build(name: str) -> Callable[[], dace.SDFG]:
 
 
 def compile_on_root(comm: MPI.Comm, make: Callable[[], dace.SDFG]):
-    """Build on rank 0 only, broadcast a build error, then load the same artifact everywhere."""
+    """Build on rank 0 only, broadcast a build error, then load the same artifact everywhere.
+
+    Non-root ranks pass ``None``: ``distributed_compile`` compiles on root and loads the artifact on
+    every rank, the same pattern as ``tests/test_omen_sse_mpi.py:build_on_root``.
+    """
     sdfg, error = None, None
     if comm.Get_rank() == 0:
         try:
@@ -146,10 +150,10 @@ def measure(
             raise RuntimeError(f"{name}: wrong Sigma (max error {error})")
 
     generator = random.Random(seed)
-    first = next(iter(functions.values()))
     for _ in range(warmup):
-        Sigmal = np.zeros_like(expected)
-        first(**args, Sigmal=Sigmal, NE=ne, **symbols)
+        for function in functions.values():
+            Sigmal = np.zeros_like(expected)
+            function(**args, Sigmal=Sigmal, NE=ne, **symbols)
     comm.Barrier()
 
     for _ in range(repeats):

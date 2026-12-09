@@ -76,7 +76,51 @@ def test_a_hockney_sized_delay_is_recovered_on_held_out_sizes() -> None:
     fits = {fit.name: fit for fit in models.evaluate(records)}
     assert fits["hockney-per-op"].overall.mape < 1e-3
     assert all(np.isfinite(fit.overall.mape) for fit in fits.values())
-    assert all(fit.coefficients.get("G", 0.0) >= 0.0 for fit in fits.values())
+    assert all(value >= 0.0 for fit in fits.values() for value in fit.coefficients.values())
+
+
+def test_a_zero_prediction_is_an_infinite_worst_ratio() -> None:
+    models = cost_models()
+    measured = np.array([1.0, 2.0])
+    predicted = np.array([1.0, 0.0])
+    assert models.metrics(measured, predicted).worst_ratio == float("inf")
+
+
+def test_merged_runs_with_one_name_keep_distinct_keys(tmp_path: pathlib.Path) -> None:
+    import json
+
+    models = cost_models()
+    first = tmp_path / "run" / "measurements.json"
+    second = tmp_path / "other" / "measurements.json"
+    first.parent.mkdir(parents=True)
+    second.parent.mkdir(parents=True)
+    for path in (first, second):
+        path.write_text(json.dumps({"records": []}) + "\n")
+    first.write_text(
+        json.dumps(
+            {"records": [{"operation": "bcast", "ranks": 2, "message_bytes": 8, "role": "train", "time_seconds": 1e-6}]}
+        )
+        + "\n"
+    )
+    second.write_text(
+        json.dumps(
+            {"records": [{"operation": "bcast", "ranks": 2, "message_bytes": 8, "role": "train", "time_seconds": 2e-6}]}
+        )
+        + "\n"
+    )
+    records = models.load_records([first, second])
+    assert len({record["key"] for record in records}) == 2
+
+
+def test_select_copies_instead_of_mutating_the_caller() -> None:
+    models = cost_models()
+    records = [
+        {"operation": "bcast", "ranks": 2, "message_bytes": 8, "role": "test", "time_seconds": 1e-6},
+        {"operation": "bcast", "ranks": 4, "message_bytes": 8, "role": "test", "time_seconds": 1e-6},
+    ]
+    relabelled = models.select(records, test_ranks=(4,))
+    assert [record["role"] for record in relabelled] == ["train", "test"]
+    assert [record["role"] for record in records] == ["test", "test"]
 
 
 def test_a_held_out_operation_drops_only_the_per_operation_fit() -> None:

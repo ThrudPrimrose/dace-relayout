@@ -168,13 +168,10 @@ def kendall_tau_b(measured: np.ndarray, predicted: np.ndarray) -> float:
 
 def metrics(measured: np.ndarray, predicted: np.ndarray) -> Metrics:
     mape, median_ape, log_rmse = relative_metrics(measured, predicted)
-    positive = predicted > 0
-    if not positive.any():
+    if not bool(np.all(predicted > 0)):
         worst = math.inf
     else:
-        worst = float(
-            np.max(np.maximum(predicted[positive] / measured[positive], measured[positive] / predicted[positive]))
-        )
+        worst = float(np.max(np.maximum(predicted / measured, measured / predicted)))
     return Metrics(
         observations=int(measured.size),
         mape=mape,
@@ -336,22 +333,28 @@ def load_records(paths: Sequence[pathlib.Path]) -> list[dict]:
         for record in document["records"]:
             record["source"] = str(path)
             record["key"] = (
-                f"{path.name}:{record['operation']}:P{record['ranks']}:{record['message_bytes']}:{record['role']}"
+                f"{path}:{record['operation']}:P{record['ranks']}:{record['message_bytes']}:{record['role']}"
             )
             records.append(record)
     return records
 
 
 def select(records: list[dict], test_ranks: Sequence[int] = (), test_operations: Sequence[str] = ()) -> list[dict]:
-    """Relabel the records at held-out ranks or operations as test, everything else as train."""
+    """Copy ``records`` relabelling held-out ranks or operations as test, everything else as train.
+
+    Ranks and operations keep the roles the benchmark recorded unless a hold-out is requested; a rank
+    hold-out then promotes the other ranks' original test sizes into training, which rank
+    extrapolation needs.
+    """
+    copied = [dict(record) for record in records]
     if not test_ranks and not test_operations:
-        return records
+        return copied
     held_out_ranks, held_out_operations = set(test_ranks), set(test_operations)
-    for record in records:
+    for record in copied:
         record["role"] = (
             "test" if record["ranks"] in held_out_ranks or record["operation"] in held_out_operations else "train"
         )
-    return records
+    return copied
 
 
 def markdown(fits: list[ModelFit], records: list[dict]) -> str:

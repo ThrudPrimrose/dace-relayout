@@ -53,6 +53,8 @@ def test_impossible_payloads_are_refused() -> None:
         module.operation_buffers("reduce", 12, 2, 0)
     with pytest.raises(ValueError, match="divisible by 2 ranks"):
         module.operation_buffers("alltoall", 15, 2, 0)
+    with pytest.raises(ValueError, match="exceed 255"):
+        module.operation_buffers("bcast", 8, 256, 0)
 
 
 def test_a_real_ping_pong_carries_the_payload_back() -> None:
@@ -64,5 +66,5 @@ def test_a_real_ping_pong_carries_the_payload_back() -> None:
     for _ in range(2):
         module.call_operation("pingpong", comm, send, receive)
     module.check_result("pingpong", comm, send, receive, 64)
-    if comm.Get_rank() == 0:
-        np.testing.assert_array_equal(receive.view(np.uint8), np.full(64, 1, dtype=np.uint8))
+    expected = 1 if comm.Get_rank() == 0 else 0
+    np.testing.assert_array_equal(receive.view(np.uint8), np.full(64, expected, dtype=np.uint8))

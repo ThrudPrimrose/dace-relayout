@@ -59,8 +59,8 @@ The pure tests run without MPI:
 pytest -q tests/test_icon_vt_layout.py tests/test_mpi_cost_models.py
 ```
 
-The MPI tests need two ranks and `--with-mpi`:
+The MPI tests need two ranks:
 
 ```bash
-mpirun -n 2 python -m pytest -q -m mpi --with-mpi tests/test_mpi_microbenchmarks.py
+mpirun -n 2 python -m pytest -q -m mpi tests/test_mpi_microbenchmarks.py
 ```

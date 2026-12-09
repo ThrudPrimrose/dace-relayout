@@ -143,15 +143,15 @@ def run(args: argparse.Namespace) -> list[dict]:
     for config, precision in itertools.product(args.configs, args.precisions):
         row = {"config": config, "precision": precision, "target": args.target, "correct": False}
         try:
-            sdfg = build(config, precision, args.nblks, args.target)
-            layout_args = arguments(config, precision, inputs, args.nblks, args.nlev, args.nproma)
-
-            def call(program: dace.SDFG, values=layout_args) -> None:
-                program(NLEV=args.nlev, NPROMA=args.nproma, **values)
-
             # GPU events only time every kernel when the SDFG compiles onto one stream.
             context = one_stream() if args.target == "gpu" else contextlib.nullcontext()
             with context:
+                sdfg = build(config, precision, args.nblks, args.target)
+                layout_args = arguments(config, precision, inputs, args.nblks, args.nlev, args.nproma)
+
+                def call(program: dace.SDFG, values=layout_args) -> None:
+                    program(NLEV=args.nlev, NPROMA=args.nproma, **values)
+
                 call(sdfg)
                 error = max(
                     max_error(layout_args[field], config, field, expected[field]) / scale for field in ("vn_ie", "zkh")

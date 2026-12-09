@@ -44,6 +44,8 @@ DEFAULT_TEST_SIZES = (32, 512, 8192, 131072, 2097152, 33554432)
 
 def operation_buffers(operation: str, message_bytes: int, ranks: int, rank: int) -> tuple[np.ndarray, np.ndarray]:
     """The send and receive arrays of one operation; sizes are exact payload bytes."""
+    if ranks > 255:
+        raise ValueError(f"rank tags use uint8 payloads, {ranks} ranks exceed 255")
     if operation in ("reduce", "allreduce"):
         if message_bytes % 8:
             raise ValueError(f"{operation} payload {message_bytes} is not a multiple of 8 bytes")
@@ -91,7 +93,8 @@ def check_result(operation: str, comm: MPI.Comm, send: np.ndarray, receive: np.n
     """Reject a timing whose communication was malformed rather than merely slow."""
     rank, ranks = comm.Get_rank(), comm.Get_size()
     if operation == "pingpong":
-        if rank == 0 and not np.all(receive == 1):
+        expected = 1 if rank == 0 else 0
+        if not np.all(receive == expected):
             raise RuntimeError("pingpong received the wrong payload")
     elif operation == "bcast":
         payload = send if rank == 0 else receive
@@ -143,7 +146,7 @@ def measure_operation(
     comm.Barrier()
 
     one = sample_time(comm, 1, run)
-    calls = max(1, min(max_calls, math.ceil(sample_seconds / one)))
+    calls = 1 if one <= 0 else max(1, min(max_calls, math.ceil(sample_seconds / one)))
     comm.Barrier()
 
     samples = [sample_time(comm, calls, run) for _ in range(repeats)]
@@ -191,6 +194,9 @@ def benchmark(
     for message_bytes in (*train_sizes, *test_sizes):
         if message_bytes <= 0:
             raise ValueError(f"message sizes must be positive, got {message_bytes}")
+    for operation in operations:
+        for message_bytes in (*train_sizes, *test_sizes):
+            operation_buffers(operation, message_bytes, ranks, 0)
 
     configurations = [
         (role, operation, message_bytes)
@@ -247,6 +253,9 @@ def main() -> None:
         "created_utc": datetime.now(UTC).isoformat(),
         "host": socket.gethostname(),
         "mpi": MPI.Get_library_version().splitlines()[0],
+        "wtick_seconds": MPI.Wtick(),
+        "wtime_is_global": bool(MPI.WTIME_IS_GLOBAL),
+        "processor": MPI.Get_processor_name(),
         "ranks": MPI.COMM_WORLD.Get_size(),
         "arguments": {
             "operations": sorted({record["operation"] for record in records}),
