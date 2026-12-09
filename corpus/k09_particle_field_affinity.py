@@ -6,7 +6,7 @@ fully unzipped (SoA: one contiguous ``[N]`` array per field). The global layout 
 fields are packed together:
 
     SoA      : F separate ``[N]`` arrays                         (identity -- keep unzipped)
-    AoS      : one ``[N, F]`` array, fields are strided columns  (Zip all fields)
+    AoS      : one ``[N, F]`` array, each particle's F fields contiguous in a row  (Zip all fields)
     AoSoA-V  : one ``[N/V, F, V]`` array                         (Block particle axis + Zip)
 
 Every field is touched at the same particle index ``i`` per iteration, so the packing is transparent:

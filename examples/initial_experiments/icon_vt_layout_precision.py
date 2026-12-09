@@ -23,6 +23,7 @@ import contextlib
 import itertools
 import json
 import pathlib
+import socket
 import traceback
 from datetime import UTC, datetime
 
@@ -224,6 +225,8 @@ def main() -> None:
         "format": 1,
         "kind": "measured",
         "created_utc": datetime.now(UTC).isoformat(),
+        "host": socket.gethostname(),
+        "ranks": 1,
         "arguments": vars(args) | {"out": str(args.out)},
         "rows": rows,
     }

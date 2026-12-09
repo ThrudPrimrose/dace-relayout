@@ -8,7 +8,7 @@ reads of ``A`` and the contiguous writes of ``B`` -- the classic transpose memor
 layout decision is how ``A`` is stored:
 
     row-major : addr(i, j) = i*N + j             (baseline, strided writes)
-    blocked   : A reshaped [N/T, T, N] (Block)   (T x T tiles stored contiguously)
+    blocked   : A reshaped [N/T, T, N] (Block)   (rows in contiguous [T, N] panels)
     permuted  : A stored column-major (Permute)  (transparent dim swap)
 
 The sweep exercises the Block family (a Block cuts the rows of ``A`` into contiguous

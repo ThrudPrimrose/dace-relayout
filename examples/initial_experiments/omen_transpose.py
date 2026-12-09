@@ -233,16 +233,28 @@ def main() -> None:
         comm.Barrier()
         return
     document = {
-        "format": 1,
+        "format": 2,
         "kind": "measured",
         "created_utc": datetime.now(UTC).isoformat(),
         "host": socket.gethostname(),
         "mpi": MPI.Get_library_version().splitlines()[0],
+        "wtick_seconds": MPI.Wtick(),
+        "wtime_is_global": bool(MPI.WTIME_IS_GLOBAL),
+        "processor": MPI.Get_processor_name(),
         "ranks": comm.Get_size(),
         "size": size,
         "payload_bytes_per_rank": payload_bytes(symbols),
         "configs": CONFIGS,
-        "arguments": {"repeats": args.repeats, "warmup": args.warmup, "seed": args.seed},
+        "arguments": {
+            "size": args.size,
+            "nkz": args.nkz,
+            "ne": args.ne,
+            "scale": args.scale,
+            "requested_configs": args.configs,
+            "repeats": args.repeats,
+            "warmup": args.warmup,
+            "seed": args.seed,
+        },
         "records": records,
     }
     args.out.write_text(json.dumps(document, indent=1) + "\n")

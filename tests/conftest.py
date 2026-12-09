@@ -4,14 +4,27 @@
 import ast
 import importlib.util
 import inspect
+import sys
 import textwrap
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 import pytest
 
 from relayout.ops import Block, LinearShuffle, Operation, Pad, Permute, Shuffle, Split, Unblock, Unpad, Unsplit
+
+
+def load_example(path: Path, name: str) -> ModuleType:
+    """Import an examples/ script as a module: examples/ is not an importable package."""
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
 
 
 def mpi_or_skip() -> Any:  # noqa: ANN401  # the mpi4py.MPI module

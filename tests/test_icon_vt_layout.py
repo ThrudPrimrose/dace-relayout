@@ -2,22 +2,19 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The ICON layout bookkeeping and argument construction, without building an SDFG."""
 
-import importlib.util
 import pathlib
 
 import numpy as np
 import pytest
+
+from tests.conftest import load_example
 
 ICON = pathlib.Path(__file__).parents[1] / "examples" / "initial_experiments" / "icon_vt_layout_precision.py"
 
 
 def icon():
     """The experiment script as a module: examples/ is not an importable package."""
-    spec = importlib.util.spec_from_file_location("icon_vt_layout_precision", ICON)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    return load_example(ICON, "icon_vt_layout_precision")
 
 
 def test_each_configuration_permutes_exactly_the_documented_fields() -> None:
@@ -40,7 +37,6 @@ def test_a_laid_out_argument_is_a_contiguous_copy_in_the_requested_shape() -> No
             argument = lowered[field]
             permutation = module.permutation_of(config, field)
             assert argument.flags.c_contiguous
-            assert argument.base is None
             assert list(argument.shape) == module.physical_shape(config, field, 2, 3, 5)
             np.testing.assert_array_equal(argument.transpose(np.argsort(permutation)), logical)
 

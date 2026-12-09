@@ -2,27 +2,20 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The MPI microbenchmark's payload sizing and its real two-leg ping-pong."""
 
-import importlib.util
 import pathlib
 
 import numpy as np
 import pytest
 
-from tests.conftest import mpi_or_skip
+from tests.conftest import load_example, mpi_or_skip
 
 MICROBENCHMARKS = pathlib.Path(__file__).parents[1] / "examples" / "initial_experiments" / "mpi_microbenchmarks.py"
-
-pytestmark = pytest.mark.mpi
 
 
 def microbenchmarks():
     """The measurement script as a module: examples/ is not an importable package."""
-    mpi_or_skip()
-    spec = importlib.util.spec_from_file_location("mpi_microbenchmarks", MICROBENCHMARKS)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    mpi_or_skip()  # import guard: the script imports mpi4py at top level
+    return load_example(MICROBENCHMARKS, "mpi_microbenchmarks")
 
 
 def comm_or_skip():
@@ -57,6 +50,7 @@ def test_impossible_payloads_are_refused() -> None:
         module.operation_buffers("bcast", 8, 256, 0)
 
 
+@pytest.mark.mpi
 def test_a_real_ping_pong_carries_the_payload_back() -> None:
     comm = comm_or_skip()
     if comm.Get_size() != 2:
