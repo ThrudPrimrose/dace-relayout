@@ -13,6 +13,7 @@ from dace.sdfg.graph import MultiConnectorEdge
 from dace.sdfg.state import SDFGState
 
 from relayout.layout import IndexMap
+from relayout.passes.py.common import LAID, LayoutError, laid_name
 
 __all__ = [
     "CONVERSION",
@@ -37,20 +38,9 @@ __all__ = [
 ]
 
 
-#: The prefix of the transient an argument is laid out into.
-LAID = "laid_"
-
 #: The label prefix of every map converting between layouts (an argument into its layout and back, or one
 #: layout into another), which no program's own map has (dace labels those after the program's module).
 CONVERSION = "relayout_conversion_"
-
-
-class LayoutError(ValueError):
-    """A use of an array the layout cannot be carried through."""
-
-
-def laid_name(name: str) -> str:
-    return f"{LAID}{name}"
 
 
 #: A dace symbolic value: a sympy expression or a plain int.

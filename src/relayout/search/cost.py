@@ -34,7 +34,6 @@ __all__ = [
     "count_nest",
     "exposed_concurrency",
     "fit_message_size",
-    "gap_from_bandwidth",
     "nest_memory_time",
     "relayout_time",
     "replayed_blocks",
@@ -73,10 +72,6 @@ class LogGP:
     def core_stream_mlp(self) -> float:
         """Requests one core keeps in flight on a prefetched stream (Little's law)."""
         return self.bw_core * self.L / self.line_bytes
-
-
-def gap_from_bandwidth(bytes_per_s: float) -> float:
-    return 1.0 / bytes_per_s
 
 
 def nest_memory_time(p: LogGP, bytes_moved: float, messages: float, concurrency: float) -> float:
