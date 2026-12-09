@@ -2,21 +2,18 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The ICON-inspired halo exchange: reference, ownership partition and wire-byte gates."""
 
-import importlib.util
 import pathlib
 
 import numpy as np
+
+from tests.conftest import load_example
 
 HALO = pathlib.Path(__file__).parents[1] / "examples" / "initial_experiments" / "icon_halo_exchange.py"
 
 
 def halo():
     """The exchange module: examples/ is not an importable package."""
-    spec = importlib.util.spec_from_file_location("icon_halo_exchange", HALO)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    return load_example(HALO, "icon_halo_exchange")
 
 
 def test_reference_matches_an_explicit_loop() -> None:
@@ -66,7 +63,6 @@ def test_repeated_sources_arrive_once() -> None:
     for exchange in exchanges.values():
         for cells in exchange.recv.values():
             assert len(cells) == len(set(cells))
-    np.testing.assert_array_equal(module.reference(field, nbr), module.reference(field, nbr))
 
 
 def test_reversed_table_keeps_the_same_wire_bytes() -> None:

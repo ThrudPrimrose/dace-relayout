@@ -2,22 +2,19 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Adversarial but realistic checks for the ICON-inspired halo exchange."""
 
-import importlib.util
 import pathlib
 from types import ModuleType
 
 import numpy as np
+
+from tests.conftest import load_example
 
 HALO = pathlib.Path(__file__).parents[1] / "examples" / "initial_experiments" / "icon_halo_exchange.py"
 
 
 def halo() -> ModuleType:
     """The exchange module: examples/ is not an importable package."""
-    spec = importlib.util.spec_from_file_location("icon_halo_exchange", HALO)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    return load_example(HALO, "icon_halo_exchange")
 
 
 def test_single_cell_self_loop_needs_no_peers() -> None:

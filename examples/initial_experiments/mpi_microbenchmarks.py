@@ -89,28 +89,31 @@ def call_operation(operation: str, comm: MPI.Comm, send: np.ndarray, receive: np
         raise ValueError(f"unknown MPI operation {operation!r}")
 
 
-def check_result(operation: str, comm: MPI.Comm, send: np.ndarray, receive: np.ndarray, message_bytes: int) -> None:
-    """Reject a timing whose communication was malformed rather than merely slow."""
+def check_result(operation: str, comm: MPI.Comm, send: np.ndarray, receive: np.ndarray, message_bytes: int) -> bool:
+    """Whether every rank's communication was well-formed; the joint answer over all ranks.
+
+    A collective check: every rank validates locally, then all ranks agree through one allreduce,
+    so a malformed payload aborts every rank together instead of hanging the survivors in the
+    next barrier. Broadcast delivery is verified receiver-side by construction (rank 0 only ever
+    sees its own source buffer).
+    """
     rank, ranks = comm.Get_rank(), comm.Get_size()
+    valid = True
     if operation == "pingpong":
         expected = 1 if rank == 0 else 0
-        if not np.all(receive == expected):
-            raise RuntimeError("pingpong received the wrong payload")
+        valid = bool(np.all(receive == expected))
     elif operation == "bcast":
         payload = send if rank == 0 else receive
-        if not np.all(payload.view(np.uint8) == 0):
-            raise RuntimeError("bcast received the wrong payload")
+        valid = bool(np.all(payload.view(np.uint8) == 0))
     elif operation in ("reduce", "allreduce"):
-        if (rank == 0 or operation == "allreduce") and not np.all(receive == ranks):
-            raise RuntimeError(f"{operation} returned the wrong reduction")
+        if rank == 0 or operation == "allreduce":
+            valid = bool(np.all(receive == ranks))
     elif operation == "allgather":
         blocks = receive.reshape(ranks, message_bytes)
-        if any(not np.all(blocks[source] == source) for source in range(ranks)):
-            raise RuntimeError("allgather returned the wrong blocks")
-    elif operation == "alltoall" and not np.all(
-        receive == np.repeat(np.arange(ranks, dtype=np.uint8), message_bytes // ranks)
-    ):
-        raise RuntimeError("alltoall returned the wrong block")
+        valid = all(bool(np.all(blocks[source] == source)) for source in range(ranks))
+    elif operation == "alltoall":
+        valid = bool(np.all(receive == np.repeat(np.arange(ranks, dtype=np.uint8), message_bytes // ranks)))
+    return bool(comm.allreduce(valid, MPI.LAND))
 
 
 def sample_time(comm: MPI.Comm, calls: int, run) -> float:
@@ -142,7 +145,8 @@ def measure_operation(
     for _ in range(warmup):
         comm.Barrier()
         run()
-    check_result(operation, comm, send, receive, message_bytes)
+    if not check_result(operation, comm, send, receive, message_bytes):
+        raise RuntimeError(f"{operation} at {message_bytes} bytes returned a malformed payload")
     comm.Barrier()
 
     one = sample_time(comm, 1, run)
@@ -151,11 +155,14 @@ def measure_operation(
 
     samples = [sample_time(comm, calls, run) for _ in range(repeats)]
     timing = Timing(tuple(float(value) for value in samples))
+    # Below the timer resolution the true time is unknowable; report the resolution itself so no
+    # zero sample reaches the analysis (which requires positive times).
+    median = max(timing.median, MPI.Wtick())
     return {
         "operation": operation,
         "message_bytes": message_bytes,
         "ranks": ranks,
-        "time_seconds": timing.median,
+        "time_seconds": median,
         "samples_seconds": list(timing.samples),
         "calls_per_sample": calls,
         "repeats": repeats,

@@ -201,3 +201,6 @@ they should not be folded into the fitted `G` of the MPI model.
 - No GPU is available here; GPU layout and precision timings are deferred to a GPU node.
 - The layout benchmarks (`omen_transpose.py`, `icon_vt_layout_precision.py`) report measured phases and
   oracle-checked outputs; their current numbers are smoke tests, not paper results.
+- `icon_vt_layout_precision.py` writes `rows` with `median_seconds` per configuration while
+  `mpi_microbenchmarks.py` writes `records` with `time_seconds` per call: the names differ because
+  one times whole configurations and the other times single calls; both keep raw repetitions.

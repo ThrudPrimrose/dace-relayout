@@ -1,4 +1,5 @@
 # Copyright 2019-2026 ETH Zurich and the DaCe authors. All rights reserved.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """k07 ICON semi-structured stencil -- vertical-first vs horizontal-first as a global Permute.
 
 A 3D field ``A[NI, NJ, NK]`` (two horizontal grid axes I, J and a vertical / level axis K) is swept
@@ -9,9 +10,11 @@ neighbours:
                + WH*(A[i-1,j,k] + A[i+1,j,k] + A[i,j-1,k] + A[i,j+1,k])
 
 The layout decision is the dimension order of ``A`` -- one global Permute. In C-order the last axis
-is unit-stride, so ``[0,1,2]`` (K last) is VERTICAL-first (each contiguous run is one level column, as
-in the ICON (nproma, nlev, nblock) GPU order) while a permutation putting a horizontal axis last is
-HORIZONTAL-first (ICON's (nproma, nlev) Fortran default). The sweep enumerates every permutation of
+is unit-stride, so ``[0,1,2]`` (K last) is VERTICAL-first (each contiguous run is one level column,
+level-contiguous) while a permutation putting a horizontal axis last is HORIZONTAL-first (each
+contiguous run is one horizontal row). The HORIZONTAL-first end matches the contiguity of ICON's
+blocked Fortran ``(nproma, nlev, nblocks)`` GPU order (nproma unit-stride) and Fortran
+``(nproma, nlev)`` default; the VERTICAL-first end is the opposite, level-contiguous order. The sweep enumerates every permutation of
 ``A``; the permute is transparent, so every candidate must reproduce the oracle -- the sweep only picks the fastest.
 
 Boundaries (i,j,k on any face) are never written and stay zero, matching the interior-only ICON
@@ -19,7 +22,7 @@ tendency stencil.
 
 Source: G. Zaengl, D. Reinert, P. Ripodas, M. Baldauf, "The ICON modelling framework of DWD and
 MPI-M," QJRMS 141, 2015 (dynamical core); M. Giorgetta et al., "The ICON-A model for direct QBO
-simulations on GPUs," GMD 2022 ((nproma, nlev, nblocks) unit-stride order); SC26 layout paper SS IV-D.
+simulations on GPUs," GMD 2022 (blocked Fortran ``(nproma, nlev, nblocks)`` storage order, nproma unit-stride); SC26 layout paper SS IV-D.
 """
 
 import dace

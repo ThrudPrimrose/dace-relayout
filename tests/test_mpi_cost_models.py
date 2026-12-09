@@ -2,22 +2,20 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The pure cost-model arithmetic and error metrics, without an MPI launch."""
 
-import importlib.util
+import json
 import pathlib
 
 import numpy as np
 import pytest
+
+from tests.conftest import load_example
 
 MODELS = pathlib.Path(__file__).parents[1] / "examples" / "initial_experiments" / "mpi_cost_models.py"
 
 
 def cost_models():
     """The analysis script as a module: examples/ is not an importable package."""
-    spec = importlib.util.spec_from_file_location("mpi_cost_models", MODELS)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    return load_example(MODELS, "mpi_cost_models")
 
 
 def test_each_operation_has_the_documented_critical_path_features() -> None:
@@ -87,8 +85,6 @@ def test_a_zero_prediction_is_an_infinite_worst_ratio() -> None:
 
 
 def test_merged_runs_with_one_name_keep_distinct_keys(tmp_path: pathlib.Path) -> None:
-    import json
-
     models = cost_models()
     first = tmp_path / "run" / "measurements.json"
     second = tmp_path / "other" / "measurements.json"

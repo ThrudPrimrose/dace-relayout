@@ -1,11 +1,12 @@
 # Copyright 2019-2026 ETH Zurich and the DaCe authors. All rights reserved.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """k15 row-store vs column-store -- aggregate columns of an (N, C) table.
 
     out[c] = sum_i T[i, c]     (a filter+sum scan, the canonical analytics access)
 
 Row-store (AoS, ``T`` as ``[N, C]``) scans each column strided by C; column-store (SoA) makes each
-column contiguous. The sweep expresses that choice by permuting ``T`` ([N,C] row-major vs [C,N]
-column-major) -- transparent, so every candidate reproduces the oracle.
+column contiguous. The sweep expresses that choice by permuting ``T`` ([N, C] row-contiguous vs
+[C, N] column-contiguous transposed) -- transparent, so every candidate reproduces the oracle.
 
 Source: Copeland & Khoshafian, SIGMOD'85 (DSM); Stonebraker et al., C-Store VLDB'05; Ailamaki et
 al., PAX VLDB'01.

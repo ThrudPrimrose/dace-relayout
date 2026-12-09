@@ -1,4 +1,5 @@
 # Copyright 2019-2026 ETH Zurich and the DaCe authors. All rights reserved.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """k10 OMEN SSE windowed batched contraction -- the cross-phase Permute witness (complex128).
 
 Two phases share a tensor ``G`` of small ``M x M`` complex blocks indexed by an atom axis ``NA`` and
@@ -65,6 +66,8 @@ def oracle(H, X, D):
 
 
 def make_inputs(na, ne, seed=0):
+    if ne < W:
+        raise ValueError(f"NE={ne} needs at least one W={W} window")
     rng = numpy.random.default_rng(seed)
     cplx = lambda *s: (rng.random(s) + 1j * rng.random(s)).astype(numpy.complex128)
     return {"H": cplx(na, ne, M, M), "X": cplx(na, ne, M, M), "D": cplx(W, M, M)}

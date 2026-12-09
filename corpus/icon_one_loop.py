@@ -1,4 +1,5 @@
 # Copyright 2019-2026 ETH Zurich and the DaCe authors. All rights reserved.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """icon_one_loop -- ICON velocity one-loop vertical block stencil (multi-output, vertical backref).
 
 A single ICON velocity ``one_loop`` sweep over a 3D field ``[NB, NLEV, NPROMA]`` (block index ``jb``,
@@ -15,9 +16,9 @@ below it (the semi-structured vertical stencil); the second is a pure elementwis
 ``vt`` and ``wgtfac_e``.
 
 The layout decision is the dimension order of the fields -- one global Permute per field. In C-order
-the last axis is unit-stride, so the identity ``[0,1,2]`` (NPROMA last) is the ICON
-``(nblock, nlev, nproma)`` order where each contiguous run is one horizontal cell-row of a level
-(HORIZONTAL-first for the in-block index); a permutation putting ``NLEV`` last makes each level column
+the last axis is unit-stride, so the identity ``[0,1,2]`` (NPROMA last) is the C-order listing of
+ICON's blocked Fortran ``(nproma, nlev, nblocks)`` order, where each contiguous run is one horizontal
+cell-row of a level (HORIZONTAL-first for the in-block index); a permutation putting ``NLEV`` last makes each level column
 contiguous (VERTICAL-first), which is what the ``jk``/``jk-1`` backward reference streams. ``vn`` is
 the vertical-stride-sensitive field (it is the one read at both ``jk`` and ``jk-1``), so its
 permutation is the primary lever, exactly as ``A`` is in k07; ``vt`` and ``wgtfac_e`` are also swept
@@ -26,8 +27,8 @@ so every candidate reproduces the oracle -- the sweep only picks the fastest phy
 
 Source: G. Zaengl, D. Reinert, P. Ripodas, M. Baldauf, "The ICON modelling framework of DWD and
 MPI-M," QJRMS 141, 2015 (velocity tendencies, vertical half-level stencil); M. Giorgetta et al., "The
-ICON-A model for direct QBO simulations on GPUs," GMD 2022 ((nproma, nlev, nblocks) unit-stride
-order); SC26 layout paper SS IV-D.
+ICON-A model for direct QBO simulations on GPUs," GMD 2022 (blocked Fortran ``(nproma, nlev, nblocks)``
+storage order, nproma unit-stride); SC26 layout paper SS IV-D.
 """
 
 import dace

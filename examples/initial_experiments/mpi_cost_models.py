@@ -28,8 +28,10 @@ import argparse
 import json
 import math
 import pathlib
+import socket
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
 from itertools import combinations
 
 import numpy as np
@@ -402,8 +404,13 @@ def main() -> None:
     print(report)
     if args.out is not None:
         document = {
+            "format": 2,
             "kind": "fitted",
+            "created_utc": datetime.now(UTC).isoformat(),
+            "host": socket.gethostname(),
+            "ranks": sorted({record["ranks"] for record in records}),
             "sources": [str(path) for path in args.measurements],
+            "arguments": {"test_ranks": list(args.test_ranks), "test_operations": list(args.test_operations)},
             "models": [
                 {
                     "name": fit.name,

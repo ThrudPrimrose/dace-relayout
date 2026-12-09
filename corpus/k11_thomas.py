@@ -1,4 +1,5 @@
 # Copyright 2019-2026 ETH Zurich and the DaCe authors. All rights reserved.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """k11 batched tridiagonal (Thomas) -- interleaved vs system-major coefficient layout.
 
 Solve NB independent K-point tridiagonal systems (a,b,c | d) -- the ICON implicit vertical-diffusion
@@ -64,6 +65,8 @@ def oracle(a, b, c, d):
 
 
 def make_inputs(k, nb, seed=0):
+    if k < 1:
+        raise ValueError(f"K={k} needs at least one level")
     rng = numpy.random.default_rng(seed)
     a = rng.random((k, nb)) + 0.1
     c = rng.random((k, nb)) + 0.1

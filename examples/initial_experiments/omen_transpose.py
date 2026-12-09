@@ -146,8 +146,11 @@ def measure(
         error = float(np.max(np.abs(Sigmal - expected)))
         output[name]["correct"] = bool(np.allclose(Sigmal, expected, rtol=1e-12, atol=0.0))
         output[name]["max_error"] = error
-        if not output[name]["correct"]:
-            raise RuntimeError(f"{name}: wrong Sigma (max error {error})")
+    # Agree before raising or timing: a rank-partition-dependent mismatch must abort every rank
+    # together, never strand the healthy ranks in the barriers below.
+    if not comm.allreduce(all(record["correct"] for record in output.values()), MPI.LAND):
+        bad = {name: record["max_error"] for name, record in output.items() if not record["correct"]}
+        raise RuntimeError(f"wrong Sigma in {bad}")
 
     generator = random.Random(seed)
     for _ in range(warmup):
@@ -233,16 +236,28 @@ def main() -> None:
         comm.Barrier()
         return
     document = {
-        "format": 1,
+        "format": 2,
         "kind": "measured",
         "created_utc": datetime.now(UTC).isoformat(),
         "host": socket.gethostname(),
         "mpi": MPI.Get_library_version().splitlines()[0],
+        "wtick_seconds": MPI.Wtick(),
+        "wtime_is_global": bool(MPI.WTIME_IS_GLOBAL),
+        "processor": MPI.Get_processor_name(),
         "ranks": comm.Get_size(),
         "size": size,
         "payload_bytes_per_rank": payload_bytes(symbols),
         "configs": CONFIGS,
-        "arguments": {"repeats": args.repeats, "warmup": args.warmup, "seed": args.seed},
+        "arguments": {
+            "size": args.size,
+            "nkz": args.nkz,
+            "ne": args.ne,
+            "scale": args.scale,
+            "requested_configs": args.configs,
+            "repeats": args.repeats,
+            "warmup": args.warmup,
+            "seed": args.seed,
+        },
         "records": records,
     }
     args.out.write_text(json.dumps(document, indent=1) + "\n")

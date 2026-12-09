@@ -2,26 +2,19 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The OMEN transpose experiment's size and payload bookkeeping, without a build."""
 
-import importlib.util
 import pathlib
 
 import pytest
 
-from tests.conftest import mpi_or_skip
+from tests.conftest import load_example, mpi_or_skip
 
 OMEN = pathlib.Path(__file__).parents[1] / "examples" / "initial_experiments" / "omen_transpose.py"
-
-pytestmark = pytest.mark.mpi
 
 
 def omen():
     """The experiment script as a module: examples/ is not an importable package."""
-    mpi_or_skip()
-    spec = importlib.util.spec_from_file_location("omen_transpose", OMEN)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    mpi_or_skip()  # import guard: the script imports mpi4py at top level
+    return load_example(OMEN, "omen_transpose")
 
 
 def test_the_three_configurations_are_distinct() -> None:
