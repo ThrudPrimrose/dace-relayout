@@ -50,12 +50,13 @@ def test_uneven_and_empty_partitions_are_allowed() -> None:
     _, nbr = module.make_mesh(5, 3, seed=2, mode="blocked")
     owner = np.array([0, 0, 0, 0, 2])
     exchanges = module.derive_exchange(nbr, owner)
+    assert set(exchanges) == {0, 2}
     assert all(exchange.counts[peer] > 0 for exchange in exchanges.values() for peer in exchange.peers)
 
 
 def test_repeated_sources_arrive_once() -> None:
     module = halo()
-    _, nbr = module.make_mesh(4, 2, seed=3, mode="blocked")
+    field, nbr = module.make_mesh(4, 2, seed=3, mode="blocked")
     nbr[0, 1] = nbr[0, 0]
     owner = np.array([0, 0, 1, 1])
     exchanges = module.derive_exchange(nbr, owner)

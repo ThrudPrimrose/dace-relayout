@@ -20,7 +20,7 @@ def omen():
 def test_the_three_configurations_are_distinct() -> None:
     module = omen()
     assert set(module.CONFIGS) == {"identity", "phase2", "precomm"}
-    assert not module.CONFIGS["identity"].get("operations", [])
+    assert module.CONFIGS["identity"] == {}
     assert module.CONFIGS["phase2"]["operations"]
     assert len(module.CONFIGS["precomm"]["operations"]) == 3
 

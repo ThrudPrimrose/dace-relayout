@@ -37,6 +37,7 @@ def test_a_laid_out_argument_is_a_contiguous_copy_in_the_requested_shape() -> No
             argument = lowered[field]
             permutation = module.permutation_of(config, field)
             assert argument.flags.c_contiguous
+            assert not np.shares_memory(argument, logical)
             assert list(argument.shape) == module.physical_shape(config, field, 2, 3, 5)
             np.testing.assert_array_equal(argument.transpose(np.argsort(permutation)), logical)
 
