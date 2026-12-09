@@ -64,6 +64,8 @@ def oracle(a, b, c, d):
 
 
 def make_inputs(k, nb, seed=0):
+    if k < 1:
+        raise ValueError(f"K={k} needs at least one level")
     rng = numpy.random.default_rng(seed)
     a = rng.random((k, nb)) + 0.1
     c = rng.random((k, nb)) + 0.1

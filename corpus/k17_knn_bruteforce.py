@@ -51,6 +51,8 @@ def oracle(ref, query):
 
 
 def make_inputs(nr, nq, seed=0):
+    if nr < 1:
+        raise ValueError(f"NR={nr} needs at least one reference point")
     rng = numpy.random.default_rng(seed)
     return {"ref": rng.random((nr, D)), "query": rng.random((nq, D))}
 

@@ -146,8 +146,11 @@ def measure(
         error = float(np.max(np.abs(Sigmal - expected)))
         output[name]["correct"] = bool(np.allclose(Sigmal, expected, rtol=1e-12, atol=0.0))
         output[name]["max_error"] = error
-        if not output[name]["correct"]:
-            raise RuntimeError(f"{name}: wrong Sigma (max error {error})")
+    # Agree before raising or timing: a rank-partition-dependent mismatch must abort every rank
+    # together, never strand the healthy ranks in the barriers below.
+    if not comm.allreduce(all(record["correct"] for record in output.values()), MPI.LAND):
+        bad = {name: record["max_error"] for name, record in output.items() if not record["correct"]}
+        raise RuntimeError(f"wrong Sigma in {bad}")
 
     generator = random.Random(seed)
     for _ in range(warmup):

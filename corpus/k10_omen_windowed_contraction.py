@@ -65,6 +65,8 @@ def oracle(H, X, D):
 
 
 def make_inputs(na, ne, seed=0):
+    if ne < W:
+        raise ValueError(f"NE={ne} needs at least one W={W} window")
     rng = numpy.random.default_rng(seed)
     cplx = lambda *s: (rng.random(s) + 1j * rng.random(s)).astype(numpy.complex128)
     return {"H": cplx(na, ne, M, M), "X": cplx(na, ne, M, M), "D": cplx(W, M, M)}

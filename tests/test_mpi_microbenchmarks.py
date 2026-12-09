@@ -59,6 +59,18 @@ def test_a_real_ping_pong_carries_the_payload_back() -> None:
     send, receive = module.operation_buffers("pingpong", 64, 2, comm.Get_rank())
     for _ in range(2):
         module.call_operation("pingpong", comm, send, receive)
-    module.check_result("pingpong", comm, send, receive, 64)
+    assert module.check_result("pingpong", comm, send, receive, 64)
     expected = 1 if comm.Get_rank() == 0 else 0
     np.testing.assert_array_equal(receive.view(np.uint8), np.full(64, expected, dtype=np.uint8))
+
+
+def test_a_corrupted_payload_fails_on_every_rank() -> None:
+    comm = comm_or_skip()
+    if comm.Get_size() != 2:
+        pytest.skip("the ping-pong benchmark runs on exactly two ranks")
+    module = microbenchmarks()
+    send, receive = module.operation_buffers("pingpong", 64, 2, comm.Get_rank())
+    module.call_operation("pingpong", comm, send, receive)
+    if comm.Get_rank() == 1:
+        receive[:] = 0
+    assert not module.check_result("pingpong", comm, send, receive, 64)
