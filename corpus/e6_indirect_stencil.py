@@ -22,9 +22,10 @@ Two families of global layout decision are exposed, both transparent (the permut
 indirection's nested SDFG, so every candidate reproduces the oracle -- the sweep only picks the
 physical layout):
 
-  * the GATHERED fields ``w`` / ``z_w_v`` -- ``[N, NL]`` (horizontal-first, ICON (nproma, nlev)
-    Fortran default) vs ``[NL, N]`` (vertical-first / level-contiguous). The indirection carries the
-    permute because the whole gather lives in a nested SDFG whose memlets are permuted with the field.
+  * the GATHERED fields ``w`` / ``z_w_v`` -- ``[N, NL]`` (horizontal-first logical shape; the
+    physical Fortran ``(nproma, nlev)`` default reverses to level-contiguous ``[NL, N]``) vs
+    ``[NL, N]`` (vertical-first / level-contiguous). The indirection carries the permute because the
+    whole gather lives in a nested SDFG whose memlets are permuted with the field.
   * the CONNECTIVITY tables ``cell_idx`` / ``vert_idx`` -- ``[NE, 2]`` (AoS: each edge's two neighbours
     adjacent) vs ``[2, NE]`` (SoA: neighbour-0 and neighbour-1 in separate contiguous streams). This
     is the classic connectivity-table storage decision for unstructured codes.

@@ -66,7 +66,10 @@ lower(distributed.run([ArraySpec(name, 5) for name in ...], ranks=4))   # each a
 | `relayout.search` | which layout each array takes: a program as a line of kernels, each kernel's layouts costed by the LogGP model or measured, one trajectory per array chosen globally (Viterbi DP, with greedy and enumeration as checks) and applied with conversions between segments |
 | `relayout.corpus` (`corpus/`) | the input programs: the OMEN SSE kernel (Python, Fortran, MPI), the layout witness kernels and Fortran inputs, each with a numpy oracle; the layouts tried on them live in `tests/layout_candidates.py` |
 
-The request format and the lowering are described in [docs/layout.md](docs/layout.md).
+The request format and the lowering are described in [docs/layout.md](docs/layout.md). The first
+experimental slice (ICON layout x precision, OMEN transpose-before-communication, MPI cost models) is in
+[examples/initial_experiments](examples/initial_experiments/README.md), with its protocol and analysis in
+[docs/initial_experiments.md](docs/initial_experiments.md).
 
 ## Tests
 
