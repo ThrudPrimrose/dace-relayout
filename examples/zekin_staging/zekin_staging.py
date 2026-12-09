@@ -46,7 +46,7 @@ import pathlib
 import statistics
 import time
 import traceback
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 import dace
 import numpy as np
@@ -201,6 +201,23 @@ def build(layout: str, precision: str, variant: str, coarsen: str, nblks: int) -
     return sdfg, staged
 
 
+def connect(
+    state: dace.SDFGState,
+    call: dace.nodes.NestedSDFG,
+    inputs: list[str],
+    outputs: list[str],
+    sdfg: dace.SDFG,
+    prefix: str = "",
+) -> None:
+    """Wire host arrays to a nested SDFG call (``prefix`` maps logical names to array names)."""
+    for name in inputs:
+        tag = f"{prefix}{name}"
+        state.add_edge(state.add_read(tag), None, call, name, dace.Memlet.from_array(tag, sdfg.arrays[tag]))
+    for name in outputs:
+        tag = f"{prefix}{name}"
+        state.add_edge(call, name, state.add_write(tag), None, dace.Memlet.from_array(tag, sdfg.arrays[tag]))
+
+
 def batched(kernel: dace.SDFG, inputs: list[str], outputs: list[str], mapping: dict) -> dace.SDFG:
     """``kernel`` launched ``BATCH`` times back to back (``BATCH`` a symbol: set per call, no recompile)."""
     batch = dace.SDFG(f"{kernel.name}_batch")
@@ -215,10 +232,7 @@ def batched(kernel: dace.SDFG, inputs: list[str], outputs: list[str], mapping: d
     batch.add_node(loop, is_start_block=True)
     state = loop.add_state("launch", is_start_block=True)
     call = state.add_nested_sdfg(kernel, set(inputs), set(outputs), mapping)
-    for name in inputs:
-        state.add_edge(state.add_read(name), None, call, name, dace.Memlet.from_array(name, batch.arrays[name]))
-    for name in outputs:
-        state.add_edge(call, name, state.add_write(name), None, dace.Memlet.from_array(name, batch.arrays[name]))
+    connect(state, call, inputs, outputs, batch)
     return batch
 
 
@@ -259,12 +273,7 @@ def host_harness(kernel: dace.SDFG, reps: int) -> dace.SDFG:
     outer.add_edge(copy_in, loop, dace.InterstateEdge())
     symbols = {name: name for name in [BATCH, *map(str, kernel.free_symbols)]}
     call = sample.add_nested_sdfg(batch, set(inputs), set(outputs), symbols)
-    for name in inputs:
-        memlet = dace.Memlet.from_array(f"dev_{name}", outer.arrays[f"dev_{name}"])
-        sample.add_edge(sample.add_read(f"dev_{name}"), None, call, name, memlet)
-    for name in outputs:
-        memlet = dace.Memlet.from_array(f"dev_{name}", outer.arrays[f"dev_{name}"])
-        sample.add_edge(call, name, sample.add_write(f"dev_{name}"), None, memlet)
+    connect(sample, call, inputs, outputs, outer, "dev_")
     copy_out = outer.add_state("copy_out")
     outer.add_edge(loop, copy_out, dace.InterstateEdge())
     for name in outputs:
@@ -283,6 +292,26 @@ def launch_times_ms(harness: dace.SDFG) -> list[float]:
             for values in threads.values():
                 times.extend(values)
     return times
+
+
+def measure(
+    compiled: Callable[..., None],
+    harness: dace.SDFG,
+    inputs: dict[str, np.ndarray],
+    out: np.ndarray,
+    sizes: dict[str, int],
+    warmup: int,
+    sample_ms: float,
+) -> tuple[list[float], list[float], int]:
+    """Calibrated timing: launches per sample for ``sample_ms``, then per-launch times and per-sample sums."""
+    compiled(**inputs, z_ekinh=out, **sizes, **{BATCH: 1})
+    one = statistics.median(launch_times_ms(harness)[warmup:])
+    launches = max(1, math.ceil(sample_ms / one))
+    out.fill(0)
+    compiled(**inputs, z_ekinh=out, **sizes, **{BATCH: launches})
+    times = launch_times_ms(harness)[launches:]  # the first sample warms up
+    samples = [sum(times[k : k + launches]) for k in range(0, len(times), launches)]
+    return times, samples, launches
 
 
 def run(args: argparse.Namespace) -> list[dict]:
@@ -323,13 +352,7 @@ def run(args: argparse.Namespace) -> list[dict]:
                     compiled = harness.compile()
                 build_s = time.perf_counter() - started
                 # Calibrate: enough back-to-back launches per sample that a sample takes at least --sample-ms.
-                compiled(**inputs, z_ekinh=out, **sizes, **{BATCH: 1})
-                one = statistics.median(launch_times_ms(harness)[args.warmup :])
-                launches = max(1, math.ceil(args.sample_ms / one))
-                out.fill(0)
-                compiled(**inputs, z_ekinh=out, **sizes, **{BATCH: launches})
-                times = launch_times_ms(harness)[launches:]  # the first sample warms up
-                samples = [sum(times[k : k + launches]) for k in range(0, len(times), launches)]
+                times, samples, launches = measure(compiled, harness, inputs, out, sizes, args.warmup, args.sample_ms)
                 error = max_error(out, order, expected) / scale
                 itemsize = np.dtype(npt).itemsize
                 cells = args.nblks * args.nproma
@@ -390,7 +413,8 @@ def table(rows: Sequence[dict]) -> str:
     return "\n".join(lines)
 
 
-def main() -> None:
+def parse_args() -> argparse.Namespace:
+    """Command-line arguments of the sweep."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
         "--nproma",
@@ -424,14 +448,21 @@ def main() -> None:
         "no distribution, 6 the XCDs of an MI300A",
     )
     parser.add_argument("--out", type=pathlib.Path, default=pathlib.Path("zekin_staging.json"))
-    args = parser.parse_args()
-    rows = run(args)
-    args.out.write_text(
-        json.dumps({"arguments": {k: str(v) for k, v in vars(args).items()}, "results": rows}, indent=1)
-    )
+    return parser.parse_args()
+
+
+def write_results(out: pathlib.Path, args: argparse.Namespace, rows: list[dict]) -> None:
+    """Write the JSON results and the markdown table, and print the table."""
+    out.write_text(json.dumps({"arguments": {k: str(v) for k, v in vars(args).items()}, "results": rows}, indent=1))
     markdown = table(rows)
-    args.out.with_suffix(".md").write_text(markdown + "\n")
+    out.with_suffix(".md").write_text(markdown + "\n")
     print(markdown)
+
+
+def main() -> None:
+    args = parse_args()
+    rows = run(args)
+    write_results(args.out, args, rows)
     if not all(r["correct"] for r in rows):
         raise SystemExit("some configuration computed a wrong result")
 
