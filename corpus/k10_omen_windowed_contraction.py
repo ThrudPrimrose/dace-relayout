@@ -27,6 +27,8 @@ finalist; arXiv:1912.10024); NPBench 'sselfeng' (Ziogas et al., ICS'21); SC26 la
 import dace
 import numpy
 
+from relayout.corpus import bind_run
+
 
 NA, NE = dace.symbol("NA"), dace.symbol("NE")
 M = 4  # ~ Norb orbitals per block (small: a block spans a few cache lines)
@@ -71,12 +73,6 @@ def make_inputs(na, ne, seed=0):
 
 
 def run_closure(inputs, na, ne):
-    """``G`` is internal, so the layout is transparent -- inputs bind as-is and a fresh zeroed
-    ``Sigma`` (shape ``(NA, NE-W, M, M)``) is allocated each call."""
-
-    def run(sdfg):
-        Sigma = numpy.zeros((na, ne - W, M, M), dtype=numpy.complex128)
-        sdfg(H=inputs["H"].copy(), X=inputs["X"].copy(), D=inputs["D"].copy(), Sigma=Sigma, NA=na, NE=ne)
-        return {"Sigma": Sigma}
-
-    return run
+    return bind_run(
+        inputs, {"Sigma": lambda: numpy.zeros((na, ne - W, M, M), dtype=numpy.complex128)}, {"NA": na, "NE": ne}
+    )

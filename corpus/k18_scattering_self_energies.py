@@ -29,6 +29,8 @@ Transport Simulations," SC'19 (Gordon Bell finalist; arXiv:1912.10024); npbench 
 import dace
 import numpy
 
+from relayout.corpus import bind_run
+
 
 NA, NE = dace.symbol("NA"), dace.symbol("NE")
 Nkz, NB, Nqz, Nw, Norb, N3D = 2, 2, 2, 2, 3, 2  # small compile-time block/momentum dims (npbench 'S' preset)
@@ -88,19 +90,8 @@ def make_inputs(na, ne, seed=0):
 
 
 def run_closure(inputs, na, ne):
-    """``G``'s Permute is transparent -> inputs bind as-is; a fresh zeroed ``Sigma`` each call."""
-
-    def run(sdfg):
-        Sigma = numpy.zeros([Nkz, ne, na, Norb, Norb], dtype=numpy.complex128)
-        sdfg(
-            neigh_idx=inputs["neigh_idx"].copy(),
-            dH=inputs["dH"].copy(),
-            G=inputs["G"].copy(),
-            D=inputs["D"].copy(),
-            Sigma=Sigma,
-            NA=na,
-            NE=ne,
-        )
-        return {"Sigma": Sigma}
-
-    return run
+    return bind_run(
+        inputs,
+        {"Sigma": lambda: numpy.zeros([Nkz, ne, na, Norb, Norb], dtype=numpy.complex128)},
+        {"NA": na, "NE": ne},
+    )

@@ -15,6 +15,8 @@ form so the layout is honest -- BLAS packs operands internally and would hide it
 import dace
 import numpy
 
+from relayout.corpus import bind_run
+
 
 N = dace.symbol("N")
 
@@ -36,12 +38,4 @@ def make_inputs(n, seed=0):
 
 
 def run_closure(inputs, n):
-    """A ``run(sdfg) -> outputs`` closure for the sweep: binds fresh zeroed outputs each call."""
-
-    def run(sdfg):
-        x1 = numpy.zeros(n)
-        x2 = numpy.zeros(n)
-        sdfg(A=inputs["A"].copy(), y1=inputs["y1"].copy(), y2=inputs["y2"].copy(), x1=x1, x2=x2, N=n)
-        return {"x1": x1, "x2": x2}
-
-    return run
+    return bind_run(inputs, {"x1": lambda: numpy.zeros(n), "x2": lambda: numpy.zeros(n)}, {"N": n})

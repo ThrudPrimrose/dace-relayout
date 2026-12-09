@@ -26,6 +26,8 @@ transformation system for heterogeneous computing," InPar 2012 (ASTA = AoSoA). P
 import dace
 import numpy
 
+from relayout.corpus import bind_run
+
 
 N = dace.symbol("N")
 SCALE = 2.0
@@ -48,12 +50,4 @@ def make_inputs(n, seed=0):
 
 
 def run_closure(inputs, n):
-    """A ``run(sdfg) -> outputs`` closure for the sweep: the fields are updated in place, so each call
-    binds fresh copies."""
-
-    def run(sdfg):
-        re, im = inputs["re"].copy(), inputs["im"].copy()
-        sdfg(re=re, im=im, N=n)
-        return {"re": re, "im": im}
-
-    return run
+    return bind_run(inputs, {"re": lambda: inputs["re"].copy(), "im": lambda: inputs["im"].copy()}, {"N": n})

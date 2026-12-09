@@ -14,6 +14,8 @@ Source: Henretty et al., CC'11 (data-layout transformation for SIMD stencils).
 import dace
 import numpy
 
+from relayout.corpus import bind_run
+
 
 N = dace.symbol("N")
 W0, W1, W2 = 0.25, 0.5, 0.25
@@ -36,11 +38,4 @@ def make_inputs(n, seed=0):
 
 
 def run_closure(inputs, n):
-    """A ``run(sdfg) -> outputs`` closure for the sweep: binds a fresh output each call."""
-
-    def run(sdfg):
-        y = numpy.zeros(n)
-        sdfg(x=inputs["x"].copy(), y=y, N=n)
-        return {"y": y}
-
-    return run
+    return bind_run(inputs, {"y": lambda: numpy.zeros(n)}, {"N": n})

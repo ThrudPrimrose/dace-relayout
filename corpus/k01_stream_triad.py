@@ -18,6 +18,8 @@ Computers," IEEE TCCA Newsletter, 1995 (STREAM Triad); SC26 layout paper (fragme
 import dace
 import numpy
 
+from relayout.corpus import bind_run
+
 
 N = dace.symbol("N")
 Q = 1.5
@@ -39,11 +41,4 @@ def make_inputs(n, seed=0):
 
 
 def run_closure(inputs, n):
-    """A ``run(sdfg) -> outputs`` closure for the sweep: binds a fresh output each call."""
-
-    def run(sdfg):
-        a = numpy.zeros(n)
-        sdfg(a=a, b=inputs["b"].copy(), c=inputs["c"].copy(), N=n)
-        return {"a": a}
-
-    return run
+    return bind_run(inputs, {"a": lambda: numpy.zeros(n)}, {"N": n})

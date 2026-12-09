@@ -54,6 +54,8 @@ table ``tsg``; the edge-index table stays a flat CSR-style gather index.
 import dace
 import numpy
 
+from relayout.corpus import bind_run
+
 
 NC, NE, V = dace.symbol("NC"), dace.symbol("NE"), dace.symbol("V")
 
@@ -123,26 +125,9 @@ def make_inputs(n=8, seed=0):
 
 
 def run_closure(inputs, n=8):
-    """A ``run(sdfg) -> outputs`` closure for the sweep: flattens the incident-edge table for the indirect
-    gather and binds a fresh zeroed ``y``."""
     nc = int(inputs["x"].shape[0])
     ne = int(inputs["e0"].shape[0])
     v = int(inputs["tab"].shape[1])
     tabf = numpy.ascontiguousarray(inputs["tab"].reshape(-1))
-
-    def run(sdfg):
-        y = numpy.zeros(nc)
-        sdfg(
-            x=inputs["x"].copy(),
-            e0=inputs["e0"].copy(),
-            e1=inputs["e1"].copy(),
-            tabf=tabf.copy(),
-            tsg=inputs["tsg"].copy(),
-            y=y,
-            NC=nc,
-            NE=ne,
-            V=v,
-        )
-        return {"y": y}
-
-    return run
+    flat = {"x": inputs["x"], "e0": inputs["e0"], "e1": inputs["e1"], "tabf": tabf, "tsg": inputs["tsg"]}
+    return bind_run(flat, {"y": lambda: numpy.zeros(nc)}, {"NC": nc, "NE": ne, "V": v})

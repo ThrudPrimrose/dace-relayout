@@ -37,6 +37,8 @@ gather isolation: Pad width, Block rows, Permute ELL<->SELL).
 import dace
 import numpy
 
+from relayout.corpus import bind_run
+
 
 NR = dace.symbol("NR")  # number of rows (matrix and output length)
 NC = dace.symbol("NC")  # number of columns (length of the gathered vector x)
@@ -109,12 +111,5 @@ def make_inputs(side=8, seed=0):
 
 
 def run_closure(inputs, side):
-    """A ``run(sdfg) -> {"y": ...}`` closure for the sweep: binds the inputs and a fresh zeroed ``y``."""
     n = side * side
-
-    def run(sdfg):
-        y = numpy.zeros(n)
-        sdfg(ecol=inputs["ecol"].copy(), eval_=inputs["eval_"].copy(), x=inputs["x"].copy(), y=y, NR=n, NC=n)
-        return {"y": y}
-
-    return run
+    return bind_run(inputs, {"y": lambda: numpy.zeros(n)}, {"NR": n, "NC": n})
