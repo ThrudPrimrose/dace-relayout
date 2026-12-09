@@ -203,9 +203,14 @@ class Conversion:
         return f"void relayout_{direction}_{self.name}(const {src} *{qualifier} src, {dst} *{qualifier} dst{symbols})"
 
 
+def c_positions(layout: IndexMap) -> tuple[list[str], list[str]]:
+    """A layout's extents as C, and one position variable per axis."""
+    extents = [c_expr(extent) for extent in layout.extents()]
+    return extents, [f"p{k}" for k in range(len(extents))]
+
+
 def host_function(conversion: Conversion, inward: bool) -> str:
-    extents = [c_expr(extent) for extent in conversion.layout.extents()]
-    positions = [f"p{k}" for k in range(len(extents))]
+    extents, positions = c_positions(conversion.layout)
     loops = "".join(
         f"{'    ' * (k + 1)}for (int64_t {p} = 0; {p} < {extent}; ++{p})\n"
         for k, (p, extent) in enumerate(zip(positions, extents, strict=True))
@@ -243,8 +248,7 @@ def grid_stride(var: str, bound: str) -> str:
 
 
 def device_function(conversion: Conversion, inward: bool) -> str:
-    extents = [c_expr(extent) for extent in conversion.layout.extents()]
-    positions = [f"p{k}" for k in range(len(extents))]
+    extents, positions = c_positions(conversion.layout)
     decompose, rest = [], "t"
     for k in reversed(range(len(extents))):
         decompose.append(f"        const int64_t {positions[k]} = {rest} % {extents[k]};\n")

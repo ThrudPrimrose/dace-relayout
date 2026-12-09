@@ -20,6 +20,7 @@ from relayout.passes.py.common import (
     SEND_KEYWORDS,
     LayoutError,
     element_loops,
+    fresh_name,
     locate,
     names_in,
     parse,
@@ -29,7 +30,7 @@ from relayout.passes.py.common import (
 )
 from relayout.passes.py.placement import Placement
 
-__all__ = ["MPI_BUFFERS", "RECV_KEYWORDS", "SEND_KEYWORDS", "Box", "MpiBuffer", "pack_mpi_buffers"]
+__all__ = ["Box", "MpiBuffer", "pack_mpi_buffers"]
 
 #: A logical box: per dimension a point (an index expression) or a range ``(begin, end)`` (end exclusive).
 type Box = tuple[str | tuple[str, str], ...]
@@ -82,14 +83,6 @@ def wait_index(body: list[ast.stmt], after: int, request: str) -> int:
     raise LayoutError(f"{where(body[after])}: no Wait for the request {request!r}; its unpack has no place")
 
 
-def fresh(func: ast.FunctionDef, base: str) -> str:
-    taken = names_in(func)
-    k = 0
-    while f"{base}{k}" in taken:
-        k += 1
-    return f"{base}{k}"
-
-
 def box_subscript(box: Box) -> str:
     return ", ".join(element if isinstance(element, str) else f"{element[0]}:{element[1]}" for element in box)
 
@@ -125,7 +118,7 @@ def packed_transfer(func: ast.FunctionDef, buffer: MpiBuffer) -> None:
     """``buffer`` moved through a contiguous array in logical order: packed before the call, unpacked after it
     (after the ``Wait`` of an ``Irecv``)."""
     body, k = locate(func, buffer.stmt)
-    packed = fresh(func, "relayout_packed_")
+    packed = fresh_name(names_in(func), "relayout_packed_")
     pack, unpack, allocate = packed_moves(buffer, packed)
     buffer.put(ast.Name(packed, ast.Load()))
     before = [statement(f"{packed} = {allocate}"), *pack]

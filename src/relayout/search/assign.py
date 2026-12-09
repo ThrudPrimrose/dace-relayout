@@ -36,14 +36,12 @@ __all__ = [
     "AssignmentCosts",
     "ConflictRow",
     "apply_assignment",
-    "apply_region_layout",
     "brute_force_trajectories",
     "conflict_report",
     "eval_costs",
     "greedy_assignment",
     "model_costs",
     "per_array_dp",
-    "to_assignment",
     "trajectory_cost",
 ]
 
@@ -235,18 +233,6 @@ def conflict_report(costs: AssignmentCosts, kernels: int, locked: set[int] | Non
     ]
 
 
-def to_assignment(
-    trajectories: dict[str, ArrayTrajectory], layouts: dict[str, list[Layout]]
-) -> dict[str, list[Layout]]:
-    """The trajectories as :func:`apply_assignment` takes them; all-identity ones left out."""
-    out = {}
-    for array, trajectory in trajectories.items():
-        by_tag = {layout.tag: layout for layout in layouts[array]}
-        if any(not by_tag[t].is_identity for t in trajectory.tags):
-            out[array] = [by_tag[t] for t in trajectory.tags]
-    return out
-
-
 def reads(state: dace.SDFGState, array: str) -> bool:
     """Whether ``state`` reads ``array``: an access node it leaves, or a reduction onto it."""
     return any(n.data == array and state.out_degree(n) > 0 for n in state.data_nodes()) or any(
@@ -278,6 +264,22 @@ def relayout_costs(
     return out
 
 
+def finish_costs(
+    sdfg: dace.SDFG,
+    kernels: list[Kernel],
+    layouts: dict[str, list[Layout]],
+    symbols: dict[str, int],
+    p: LogGP,
+    node_cost: dict[NodeKey, float],
+    untrusted: set[NodeKey] | None = None,
+) -> AssignmentCosts:
+    """An :class:`AssignmentCosts` from per-kernel times: liveness and modelled relayouts added."""
+    entry, last = liveness(kernels, list(layouts))
+    return AssignmentCosts(
+        layouts, node_cost, relayout_costs(sdfg, layouts, symbols, p), entry, last, untrusted or set()
+    )
+
+
 def model_costs(
     sdfg: dace.SDFG,
     kernels: list[Kernel],
@@ -307,8 +309,7 @@ def model_costs(
                 node_cost[(array, kernel.index, layout.tag)] = nest_memory_time(
                     p, moved, messages, exposed_concurrency(state, entry, p, cores)
                 )
-    entry, last = liveness(kernels, list(layouts))
-    return AssignmentCosts(layouts, node_cost, relayout_costs(sdfg, layouts, symbols, p), entry, last)
+    return finish_costs(sdfg, kernels, layouts, symbols, p, node_cost)
 
 
 def eval_costs(
@@ -340,8 +341,7 @@ def eval_costs(
                 node_cost[key] = 0.0 if timing is None else timing.median
                 if timing is not None and timing.contended:
                     untrusted.add(key)
-    entry, last = liveness(kernels, list(layouts))
-    return AssignmentCosts(layouts, node_cost, relayout_costs(sdfg, layouts, symbols, p), entry, last, untrusted)
+    return finish_costs(sdfg, kernels, layouts, symbols, p, node_cost, untrusted)
 
 
 @dataclass(frozen=True, slots=True)
@@ -361,24 +361,6 @@ def segments(trajectory: list[Layout]) -> list[tuple[int, int, Layout]]:
             out.append((start, k, trajectory[start]))
             start = k
     return out
-
-
-def apply_region_layout(
-    sdfg: dace.SDFG, kernels: list[Kernel], layouts: dict[str, Layout], region: tuple[int, int]
-) -> AppliedAssignment:
-    """Lay arrays out for the kernels ``[start, end)`` only (whole loops), the identity elsewhere."""
-    start, end = region
-    if not 0 <= start < end <= len(kernels) or any(s < start < e or s < end < e for s, e in loop_spans(kernels)):
-        raise ValueError(f"apply_region_layout: [{start}, {end}) is no run of whole loops of {len(kernels)} kernels")
-    identity = Layout("identity")
-    return apply_assignment(
-        sdfg,
-        kernels,
-        {
-            a: [identity] * start + [layout] * (end - start) + [identity] * (len(kernels) - end)
-            for a, layout in layouts.items()
-        },
-    )
 
 
 def apply_assignment(sdfg: dace.SDFG, kernels: list[Kernel], assignment: dict[str, list[Layout]]) -> AppliedAssignment:
