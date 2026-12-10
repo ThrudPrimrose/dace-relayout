@@ -1,0 +1,5 @@
+fp16,copy,copy,1.649682,28.603
+fp16,good,naive,28.755090,4.102
+fp16,bad,naive,279.732310,0.422
+fp16,good,staged,32.050824,3.681
+fp16,bad,staged,106.273869,1.110

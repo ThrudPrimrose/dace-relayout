@@ -1,0 +1,5 @@
+fp64,copy,copy,7.350545,25.678
+fp64,good,naive,16.955519,27.829
+fp64,bad,naive,451.889349,1.044
+fp64,good,staged,41.046092,11.496
+fp64,bad,staged,324.214837,1.455
