@@ -1,0 +1,14 @@
+variant,phase,bytes,seconds,gb_per_s
+bulk,pack,737280,0.000074871,9.847
+bulk,transport,737280,0.000083236,8.858
+bulk,unpack,737280,0.000086025,8.570
+bulk,end-to-end,737280,0.000174477,4.226
+gather,pack,737280,0.000761485,0.968
+gather,transport,737280,0.000090856,8.115
+gather,unpack,737280,0.000768271,0.960
+gather,end-to-end,737280,0.001562477,0.472
+bulk-slow-axis,pack,737280,0.000400164,1.842
+bulk-slow-axis,transport,737280,0.000096151,7.668
+bulk-slow-axis,unpack,737280,0.000592419,1.245
+bulk-slow-axis,end-to-end,737280,0.000938117,0.786
+JSON {"cells": 4096, "levels": 90, "halo": 1024, "medians": {"bulk": {"pack": 7.487100083380938e-05, "transport": 8.323602378368378e-05, "unpack": 8.602545130997896e-05, "end-to-end": 0.00017447653226554394}, "gather": {"pack": 0.0007614854839630425, "transport": 9.085552301257849e-05, "unpack": 0.000768270983826369, "end-to-end": 0.0015624769730493426}, "bulk-slow-axis": {"pack": 0.00040016352431848645, "transport": 9.615096496418118e-05, "unpack": 0.0005924194701947272, "end-to-end": 0.0009381170384585857}}}

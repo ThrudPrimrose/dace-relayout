@@ -1,0 +1,5 @@
+fp32,copy,copy,3.876199,24.346
+fp32,good,naive,10.682361,22.086
+fp32,bad,naive,505.368096,0.467
+fp32,good,staged,19.672450,11.993
+fp32,bad,staged,274.772852,0.859

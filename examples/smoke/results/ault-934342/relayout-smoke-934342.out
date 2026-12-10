@@ -1,0 +1,38 @@
+=== numpy/mpi4py
+2.5.5 4.1.2
+=== gather vs bulk
+variant,phase,bytes,seconds,gb_per_s
+bulk,pack,737280,0.000074871,9.847
+bulk,transport,737280,0.000083236,8.858
+bulk,unpack,737280,0.000086025,8.570
+bulk,end-to-end,737280,0.000174477,4.226
+gather,pack,737280,0.000761485,0.968
+gather,transport,737280,0.000090856,8.115
+gather,unpack,737280,0.000768271,0.960
+gather,end-to-end,737280,0.001562477,0.472
+bulk-slow-axis,pack,737280,0.000400164,1.842
+bulk-slow-axis,transport,737280,0.000096151,7.668
+bulk-slow-axis,unpack,737280,0.000592419,1.245
+bulk-slow-axis,end-to-end,737280,0.000938117,0.786
+JSON {"cells": 4096, "levels": 90, "halo": 1024, "medians": {"bulk": {"pack": 7.487100083380938e-05, "transport": 8.323602378368378e-05, "unpack": 8.602545130997896e-05, "end-to-end": 0.00017447653226554394}, "gather": {"pack": 0.0007614854839630425, "transport": 9.085552301257849e-05, "unpack": 0.000768270983826369, "end-to-end": 0.0015624769730493426}, "bulk-slow-axis": {"pack": 0.00040016352431848645, "transport": 9.615096496418118e-05, "unpack": 0.0005924194701947272, "end-to-end": 0.0009381170384585857}}}
+=== compile icon_vt_layout
+=== icon_vt_layout
+fp64,copy,copy,7.350545,25.678
+fp64,good,naive,16.955519,27.829
+fp64,bad,naive,451.889349,1.044
+fp64,good,staged,41.046092,11.496
+fp64,bad,staged,324.214837,1.455
+sink 4.41932e+06 (ne=131072 nl=90 nc=131072 reps=15 threads=8)
+fp32,copy,copy,3.876199,24.346
+fp32,good,naive,10.682361,22.086
+fp32,bad,naive,505.368096,0.467
+fp32,good,staged,19.672450,11.993
+fp32,bad,staged,274.772852,0.859
+sink 4.41932e+06 (ne=131072 nl=90 nc=131072 reps=15 threads=8)
+fp16,copy,copy,1.649682,28.603
+fp16,good,naive,28.755090,4.102
+fp16,bad,naive,279.732310,0.422
+fp16,good,staged,32.050824,3.681
+fp16,bad,staged,106.273869,1.110
+sink 4.41931e+06 (ne=131072 nl=90 nc=131072 reps=15 threads=8)
+DONE
