@@ -1,3 +1,5 @@
+# Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 # relayout CI: the suite without MPI, and the MPI tests on two ranks.
 name: ci
 on:
@@ -20,7 +22,12 @@ jobs:
       # DaCe builds through CMake + Ninja.
       - run: sudo apt-get update && sudo apt-get install -y ninja-build
       - run: uv sync --locked --group fparena
+      # mypy and pyright run as their own steps below
       - run: uv run --no-sync pre-commit run --all-files
+        env:
+          SKIP: mypy,pyright
+      - run: uv run --no-sync mypy
+      - run: uv run --no-sync pyright
       - run: uv run --no-sync pytest -q -rfEs tests
         env:
           OMP_NUM_THREADS: "1"

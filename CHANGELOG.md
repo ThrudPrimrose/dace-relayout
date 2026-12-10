@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Strict mypy and pyright (standard) over `src/` and `tests/` in `pyproject.toml`, pre-commit and CI; the package ships `py.typed`; `relayout.ops` exports `Bit`, and its `Annotated` field aliases (`ArrayName`, `Dim`, ...) are types only, no longer called
+
 ## 0.1.2 (2026-11-23)
 
 - fortran and fparena are checkout groups, not published extras: dace-fortran and FP-Arena are not on PyPI, so an extra naming them could resolve to whatever someone registers there (39f662f)

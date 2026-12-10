@@ -1,3 +1,5 @@
+# Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
@@ -32,7 +34,7 @@ mpi = ["mpi4py"]
 # Checkout-only: dace-fortran is not on PyPI, so naming it in the published metadata (an extra) would let whoever
 # registers the name there run code on `pip install dace-relayout[...]`. Groups are never published.
 [dependency-groups]
-dev = ["pytest", "pytest-timeout", "ruff", "pre-commit", "ml-dtypes"]
+dev = ["pytest", "pytest-timeout", "ruff", "pre-commit", "ml-dtypes", "mypy", "pyright[nodejs]"]
 # The Fortran kernels: dace-fortran builds its nanobind bridge on first use but lists nanobind only in its
 # testing group.
 fortran = ["dace-fortran", "nanobind"]
@@ -74,3 +76,33 @@ target-version = "py312"
 "corpus/k*.py" = ["E731"]
 # An explicit dace tasklet binds its connectors (a << A[...]) by name, which pyflakes cannot see.
 "tests/test_sdfg_canonicalize_schedule.py" = ["F821", "F841"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+files = ["src", "tests"]
+# the checkout, not the installed copy
+mypy_path = ["src"]
+explicit_package_bases = true
+
+[[tool.mypy.overrides]]
+# untyped dependencies: their names are Any, so code that uses them is checked only at its own annotations
+module = ["dace.*", "sympy.*", "fp_arena.*", "dace_fortran.*", "islpy.*", "z3.*", "mpi4py.*", "cupy.*", "hpcagent_bench.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# @dace.program is untyped (Any), so mypy reads every decorated program as an untyped function
+module = ["relayout.corpus.*", "tests.*"]
+disallow_untyped_decorators = false
+
+[[tool.mypy.overrides]]
+# these subclass DaCe's Pass and UntileLoops (untyped, so Any); the subclass's own members stay checked
+module = ["relayout.passes.sdfg.unblock_dimensions", "relayout.passes.sdfg.untile_blocked_loops"]
+disallow_subclassing_any = false
+
+[tool.pyright]
+typeCheckingMode = "standard"
+pythonVersion = "3.12"
+include = ["src", "tests"]
+# untyped dependencies stay as mypy treats them
+reportMissingTypeStubs = false
