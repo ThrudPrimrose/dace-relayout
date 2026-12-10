@@ -1,31 +1,36 @@
 # Copyright 2019-2026 ETH Zurich and the DaCe authors. All rights reserved.
+# Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """The layout candidates of every :mod:`relayout.corpus` program: a name per way to lay the program out
 (:func:`relayout.search.candidates.build` turns them into sweep candidates). ``CANDIDATES`` maps a corpus
 module name to the function that returns its candidates."""
 
 import itertools
+from collections.abc import Callable
+
+import dace
 
 from relayout.corpus import k05_spmv, k09_particle_field_affinity
-from relayout.search.candidates import apply_layout, layouts_of, shuffled, zip_fields
+from relayout.search.candidates import Apply, apply_layout, layouts_of, shuffled, zip_fields
 from relayout.passes.sdfg.prepare import prepare
 from relayout.ops import Block, Pad, Permute, Shuffle
 from relayout.search.layouts import IDENTITY, Layout, blockings, permutations
 
 
-def atax_candidates():
+def atax_candidates() -> dict[str, Apply]:
     """The global layout candidates for this kernel: every dimension permutation of the shared ``A``
     (row-major vs column-major storage). All are transparent, so every candidate reproduces the
     oracle."""
     return layouts_of("A", permutations("A", 2))
 
 
-def bicg_candidates():
+def bicg_candidates() -> dict[str, Apply]:
     """The global layout candidates for this kernel: every dimension permutation of ``A`` (row-major
     vs column-major), the read-orientation conflict the pair nest exposes."""
     return layouts_of("A", permutations("A", 2))
 
 
-def e1_matrix_add_candidates():
+def e1_matrix_add_candidates() -> dict[str, Apply]:
     """The Permute family (row- vs column-major storage of ``B``) and the Block family (rows of ``B`` in
     contiguous ``[T, N]`` panels for T in {8, 16, 32})."""
     cands = layouts_of("B", permutations("B", 2))
@@ -33,7 +38,7 @@ def e1_matrix_add_candidates():
     return cands
 
 
-def e6_indirect_stencil_candidates():
+def e6_indirect_stencil_candidates() -> dict[str, Apply]:
     """The global layout candidates, each a single-array dimension permutation (identity included):
 
       * ``w`` / ``z_w_v`` -- gathered field orientation, ``[N, NL]`` (horizontal-first) vs ``[NL, N]``
@@ -42,24 +47,24 @@ def e6_indirect_stencil_candidates():
 
     Every permute is transparent, so all candidates reproduce the oracle; the sweep only picks the fastest physical layout.
     """
-    cands = {}
+    cands: dict[str, Apply] = {}
     for arr in ("w", "z_w_v", "cell_idx", "vert_idx"):
         cands.update(layouts_of(arr, permutations(arr, 2)))
     return cands
 
 
-def icon_one_loop_candidates():
+def icon_one_loop_candidates() -> dict[str, Apply]:
     """The global layout candidates: every dimension permutation of each read field (identity
     included). ``vn`` is the vertical-stride-sensitive field read at ``jk`` and ``jk-1``; ``vt`` and
     ``wgtfac_e`` are the level-difference operands. Every permute is transparent, so all candidates
     reproduce the oracle -- the sweep only picks the fastest."""
-    cands = {}
+    cands: dict[str, Apply] = {}
     for arr in ("vn", "vt", "wgtfac_e"):
         cands.update(layouts_of(arr, permutations(arr, 3)))
     return cands
 
 
-def icon_zekinh_candidates():
+def icon_zekinh_candidates() -> dict[str, Apply]:
     """The global layout candidates, each a single-array dimension permutation (identity included):
 
       * ``z_kin_hor_e`` -- gathered-field orientation over ``[NB, NLEV, NPROMA]`` (blocked ICON default
@@ -70,22 +75,22 @@ def icon_zekinh_candidates():
     Every permute is transparent, so all candidates reproduce the oracle; the sweep only picks the fastest physical layout.
 
     """
-    cands = {}
+    cands: dict[str, Apply] = {}
     for arr in ("z_kin_hor_e", "edge_idx", "edge_blk"):
         cands.update(layouts_of(arr, permutations(arr, 3)))
     return cands
 
 
-def k01_stream_triad_candidates():
+def k01_stream_triad_candidates() -> dict[str, Apply]:
     """Block family over each read operand (unblocked + ``[N/T, T]`` tiles for T in {8, 16})."""
-    cands = {}
+    cands: dict[str, Apply] = {}
     for arr in ("b", "c"):
         blocks = [Layout(f"block{t}", (Block(arr, "i0", str(t), ("o", "f")),)) for t in (8, 16)]
         cands.update(layouts_of(arr, [Layout(IDENTITY), *blocks]))
     return cands
 
 
-def k02_transpose_blocked_candidates():
+def k02_transpose_blocked_candidates() -> dict[str, Apply]:
     """The Permute family (row- vs column-major storage of ``A``) and the Block family (rows of ``A`` in
     contiguous ``[T, N]`` panels for T in {8, 16, 32})."""
     cands = layouts_of("A", permutations("A", 2))
@@ -93,7 +98,7 @@ def k02_transpose_blocked_candidates():
     return cands
 
 
-def k03_complex_conjugate_zip_candidates():
+def k03_complex_conjugate_zip_candidates() -> dict[str, Apply]:
     """AoS / SoA / AoSoA layouts of the (re, im) complex array: Zip, and Zip then Block (AoSoA)."""
     return {
         "unzipped_soa": lambda sdfg: None,
@@ -103,12 +108,12 @@ def k03_complex_conjugate_zip_candidates():
     }
 
 
-def k04_mvt_candidates():
+def k04_mvt_candidates() -> dict[str, Apply]:
     """The global layout candidates for this kernel: every dimension permutation of ``A``."""
     return layouts_of("A", permutations("A", 2))
 
 
-def k05_spmv_candidates():
+def k05_spmv_candidates() -> dict[str, Apply]:
     """The global layout candidates for the ELL matrices:
 
       * ``eval_:perm10`` / ``ecol:perm10`` -- row-major ELL ``[NR, W]`` vs column-major SELL slab ``[W, NR]``
@@ -125,7 +130,7 @@ def k05_spmv_candidates():
     return cands
 
 
-def k06_gather_accumulate_scatter_candidates():
+def k06_gather_accumulate_scatter_candidates() -> dict[str, Apply]:
     """The layout candidates: renumber ``x`` by each bijection ``sigma`` (plus the unshuffled base). The
     XOR swizzle ``i ^ 3`` permutes within each block of 4 (``3 - f`` on the block offset ``f``, so ``N``
     a multiple of 4); the cyclic shift holds for any ``N``. Every Shuffle is transparent, so all candidates
@@ -135,12 +140,12 @@ def k06_gather_accumulate_scatter_candidates():
     return layouts_of("x", [Layout(IDENTITY), xor, cyclic])
 
 
-def k07_icon_stencil_candidates():
+def k07_icon_stencil_candidates() -> dict[str, Apply]:
     """The global layout candidates: every dimension permutation of ``A`` (vertical-first, etc.)."""
     return layouts_of("A", permutations("A", 3))
 
 
-def k08_mesh_scatter_candidates():
+def k08_mesh_scatter_candidates() -> dict[str, Apply]:
     """The global layout candidates:
 
       * ``identity``    -- AoS ``[NC, V]`` sign table, natural cell order.
@@ -161,7 +166,7 @@ def k08_mesh_scatter_candidates():
     return cands
 
 
-def k09_particle_field_affinity_candidates():
+def k09_particle_field_affinity_candidates() -> dict[str, Apply]:
     """The global layout candidates for the particle state:
 
     * ``soa``     -- identity: keep the F fields fully unzipped ([N] each).
@@ -176,27 +181,27 @@ def k09_particle_field_affinity_candidates():
     }
 
 
-def k10_omen_windowed_contraction_candidates():
+def k10_omen_windowed_contraction_candidates() -> dict[str, Apply]:
     """The global layout candidates: the dimension order of ``G``'s two batch axes -- consumer
     order (NA, NE) identity vs producer order (NE, NA) via a transparent Permute."""
 
-    def producer_order(sdfg):
+    def producer_order(sdfg: dace.SDFG) -> None:
         apply_layout(sdfg, "G", Layout("ea", (Permute("G", ("i1", "i0", "i2", "i3")),)))
 
     return {"ae_consumer": (lambda sdfg: None), "ea_producer": producer_order}
 
 
-def k11_thomas_candidates():
+def k11_thomas_candidates() -> dict[str, Apply]:
     """interleaved (K,NB) vs system-major (NB,K): permute all four coefficient arrays."""
 
-    def system_major(sdfg):
+    def system_major(sdfg: dace.SDFG) -> None:
         for array in "abcd":
             apply_layout(sdfg, array, Layout("system_major", (Permute(array, ("i1", "i0")),)))
 
     return {"interleaved": (lambda sdfg: None), "system_major": system_major}
 
 
-def k12_dlt_stencil_candidates():
+def k12_dlt_stencil_candidates() -> dict[str, Apply]:
     """``x`` as it is and dimension-lifted ([V, N/V]) for V in {4, 8}."""
     lifted = [Layout(f"dlt{v}", (Block("x", "i0", str(v), ("o", "f")), Permute("x", ("f", "o")))) for v in (4, 8)]
     return layouts_of("x", [Layout(IDENTITY), *lifted])
@@ -207,7 +212,7 @@ K13_CONV1X1_CHANNEL_LAYOUTS_CBLOCK = (
 )
 
 
-def k13_conv1x1_channel_layouts_candidates():
+def k13_conv1x1_channel_layouts_candidates() -> dict[str, Apply]:
     """Permute family over X (NCHW and its 23 other dimension orders) plus the nChw16c Block of X's C axis."""
     orders = [order for order in itertools.permutations(range(4)) if order != (0, 1, 2, 3)]
     permuted = [Layout(f"perm{''.join(map(str, o))}", (Permute("X", tuple(f"i{d}" for d in o)),)) for o in orders]
@@ -227,38 +232,38 @@ K14_EYTZINGER_SEARCH_SHUFFLES = (
 )
 
 
-def k14_eytzinger_search_candidates():
+def k14_eytzinger_search_candidates() -> dict[str, Apply]:
     """The global layout candidates for this kernel: the unshuffled key array plus
     each registered element reordering of ``A`` (Eytzinger stand-in, cyclic, reversal)."""
     return layouts_of("A", [Layout(IDENTITY), *K14_EYTZINGER_SEARCH_SHUFFLES])
 
 
-def k15_colstore_candidates():
+def k15_colstore_candidates() -> dict[str, Apply]:
     return layouts_of("T", permutations("T", 2))
 
 
-def k16_nbody_force_candidates():
+def k16_nbody_force_candidates() -> dict[str, Apply]:
     """AoS (N,3) identity vs SoA (3,N): one transparent Permute of ``pos``'s two axes."""
     return layouts_of("pos", permutations("pos", 2))  # aos: permute_pos_01, soa: permute_pos_10
 
 
-def k17_knn_bruteforce_candidates():
+def k17_knn_bruteforce_candidates() -> dict[str, Apply]:
     """AoS (NR,D) identity vs SoA (D,NR): one transparent Permute of ``ref``'s two axes."""
     return layouts_of("ref", permutations("ref", 2))  # permute_ref_01 (aos), permute_ref_10 (soa)
 
 
-def k18_scattering_self_energies_candidates():
+def k18_scattering_self_energies_candidates() -> dict[str, Apply]:
     """The batch-axis order of ``G``: energy-outer (identity) vs atom-outer (swap NE and NA, so the
     gathered neighbour's energy window is contiguous) -- one transparent Permute, the k10 decision."""
 
-    def atom_outer(sdfg):
+    def atom_outer(sdfg: dace.SDFG) -> None:
         apply_layout(sdfg, "G", Layout("atom_outer", (Permute("G", ("i0", "i2", "i1", "i3", "i4")),)))
 
     return {"e_outer": (lambda sdfg: None), "atom_outer": atom_outer}
 
 
 #: corpus module name -> its layout candidates.
-CANDIDATES = {
+CANDIDATES: dict[str, Callable[[], dict[str, Apply]]] = {
     "atax": atax_candidates,
     "bicg": bicg_candidates,
     "e1_matrix_add": e1_matrix_add_candidates,

@@ -1,4 +1,5 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Sparse formats from one canonical CSR: each format decoded back to a dense matrix equals the CSR's, every
 format converts to every other (relayout.sparse.decode / convert), a program written for one format is called
 with another through relayout.sparse.boundary, and the gather / scatter kernels move values (with a cast) as
@@ -14,7 +15,7 @@ import pytest
 
 from relayout.convert import Gather, compile_host, host_source
 import dace
-from relayout.sparse import Csr, SparseFormat, boundary, convert, gather, plan, scatter
+from relayout.sparse import Csr, SparseFormat, SparsePlan, boundary, convert, gather, plan, scatter
 
 LABELS = ("csr", "csc", "coo", "bsr:2", "bsr:3", "dia", "ell")
 
@@ -27,7 +28,7 @@ def random_csr(rows: int, cols: int, density: float, seed: int) -> tuple[Csr, np
     return Csr((rows, cols), indptr, col.astype(np.int64)), dense[row, col]
 
 
-def decode(scheme, data: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
+def decode(scheme: SparsePlan, data: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
     """The dense matrix a format's buffers describe, read the way its ABI documents them."""
     rows, cols = shape
     out = np.zeros(shape)
@@ -109,7 +110,7 @@ def test_every_format_converts_to_every_other(given: str, wanted: str) -> None:
 
 def ell_spmv(
     A_indices: np.ndarray, A_data: np.ndarray, x: np.ndarray, y: np.ndarray, N: int, M: int, A_width: int
-) -> None:  # noqa: N803
+) -> None:
     """y = A x with A in ELL (padding: index -1)."""
     for r in range(N):
         for s in range(A_width):
@@ -121,9 +122,11 @@ NR, NC, W = (dace.symbol(s) for s in ("N", "M", "A_width"))
 
 
 @dace.program
-def ell_spmv_sdfg(A_indices: dace.int64[NR, W], A_data: dace.float64[NR, W], x: dace.float64[NC], y: dace.float64[NR]):  # noqa: N803
-    for r in range(NR):
-        for s in range(W):
+def ell_spmv_sdfg(
+    A_indices: dace.int64[NR, W], A_data: dace.float64[NR, W], x: dace.float64[NC], y: dace.float64[NR]
+) -> None:
+    for r in range(NR):  # pyright: ignore[reportArgumentType]  # dace symbol bound
+        for s in range(W):  # pyright: ignore[reportArgumentType]  # dace symbol bound
             if A_indices[r, s] >= 0:
                 y[r] += A_data[r, s] * x[A_indices[r, s]]
 

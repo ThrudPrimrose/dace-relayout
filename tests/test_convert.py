@@ -1,4 +1,5 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """The conversion kernels against numpy: element casts bit for bit (ml_dtypes for bfloat16 and fp8),
 layouts cell for cell, both directions, built with the host C compiler (``$CC``, default ``cc``); the
 device kernels when cupy has a GPU."""
@@ -8,9 +9,12 @@ import itertools
 import os
 import pathlib
 import tempfile
+from collections.abc import Sequence
+from typing import Any
 
 import ml_dtypes
 import numpy as np
+import numpy.typing as npt
 import pytest
 
 from tests.conftest import LAYOUT_CASES, LAYOUT_SHAPE
@@ -25,7 +29,7 @@ from relayout.convert import (
     to_layout,
 )
 from relayout.layout import IndexMap
-from relayout.ops import ArraySpec, Block, Pad, Permute, Shuffle, eval_index, run
+from relayout.ops import ArraySpec, Block, Operation, Pad, Permute, Shuffle, eval_index, run
 
 NARROW = {
     "float16": np.dtype(np.float16),
@@ -54,7 +58,7 @@ def probes(source: np.dtype) -> np.ndarray:
     edges = [0.0, -0.0, np.inf, -np.inf, np.nan, 448.0, 449.0, 464.0, 65504.0, 65519.9, 65520.0, 57344.0, 61440.0]
     edges += [-0.0026474]  # a bfloat16 near-tie ml_dtypes rounds through float32
     for fmt in NARROW.values():
-        info = ml_dtypes.finfo(fmt)
+        info = ml_dtypes.finfo(fmt)  # type: ignore[no-untyped-call]  # ml_dtypes ships no annotations for finfo
         grid = np.array([info.tiny, info.smallest_subnormal, float(info.max)], dtype=np.float64)
         edges += [*grid, *(grid * 1.5), *(grid / 2), *(grid * 0.75)]
         steps = np.arange(-16, 16, dtype=np.float64)
@@ -116,7 +120,7 @@ def test_the_numpy_form_folds_a_root_over_the_grid() -> None:
     np.testing.assert_array_equal(from_layout(stored, layout, {}), np.arange(8.0))
 
 
-def layout_for(ops: list, shape: tuple[int, ...]) -> IndexMap:
+def layout_for(ops: Sequence[Operation], shape: tuple[int, ...]) -> IndexMap:
     return run(ops, [ArraySpec("A", len(shape))], (), "operations").layout("A", ["N", "M"])
 
 
@@ -271,10 +275,10 @@ def test_a_group_of_0d_parts_builds_and_zips(tmp_path: pathlib.Path) -> None:
     a, b = np.array(1.5, np.float32), np.array(2.25)
     whole = np.zeros((), np.dtype([("a", np.float32), ("b", np.float64)], align=True))
     group_call(lib, "relayout_zip_t", [a, b, whole], group)
-    assert (whole["a"], whole["b"]) == (1.5, 2.25)
-    back = [np.zeros((), np.float32), np.zeros(())]
+    assert (float(whole["a"]), float(whole["b"])) == (1.5, 2.25)
+    back: list[npt.NDArray[Any]] = [np.zeros((), np.float32), np.zeros(())]
     group_call(lib, "relayout_unzip_t", [whole, *back], group)
-    assert (back[0], back[1]) == (1.5, 2.25)
+    assert (float(back[0]), float(back[1])) == (1.5, 2.25)
 
 
 def test_the_device_kernels_match_the_host(tmp_path: pathlib.Path) -> None:

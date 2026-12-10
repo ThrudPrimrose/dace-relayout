@@ -1,4 +1,5 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """The global assignment: the DP is the enumeration's optimum, the model prices a transposed reader's
 layout lower, and every applied trajectory (permuted or blocked, with paid boundaries, read-only
 returns and loop bodies) computes what the program computed."""
@@ -32,7 +33,7 @@ CPU = LogGP(L=100e-9, o=0.0, g=5e-9, G=1e-11, line_bytes=64, sector_bytes=64, bw
 
 
 @dace.program
-def conflict(A: dace.float64[N, N], B: dace.float64[N, N], C: dace.float64[N, N], D: dace.float64[N, N]):
+def conflict(A: dace.float64[N, N], B: dace.float64[N, N], C: dace.float64[N, N], D: dace.float64[N, N]) -> None:
     for i, j in dace.map[0:N, 0:N]:
         B[i, j] = A[i, j] * 2.0
     for i, j in dace.map[0:N, 0:N]:
@@ -147,7 +148,7 @@ def test_an_applied_trajectory_computes_the_program(case: str) -> None:
 
 
 @dace.program
-def looped(A: dace.float64[N, N], B: dace.float64[N, N]):
+def looped(A: dace.float64[N, N], B: dace.float64[N, N]) -> None:
     for _ in range(3):
         for i, j in dace.map[0:N, 0:N]:
             B[i, j] = A[j, i] + B[i, j]

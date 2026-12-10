@@ -1,9 +1,13 @@
+# Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Single-process OMEN SSE: the Python and Fortran frontends against the numpy closed form."""
 
 import pathlib
 import tempfile
+from typing import Any
 
 import numpy as np
+import numpy.typing as npt
 import pytest
 
 from tests.conftest import flang_missing
@@ -14,7 +18,13 @@ HERE = pathlib.Path(omen_sse.__file__).parent
 SIZE = omen_sse.SIZES["S"]
 
 
-def naive(neigh_idx, dH, G, D, Sigma):
+def naive(
+    neigh_idx: npt.NDArray[Any],
+    dH: npt.NDArray[Any],
+    G: npt.NDArray[Any],
+    D: npt.NDArray[Any],
+    Sigma: npt.NDArray[Any],
+) -> None:
     """The OMEN loop nest in plain numpy; pins the closed form in ``reference``."""
     Nkz, NE, _, _, _ = G.shape
     Nqz, Nw, NA, NB, N3D, _ = D.shape
@@ -30,7 +40,7 @@ def naive(neigh_idx, dH, G, D, Sigma):
                                     Sigma[k, E, a] += dHG @ (dH[a, b, j] * D[q, w, a, b, i, j])
 
 
-def test_reference_matches_loop_nest():
+def test_reference_matches_loop_nest() -> None:
     args = omen_sse.initialize(**SIZE)
     expected = args[-1].copy()
     naive(*args[:-1], expected)
@@ -38,7 +48,7 @@ def test_reference_matches_loop_nest():
     np.testing.assert_allclose(args[-1], expected, rtol=1e-12)
 
 
-def test_python_frontend():
+def test_python_frontend() -> None:
     neigh_idx, dH, G, D, Sigma = omen_sse.initialize(**SIZE)
     expected = Sigma.copy()
     omen_sse.reference(neigh_idx, dH, G, D, expected)
@@ -49,8 +59,8 @@ def test_python_frontend():
 
 @pytest.mark.fortran
 @pytest.mark.skipif(flang_missing(), reason="no dace-fortran (group 'fortran') or no LLVM flang")
-def test_fortran_frontend(tmp_path):
-    import dace_fortran
+def test_fortran_frontend(tmp_path: pathlib.Path) -> None:
+    import dace_fortran  # pyright: ignore[reportMissingImports]  # optional dependency, group fortran
 
     sdfg = dace_fortran.build_sdfg(
         (HERE / "sse.f90").read_text(), entry="sse_mod::sse", name="omen_sse_f", out_dir=str(tmp_path / "sdfg")

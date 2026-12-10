@@ -3,6 +3,7 @@
 """The OMEN transpose experiment's size and payload bookkeeping, without a build."""
 
 import pathlib
+from types import ModuleType
 
 import pytest
 
@@ -11,7 +12,7 @@ from tests.conftest import load_example, mpi_or_skip
 OMEN = pathlib.Path(__file__).parents[1] / "examples" / "initial_experiments" / "omen_transpose.py"
 
 
-def omen():
+def omen() -> ModuleType:
     """The experiment script as a module: examples/ is not an importable package."""
     mpi_or_skip()  # import guard: the script imports mpi4py at top level
     return load_example(OMEN, "omen_transpose")

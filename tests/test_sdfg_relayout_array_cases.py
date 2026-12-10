@@ -1,12 +1,16 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """The SDFG rewrite on the forms the old per-transformation passes broke on (ported from dace@extended's
 layout tests): reductions (WCR) keep accumulating, an array a nested SDFG reads and writes is laid out
 once, and an interstate subscript follows the layout."""
+
+from collections.abc import Sequence
 
 import numpy as np
 import pytest
 
 import dace
+from dace.frontend.python.parser import DaceProgram
 from tests.conftest import variant
 from relayout.passes.sdfg.placement import physical_subset
 from relayout.passes.sdfg.prepare import prepare
@@ -14,29 +18,29 @@ from relayout.passes.sdfg.relayout_array import relayout_array
 from relayout.passes.sdfg.rewrite_accesses import rewrite_subscripts
 from relayout.convert import from_layout, to_layout
 from relayout.layout import IndexMap
-from relayout.ops import ArraySpec, Block, Pad, Permute, Shuffle, run
+from relayout.ops import ArraySpec, Block, Operation, Pad, Permute, Shuffle, run
 
 NI, NJ, NK = (dace.symbol(s) for s in ("NI", "NJ", "NK"))
 
 
-def layout(ops: list, shape: list[str]) -> IndexMap:
+def layout(ops: Sequence[Operation], shape: list[str]) -> IndexMap:
     return run(ops, [ArraySpec("A", len(shape))], (), "operations").layout("A", shape)
 
 
 @dace.program
-def reduce_collapsed(A: dace.float64[NI, NJ, NK], out: dace.float64[NI, NK]):  # noqa: N803
+def reduce_collapsed(A: dace.float64[NI, NJ, NK], out: dace.float64[NI, NK]) -> None:
     for i, j, k in dace.map[0:NI, 0:NJ, 0:NK]:
         out[i, k] += A[i, j, k]
 
 
 @dace.program
-def reduce_nested(A: dace.float64[NI, NJ, NK], out: dace.float64[NI, NK]):  # noqa: N803
+def reduce_nested(A: dace.float64[NI, NJ, NK], out: dace.float64[NI, NK]) -> None:
     for i, k in dace.map[0:NI, 0:NK]:
         for j in dace.map[0:NJ]:
             out[i, k] += A[i, j, k]
 
 
-REDUCTION_LAYOUTS = {
+REDUCTION_LAYOUTS: dict[str, tuple[list[Operation], list[Operation]]] = {
     "permute": ([Permute("A", ("i2", "i0", "i1"))], [Permute("A", ("i1", "i0"))]),
     "block": ([Block("A", "i1", "2", ("o", "f"))], [Block("A", "i0", "4", ("o", "f"))]),
     "pad+shuffle": (
@@ -48,9 +52,9 @@ REDUCTION_LAYOUTS = {
 
 @pytest.mark.parametrize("program", [reduce_collapsed, reduce_nested])
 @pytest.mark.parametrize("case", sorted(REDUCTION_LAYOUTS))
-def test_a_reduction_keeps_accumulating(program: object, case: str) -> None:
+def test_a_reduction_keeps_accumulating(program: DaceProgram, case: str) -> None:
     a_ops, out_ops = REDUCTION_LAYOUTS[case]
-    sdfg = prepare(program.to_sdfg(simplify=True))  # type: ignore[attr-defined]
+    sdfg = prepare(program.to_sdfg(simplify=True))
     variant(sdfg, case.replace("+", "_"))
     relayout_array(sdfg, "A", layout(a_ops, ["NI", "NJ", "NK"]))
     relayout_array(sdfg, "out", layout(out_ops, ["NI", "NK"]))

@@ -3,6 +3,7 @@
 """The ICON layout bookkeeping and argument construction, without building an SDFG."""
 
 import pathlib
+from types import ModuleType
 
 import numpy as np
 import pytest
@@ -12,7 +13,7 @@ from tests.conftest import load_example
 ICON = pathlib.Path(__file__).parents[1] / "examples" / "initial_experiments" / "icon_vt_layout_precision.py"
 
 
-def icon():
+def icon() -> ModuleType:
     """The experiment script as a module: examples/ is not an importable package."""
     return load_example(ICON, "icon_vt_layout_precision")
 

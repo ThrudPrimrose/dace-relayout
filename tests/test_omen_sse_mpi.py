@@ -1,9 +1,16 @@
+# Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Distributed OMEN SSE (energy -> momentum Alltoall). Run under ``mpirun -n 2 pytest tests/test_omen_sse_mpi.py``."""
 
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
+import dace
 import numpy as np
+import numpy.typing as npt
 import pytest
+from dace.sdfg.utils import distributed_compile
 
 from tests.conftest import flang_missing, mpi_or_skip
 from relayout.passes.sdfg.apply_requests import apply_requests
@@ -16,21 +23,23 @@ HERE = Path(omen_sse.__file__).parent
 SIZE = dict(omen_sse.SIZES["S"], Nkz=4, NE=4)
 
 
-def comm_or_skip():
+def comm_or_skip() -> Any:  # an mpi4py communicator
     comm = mpi_or_skip().COMM_WORLD
     if comm.Get_size() < 2:
         pytest.skip("needs mpirun -n >= 2")
     return comm
 
 
-def build_on_root(comm, build):
+def build_on_root(
+    comm: Any,  # an mpi4py communicator
+    build: Callable[[], dace.SDFG],
+) -> Callable[..., Any]:
     """Build and compile on rank 0 only, then let the others load the same artifact.
 
     Rank 0's build error is broadcast, so every rank raises it instead of the others waiting in the compile broadcast.
     """
-    from dace.sdfg.utils import distributed_compile
-
-    sdfg, error = None, None
+    sdfg: dace.SDFG | None = None
+    error: str | None = None
     if comm.Get_rank() == 0:
         try:
             sdfg = build()
@@ -39,10 +48,13 @@ def build_on_root(comm, build):
     error = comm.bcast(error, root=0)
     if error is not None:
         raise RuntimeError(f"rank 0 failed to build the SDFG: {error}")
-    return distributed_compile(sdfg, comm)
+    compiled: Callable[..., Any] = distributed_compile(sdfg, comm)
+    return compiled
 
 
-def local_problem(comm):
+def local_problem(
+    comm: Any,  # an mpi4py communicator
+) -> tuple[dict[str, npt.NDArray[Any]], npt.NDArray[Any], dict[str, int]]:
     """Every rank builds the same global inputs and slices its own G energies and Sigma momenta."""
     rank, P = comm.Get_rank(), comm.Get_size()
     neigh_idx, dH, G, D, Sigma = omen_sse.initialize(**SIZE)
@@ -64,7 +76,7 @@ def local_problem(comm):
     return {"neigh_idx": neigh_idx, "dH": dH, "Gl": Gl, "D": D}, expected, sizes
 
 
-def test_python_frontend_mpi():
+def test_python_frontend_mpi() -> None:
     from relayout.corpus.omen_sse.sse_mpi import sse_mpi
 
     comm = comm_or_skip()
@@ -88,7 +100,7 @@ LAID_OUT = {
 }
 
 
-def test_a_laid_out_kernel_runs_distributed():
+def test_a_laid_out_kernel_runs_distributed() -> None:
     """End to end: the distributed SSE with its arguments and its Alltoall buffers laid out computes the
     reference on every rank."""
     from relayout.corpus.omen_sse.sse_mpi import sse_mpi
@@ -96,9 +108,9 @@ def test_a_laid_out_kernel_runs_distributed():
     comm = comm_or_skip()
     args, expected, sizes = local_problem(comm)
 
-    def build():
+    def build() -> dace.SDFG:
         sdfg = sse_mpi.to_sdfg(simplify=True)
-        sdfg.name = "sse_mpi_laid_out"
+        sdfg.name = "sse_mpi_laid_out"  # pyright: ignore[reportAttributeAccessIssue]  # dace Property descriptor
         apply_requests(sdfg, parse_requests(LAID_OUT))
         return sdfg
 
@@ -110,8 +122,8 @@ def test_a_laid_out_kernel_runs_distributed():
 
 @pytest.mark.fortran
 @pytest.mark.skipif(flang_missing(), reason="no dace-fortran (extra 'fortran') or no LLVM flang")
-def test_fortran_frontend_mpi(tmp_path_factory):
-    import dace_fortran
+def test_fortran_frontend_mpi(tmp_path_factory: pytest.TempPathFactory) -> None:
+    import dace_fortran  # pyright: ignore[reportMissingImports]  # optional dependency, group fortran
 
     comm = comm_or_skip()
     args, expected, sizes = local_problem(comm)

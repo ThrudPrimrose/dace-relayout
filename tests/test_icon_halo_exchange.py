@@ -3,6 +3,7 @@
 """The ICON-inspired halo exchange: reference, ownership partition and wire-byte gates."""
 
 import pathlib
+from types import ModuleType
 
 import numpy as np
 
@@ -11,7 +12,7 @@ from tests.conftest import load_example
 HALO = pathlib.Path(__file__).parents[1] / "examples" / "initial_experiments" / "icon_halo_exchange.py"
 
 
-def halo():
+def halo() -> ModuleType:
     """The exchange module: examples/ is not an importable package."""
     return load_example(HALO, "icon_halo_exchange")
 

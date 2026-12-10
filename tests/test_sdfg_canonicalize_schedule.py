@@ -1,7 +1,10 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """The schedule after a layout: a map over a blocked array is tiled so its accesses lose their ``//`` and
 ``%``, a tiled map over a flat array is merged back, and a map nest is ordered by stride; every result
 computes what the program computed."""
+
+from collections.abc import Sequence
 
 import numpy as np
 
@@ -12,33 +15,34 @@ from relayout.passes.sdfg.canonicalize_schedule import canonicalize_schedule
 from relayout.passes.sdfg.prepare import prepare
 from relayout.passes.sdfg.relayout_array import relayout_array
 from relayout.layout import IndexMap
-from relayout.ops import ArraySpec, Block, Permute, run
+from relayout.ops import ArraySpec, Block, Operation, Permute, run
 
 N, M, K = (dace.symbol(s) for s in "NMK")
 
 
-def layout(ops: list, shape: list[str]) -> IndexMap:
+def layout(ops: Sequence[Operation], shape: list[str]) -> IndexMap:
     return run(ops, [ArraySpec("A", len(shape))], (), "operations").layout("A", shape)
 
 
 @dace.program
-def scale(A: dace.float64[N, M], B: dace.float64[N, M]):  # noqa: N803
+def scale(A: dace.float64[N, M], B: dace.float64[N, M]) -> None:
     for i, j in dace.map[0:N, 0:M]:
         B[i, j] = A[i, j] * 2.0
 
 
 @dace.program
-def tiled(A: dace.float64[4 * K], B: dace.float64[4 * K]):  # noqa: N803
+def tiled(A: dace.float64[4 * K], B: dace.float64[4 * K]) -> None:
     for jo in dace.map[0:K]:
         for ji in dace.map[0:4]:
             with dace.tasklet:
-                a << A[4 * jo + ji]
-                b >> B[4 * jo + ji]
-                b = 2.0 * a
+                # connector names are bound by dace's tasklet syntax, not Python
+                a << A[4 * jo + ji]  # type: ignore[name-defined]  # pyright: ignore[reportUndefinedVariable, reportUnusedExpression]
+                b >> B[4 * jo + ji]  # type: ignore[has-type]  # pyright: ignore[reportPossiblyUnboundVariable, reportUnusedExpression]
+                b = 2.0 * a  # type: ignore[name-defined]  # pyright: ignore[reportUndefinedVariable]
 
 
 @dace.program
-def interior(A: dace.float64[N], B: dace.float64[N]):  # noqa: N803
+def interior(A: dace.float64[N], B: dace.float64[N]) -> None:
     for i in dace.map[1 : N - 1]:
         B[i] = A[i] * 2.0
 
@@ -54,7 +58,7 @@ def point_accesses(sdfg: dace.SDFG, array: str) -> list[str]:
 
 def nesting(sdfg: dace.SDFG) -> list[list[str]]:
     """The parameters of every map, outermost first, in the state holding the program's maps."""
-    out = []
+    out: list[list[str]] = []
     for state in sdfg.states():
         scopes = state.scope_dict()
         for entry in [n for n in state.nodes() if isinstance(n, nodes.MapEntry) and scopes[n] is None]:
@@ -116,7 +120,7 @@ def test_a_tiled_map_merges_over_flat_arrays_and_keeps_its_tiles_over_blocked_on
 
 
 @dace.program
-def weighted(A: dace.float64[N, M], c: dace.float64[M], B: dace.float64[N, M]):  # noqa: N803
+def weighted(A: dace.float64[N, M], c: dace.float64[M], B: dace.float64[N, M]) -> None:
     for i, j in dace.map[0:N, 0:M]:
         B[i, j] = A[i, j] * c[j]
 

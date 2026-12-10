@@ -3,6 +3,8 @@
 """The MPI microbenchmark's payload sizing and its real two-leg ping-pong."""
 
 import pathlib
+from types import ModuleType
+from typing import Any
 
 import numpy as np
 import pytest
@@ -12,13 +14,13 @@ from tests.conftest import load_example, mpi_or_skip
 MICROBENCHMARKS = pathlib.Path(__file__).parents[1] / "examples" / "initial_experiments" / "mpi_microbenchmarks.py"
 
 
-def microbenchmarks():
+def microbenchmarks() -> ModuleType:
     """The measurement script as a module: examples/ is not an importable package."""
     mpi_or_skip()  # import guard: the script imports mpi4py at top level
     return load_example(MICROBENCHMARKS, "mpi_microbenchmarks")
 
 
-def comm_or_skip():
+def comm_or_skip() -> Any:  # an mpi4py communicator
     comm = mpi_or_skip().COMM_WORLD
     if comm.Get_size() < 2:
         pytest.skip("needs mpirun -n >= 2")

@@ -1,4 +1,5 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """The LogGP model: a fit recovers its line, a nest's traffic follows its strides, and the time takes
 the binding term."""
 
@@ -15,13 +16,13 @@ CPU = LogGP(L=100e-9, o=0.0, g=5e-9, G=1e-11, line_bytes=64, sector_bytes=64, bw
 
 
 @dace.program
-def copy_rows(A: dace.float64[N, N], B: dace.float64[N, N]):
+def copy_rows(A: dace.float64[N, N], B: dace.float64[N, N]) -> None:
     for i, j in dace.map[0:N, 0:N]:
         B[i, j] = A[i, j]
 
 
 @dace.program
-def copy_columns(A: dace.float64[N, N], B: dace.float64[N, N]):
+def copy_columns(A: dace.float64[N, N], B: dace.float64[N, N]) -> None:
     for i, j in dace.map[0:N, 0:N]:
         B[i, j] = A[j, i]
 
@@ -55,7 +56,9 @@ def test_the_time_is_the_binding_term() -> None:
 
 
 def test_replayed_blocks_bound_an_indirect_access() -> None:
-    assert replayed_blocks(np.array([0, 1, 8, 9, 0, 1]), 8) == (pytest.approx(3 / 6), pytest.approx(2 / 6))
+    first, second = replayed_blocks(np.array([0, 1, 8, 9, 0, 1]), 8)
+    assert first == pytest.approx(3 / 6)
+    assert second == pytest.approx(2 / 6)
 
 
 if __name__ == "__main__":

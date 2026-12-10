@@ -1,14 +1,17 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """The Python passes: a function whose arrays are laid out (arguments converted in and out, locals in place)
 computes what it computed before; the counterpart of tests/test_sdfg_relayout_array.py."""
 
 import ast
+from collections.abc import Sequence
+from typing import Any
 
 import numpy as np
 import pytest
 
 from relayout.layout import IndexMap
-from relayout.ops import ArraySpec, Block, Pad, Permute, Precision, Shuffle, run
+from relayout.ops import ArraySpec, Block, Operation, Pad, Permute, Precision, Shuffle, run
 from relayout.passes.py.apply_requests import apply_requests
 from relayout.passes.py.cast_array import cast_array
 from relayout.passes.py.common import Array, LayoutError
@@ -20,7 +23,7 @@ SHAPE = ("N", "M")
 ARRAYS = {"A": Array(SHAPE, "float64"), "B": Array(SHAPE, "float64")}
 
 
-def layout(ops: list, shape: tuple[str, ...] = SHAPE) -> IndexMap:
+def layout(ops: Sequence[Operation], shape: tuple[str, ...] = SHAPE) -> IndexMap:
     return run(ops, [ArraySpec("A", len(shape))], (), "operations").layout("A", list(shape))
 
 
@@ -35,7 +38,8 @@ def stencil(A: np.ndarray, B: np.ndarray, N: int, M: int) -> None:  # noqa: N803
 
 
 def reference(a: np.ndarray) -> np.ndarray:
-    return a * 2.0 + np.roll(a, -1, axis=1)
+    result: np.ndarray = a * 2.0 + np.roll(a, -1, axis=1)
+    return result
 
 
 def run_stencil(function: object, seed: int, n: int = 6, m: int = 12) -> None:
@@ -56,7 +60,9 @@ def run_stencil(function: object, seed: int, n: int = 6, m: int = 12) -> None:
         ),
     ],
 )
-def test_laid_out_arguments_and_locals_compute_the_same(a_ops: list, b_ops: list, tmp_ops: list) -> None:
+def test_laid_out_arguments_and_locals_compute_the_same(
+    a_ops: list[Operation], b_ops: list[Operation], tmp_ops: list[Operation]
+) -> None:
     def transform(tree: ast.Module) -> None:
         assert relayout_array(tree, "A", layout(a_ops)) == "laid_A"
         assert relayout_array(tree, "B", layout(b_ops)) == "laid_B"
@@ -80,8 +86,14 @@ def whole(A: np.ndarray, B: np.ndarray, N: int, M: int) -> None:  # noqa: N803
 
 def test_whole_array_uses_go_through_the_logical_view() -> None:
     """A permuted or padded array is used whole through numpy's view of its buffer."""
-    for ops in ([Permute("A", ("i1", "i0"))], [Pad("A", "i1", "3")]):
-        function = rewritten(whole, lambda tree, ops=ops: [relayout_array(tree, n, layout(ops)) for n in "AB"])
+    cases: tuple[list[Operation], ...] = ([Permute("A", ("i1", "i0"))], [Pad("A", "i1", "3")])
+    for ops in cases:
+
+        def transform(tree: ast.Module, ops: Sequence[Operation] = ops) -> None:
+            for name in "AB":
+                relayout_array(tree, name, layout(ops))
+
+        function = rewritten(whole, transform)
         run_stencil(function.function, 2)
 
 
@@ -143,7 +155,7 @@ def test_a_json_request_lays_out_the_function() -> None:
     ],
     ids=["replicate", "place", "distribute", "load", "format"],
 )
-def test_what_the_caller_carries_out_is_refused_by_name(request_json: dict) -> None:
+def test_what_the_caller_carries_out_is_refused_by_name(request_json: dict[str, Any]) -> None:
     """A rewrite of one node's function refuses what only the caller of the function can carry out."""
     with pytest.raises(LayoutError, match="belong to the caller"):
         rewritten(stencil, lambda tree: apply_requests(tree, parse_requests(request_json), ARRAYS))

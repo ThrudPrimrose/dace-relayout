@@ -1,4 +1,6 @@
 # Copyright 2019-2026 ETH Zurich and the DaCe authors. All rights reserved.
+# Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Drive the ported SC26 reference kernels through the layout sweep, verifying every candidate
 against the numpy oracle.
 
@@ -13,6 +15,10 @@ ICON indirect stencil (connectivity-table gather, transparent Permute). For the 
 candidate set (k02: 7, k13: 25) a representative SUBSET is swept so the test stays fast -- the
 kernel's candidates (``tests/layout_candidates.py``) still enumerates the full family for a real (timed) sweep. Correctness is
 the invariant; timing is not asserted."""
+
+from collections.abc import Mapping, Sequence
+
+from dace.frontend.python.parser import DaceProgram
 
 from relayout.corpus import (
     atax,
@@ -36,8 +42,9 @@ from relayout.corpus import (
     k17_knn_bruteforce,
     k18_scattering_self_energies,
 )
+from relayout.search.candidates import Apply
 from relayout.search.candidates import build as build_candidates
-from relayout.search.measure import best, sweep, time_call
+from relayout.search.measure import Outputs, Run, best, sweep, time_call
 from tests.layout_candidates import (
     atax_candidates,
     bicg_candidates,
@@ -62,7 +69,13 @@ from tests.layout_candidates import (
 )
 
 
-def check(program, candidates, run, reference, pick=None):
+def check(
+    program: DaceProgram,
+    candidates: Mapping[str, Apply],
+    run: Run,
+    reference: Outputs,
+    pick: Sequence[str] | None = None,
+) -> None:
     """Every candidate (or the ``pick`` subset) reproduces ``reference``; timed once, not asserted."""
     chosen = candidates if pick is None else {name: candidates[name] for name in pick}
     results = sweep(build_candidates(program, chosen), run, reference, timer=time_call, reps=1, warmup=0)
@@ -70,17 +83,17 @@ def check(program, candidates, run, reference, pick=None):
     assert best(results) is not None
 
 
-def test_atax_permute():
+def test_atax_permute() -> None:
     inp = atax.make_inputs(32, 32)
     check(atax.atax, atax_candidates(), atax.run_closure(inp, 32, 32), atax.oracle(inp["A"], inp["x"]))
 
 
-def test_bicg_permute():
+def test_bicg_permute() -> None:
     inp = bicg.make_inputs(32, 30)
     check(bicg.bicg, bicg_candidates(), bicg.run_closure(inp, 32, 30), bicg.oracle(inp["A"], inp["p"], inp["r"]))
 
 
-def test_icon_zekinh_double_indirect_permute():
+def test_icon_zekinh_double_indirect_permute() -> None:
     inp = icon_zekinh.make_inputs(2, 8, 6)
     check(
         icon_zekinh.zekinh,
@@ -90,7 +103,7 @@ def test_icon_zekinh_double_indirect_permute():
     )
 
 
-def test_icon_one_loop_vertical_permute():
+def test_icon_one_loop_vertical_permute() -> None:
     inp = icon_one_loop.make_inputs(2, 16, 8)
     check(
         icon_one_loop.one_loop,
@@ -100,7 +113,7 @@ def test_icon_one_loop_vertical_permute():
     )
 
 
-def test_e1_matrix_add_permute_and_block():
+def test_e1_matrix_add_permute_and_block() -> None:
     inp = e1_matrix_add.make_inputs(64)
     check(
         e1_matrix_add.matrix_add,
@@ -110,7 +123,7 @@ def test_e1_matrix_add_permute_and_block():
     )
 
 
-def test_k05_spmv_ell_pad_block_permute():
+def test_k05_spmv_ell_pad_block_permute() -> None:
     inp = k05_spmv.make_inputs(8)
     check(
         k05_spmv.spmv_ell,
@@ -120,7 +133,7 @@ def test_k05_spmv_ell_pad_block_permute():
     )
 
 
-def test_k08_mesh_scatter_pad_permute_shuffle():
+def test_k08_mesh_scatter_pad_permute_shuffle() -> None:
     inp = k08_mesh_scatter.make_inputs(8)
     check(
         k08_mesh_scatter.mesh_edge_residual,
@@ -130,7 +143,7 @@ def test_k08_mesh_scatter_pad_permute_shuffle():
     )
 
 
-def test_e6_indirect_stencil_permute():
+def test_e6_indirect_stencil_permute() -> None:
     inp = e6_indirect_stencil.make_inputs(16, 16, 24, 8)
     fields = ["w", "z_w_v", "cell_idx", "vert_idx", "vn_ie", "z_vt_ie", "inv_dual", "inv_primal", "tangent"]
     check(
@@ -141,7 +154,7 @@ def test_e6_indirect_stencil_permute():
     )
 
 
-def test_k01_stream_triad_block():
+def test_k01_stream_triad_block() -> None:
     inp = k01_stream_triad.make_inputs(64)
     check(
         k01_stream_triad.triad,
@@ -151,7 +164,7 @@ def test_k01_stream_triad_block():
     )
 
 
-def test_k02_transpose_block_and_permute():
+def test_k02_transpose_block_and_permute() -> None:
     inp = k02_transpose_blocked.make_inputs(32)
     check(
         k02_transpose_blocked.transpose,
@@ -162,7 +175,7 @@ def test_k02_transpose_block_and_permute():
     )
 
 
-def test_k03_complex_conjugate_zip():
+def test_k03_complex_conjugate_zip() -> None:
     inp = k03_complex_conjugate_zip.make_inputs(32)
     check(
         k03_complex_conjugate_zip.conjugate,
@@ -172,7 +185,7 @@ def test_k03_complex_conjugate_zip():
     )
 
 
-def test_k06_gather_accumulate_scatter_shuffle():
+def test_k06_gather_accumulate_scatter_shuffle() -> None:
     inp = k06_gather_accumulate_scatter.make_inputs(16)
     check(
         k06_gather_accumulate_scatter.gather_accumulate_scatter,
@@ -182,7 +195,7 @@ def test_k06_gather_accumulate_scatter_shuffle():
     )
 
 
-def test_k07_icon_stencil_permute():
+def test_k07_icon_stencil_permute() -> None:
     inp = k07_icon_stencil.make_inputs(6, 6, 6)
     check(
         k07_icon_stencil.stencil,
@@ -193,7 +206,7 @@ def test_k07_icon_stencil_permute():
     )
 
 
-def test_k09_particle_field_affinity_aosoa():
+def test_k09_particle_field_affinity_aosoa() -> None:
     inp = k09_particle_field_affinity.make_inputs(32)
     fields = ["x", "y", "z", "vx", "vy", "vz", "q", "m"]
     check(
@@ -204,7 +217,7 @@ def test_k09_particle_field_affinity_aosoa():
     )
 
 
-def test_k10_omen_windowed_contraction_permute():
+def test_k10_omen_windowed_contraction_permute() -> None:
     inp = k10_omen_windowed_contraction.make_inputs(3, 8)
     check(
         k10_omen_windowed_contraction.omen,
@@ -214,7 +227,7 @@ def test_k10_omen_windowed_contraction_permute():
     )
 
 
-def test_k13_conv1x1_channel_layouts():
+def test_k13_conv1x1_channel_layouts() -> None:
     inp = k13_conv1x1_channel_layouts.make_inputs(2, 16, 4, 4, 8)
     check(
         k13_conv1x1_channel_layouts.conv1x1,
@@ -225,7 +238,7 @@ def test_k13_conv1x1_channel_layouts():
     )
 
 
-def test_k14_eytzinger_search_shuffle():
+def test_k14_eytzinger_search_shuffle() -> None:
     inp = k14_eytzinger_search.make_inputs(15)
     check(
         k14_eytzinger_search.eytzinger_search,
@@ -235,7 +248,7 @@ def test_k14_eytzinger_search_shuffle():
     )
 
 
-def test_k16_nbody_force_permute():
+def test_k16_nbody_force_permute() -> None:
     inp = k16_nbody_force.make_inputs(32)
     check(
         k16_nbody_force.nbody_force,
@@ -245,7 +258,7 @@ def test_k16_nbody_force_permute():
     )
 
 
-def test_k17_knn_bruteforce_permute():
+def test_k17_knn_bruteforce_permute() -> None:
     inp = k17_knn_bruteforce.make_inputs(32, 12)
     check(
         k17_knn_bruteforce.knn,
@@ -255,7 +268,7 @@ def test_k17_knn_bruteforce_permute():
     )
 
 
-def test_k18_scattering_self_energies_permute():
+def test_k18_scattering_self_energies_permute() -> None:
     inp = k18_scattering_self_energies.make_inputs(6, 4)
     check(
         k18_scattering_self_energies.sselfeng,

@@ -1,4 +1,5 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """The operations a request runs: their effect top to bottom, the grid, and the lowering to one split
 per distributed dimension.
 
@@ -8,19 +9,21 @@ not cover is refused by name.
 """
 
 import itertools
+from collections.abc import Callable, Sequence
 
 import pytest
 
 from relayout.ops import (
     ArraySpec,
     AxisSplit,
+    BitMatrix,
     Block,
     Cast,
-    Dim,
     Distribute,
     Format,
     LinearShuffle,
     Location,
+    Operation,
     Pad,
     Permute,
     Place,
@@ -55,7 +58,9 @@ AXES = (
 A2 = [ArraySpec("A", 2)]
 
 
-def lowered(ops: list, arrays: list[ArraySpec], grid: list[int]) -> dict:
+def lowered(
+    ops: Sequence[Operation], arrays: list[ArraySpec], grid: list[int]
+) -> dict[str, list[AxisSplit | None] | None]:
     return lower(run(ops, arrays, grid, "operations"))
 
 
@@ -148,10 +153,10 @@ def test_a_zip_of_one_precision_is_a_field_dimension() -> None:
     assert mixed.arrays["q"].members == (("x", Precision.FP32), ("y", None))
     with pytest.raises(ValueError, match="splits into 3 array"):
         run([Zip(("x", "y", "z"), "p"), Unzip("p", ("u", "v"))], xyz, (), "operations")
-    first = run([Zip(("x", "y", "z"), "p", dim=Dim(0))], xyz, (), "operations").arrays["p"]
+    first = run([Zip(("x", "y", "z"), "p", dim=0)], xyz, (), "operations").arrays["p"]
     assert first.field_dim == 0 and first.digits.digits[0].extent == 3
     with pytest.raises(ValueError, match="struct, which has no dim"):
-        run([Cast("x", Precision.FP32), Zip(("x", "y"), "q", dim=Dim(0))], xyz, (), "operations")
+        run([Cast("x", Precision.FP32), Zip(("x", "y"), "q", dim=0)], xyz, (), "operations")
 
 
 def test_a_zip_compares_element_types_not_casts() -> None:
@@ -185,7 +190,7 @@ def test_an_inner_digit_blocks_only_by_a_divisor_of_its_extent() -> None:
         [Block("A", "i0", "1", ("a", "b")), Block("A", "b", "3", ("c", "d"))],
     ],
 )
-def test_a_digit_of_extent_one_under_an_equal_stride_is_inner(ops: list) -> None:
+def test_a_digit_of_extent_one_under_an_equal_stride_is_inner(ops: list[Operation]) -> None:
     """A digit of extent 1 shares its stride with the digit above it; it is still inner, so a non-divisor
     cut of it is refused (it stored two indices in one cell)."""
     with pytest.raises(ValueError, match="does not divide"):
@@ -201,10 +206,10 @@ def test_a_shuffle_takes_root_over_grid_expressions_only() -> None:
 def test_unzip_along_a_dimension_splits_an_array() -> None:
     """One array per index of a small dimension, the inverse of a zip along it (the extent of a dimension
     no zip made is the frontend's to check)."""
-    state = run([Unzip("q", ("q_rain", "q_ice"), dim=Dim(1))], [ArraySpec("q", 2)], (), "operations")
+    state = run([Unzip("q", ("q_rain", "q_ice"), dim=1)], [ArraySpec("q", 2)], (), "operations")
     assert {name: array.digits.ndim for name, array in state.arrays.items()} == {"q_rain": 1, "q_ice": 1}
     with pytest.raises(ValueError, match="no dimension 2"):
-        run([Unzip("q", ("a", "b"), dim=Dim(2))], [ArraySpec("q", 2)], (), "operations")
+        run([Unzip("q", ("a", "b"), dim=2)], [ArraySpec("q", 2)], (), "operations")
 
 
 def test_a_complex_array_is_one_element_and_a_struct() -> None:
@@ -256,7 +261,7 @@ def test_a_non_row_major_local_order_is_refused_with_the_permute_that_fixes_it()
         ([Pad("A", "i0", "2"), Block("A", "i0", "4", ("o", "f"))], "padded or shuffled; cut or merge digits before"),
     ],
 )
-def test_an_operation_that_cannot_apply_is_refused_by_name(ops: list, match: str) -> None:
+def test_an_operation_that_cannot_apply_is_refused_by_name(ops: list[Operation], match: str) -> None:
     arrays = [ArraySpec("A", 2), ArraySpec("B", 2), ArraySpec("M", 2, sparse=True)]
     with pytest.raises(ValueError, match=match):
         lowered(ops, arrays, [4, 2])
@@ -277,7 +282,7 @@ def test_an_operation_that_cannot_apply_is_refused_by_name(ops: list, match: str
         (lambda: Block("A", "i0", "2 ** P0", ("a", "b")), "uses Pow"),
     ],
 )
-def test_a_malformed_operation_is_refused_when_it_is_made(make, match: str) -> None:
+def test_a_malformed_operation_is_refused_when_it_is_made(make: Callable[[], Operation], match: str) -> None:
     with pytest.raises(ValueError, match=match):
         make()
 
@@ -327,7 +332,7 @@ def test_a_linear_shuffle_inverts_its_matrix_over_gf2() -> None:
     """The XOR swizzle ``col' = col ^ row`` on 2-bit indices is its own inverse; a general one is not."""
     swizzle = ((1, 0, 0, 0), (0, 1, 0, 0), (1, 0, 1, 0), (0, 1, 0, 1))
     assert gf2_inverse(swizzle) == swizzle
-    skew = ((1, 1, 0), (0, 1, 1), (0, 0, 1))
+    skew: BitMatrix = ((1, 1, 0), (0, 1, 1), (0, 0, 1))
     inverse = gf2_inverse(skew)
     assert inverse is not None
     product = [[sum(skew[r][k] * inverse[k][c] for k in range(3)) % 2 for c in range(3)] for r in range(3)]

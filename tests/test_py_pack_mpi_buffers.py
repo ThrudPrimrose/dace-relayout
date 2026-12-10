@@ -1,4 +1,5 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """mpi4py calls on laid-out buffers: the transfer moves a packed copy in the logical order, so the wire order is
 the original function's; the counterpart of tests/test_sdfg_pack_mpi_buffers.py. A one-rank stand-in for the
 communicator (raw byte copies of C-contiguous buffers, as mpi4py moves them; an ``Irecv`` lands at its ``Wait``)
@@ -6,13 +7,14 @@ checks every layout case anywhere; run ``mpirun -n 2 pytest -m mpi tests/test_py
 real exchange."""
 
 import ast
+from collections.abc import Sequence
 from typing import Any
 
 import numpy as np
 import pytest
 
 from relayout.layout import IndexMap
-from relayout.ops import ArraySpec, Block, Pad, Permute, Shuffle, run
+from relayout.ops import ArraySpec, Block, Operation, Pad, Permute, Shuffle, run
 from relayout.passes.py.common import LayoutError
 from relayout.passes.py.pack_mpi_buffers import MpiBuffer, pack_mpi_buffers
 from relayout.passes.py.common import kernel
@@ -20,7 +22,7 @@ from relayout.passes.py.relayout_array import relayout_array
 from tests.conftest import LAYOUT_CASES, mpi_or_skip, rewritten
 
 
-def laid(ops: list) -> IndexMap:
+def laid(ops: Sequence[Operation]) -> IndexMap:
     return run(ops, [ArraySpec("A", 2)], (), "ops").layout("A", ["P", "N"])
 
 
@@ -77,7 +79,7 @@ def posted(comm: Any, A: np.ndarray, B: np.ndarray, P: int, N: int) -> None:  # 
     request.Wait()
 
 
-def unwaited(comm: Any, A: np.ndarray, B: np.ndarray, P: int, N: int) -> None:  # noqa: N803
+def unwaited(comm: Any, A: np.ndarray, B: np.ndarray, P: int, N: int) -> Any:  # the open request
     request = comm.Irecv(B[1, :], source=0)
     return request
 
@@ -87,7 +89,9 @@ PADDED = [Pad("A", "i1", "2"), Permute("A", ("i1", "i0"))]
 SWIZZLED = [Block("A", "i1", "2", ("o", "f")), Shuffle("A", ("f",), ("1 - f",), ("1 - f",))]
 
 
-def laid_out(function: Any, a_ops: list, b_ops: list | None, together: bool = True) -> Any:
+def laid_out(
+    function: Any, a_ops: Sequence[Operation], b_ops: Sequence[Operation] | None, together: bool = True
+) -> Any:
     """``function`` with A (and B) laid out, the MPI buffers packed once both are (``together``) or each at once."""
 
     def transform(tree: ast.Module) -> None:

@@ -1,14 +1,18 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """The SDFG passes: a program whose arrays are laid out (arguments converted in and out, transients
 in place) computes what it computed before."""
 
 import copy
+from collections.abc import Callable, Sequence
+from typing import Any
 
 import dace
 import numpy as np
 import pytest
 from tests.conftest import LAYOUT_CASES, variant
 from dace import nodes
+from dace.frontend.python.parser import DaceProgram
 from dace.libraries.blas.nodes.matmul import MatMul
 from dace.libraries.blas.nodes.symm import Symm
 from dace.libraries.blas.nodes.syrk import Syrk
@@ -19,14 +23,14 @@ from relayout.passes.sdfg.apply_requests import apply_requests
 
 from relayout.passes.sdfg.relayout_array import relayout_array
 from relayout.layout import IndexMap
-from relayout.ops import ArraySpec, Block, Pad, Permute, Shuffle, run
+from relayout.ops import ArraySpec, Block, Operation, Pad, Permute, Shuffle, run
 from relayout.requests import parse_requests
 
 N, M = (dace.symbol(s) for s in "NM")
 
 
 @dace.program
-def stencil(A: dace.float64[N, M], B: dace.float64[N, M]):
+def stencil(A: dace.float64[N, M], B: dace.float64[N, M]) -> None:
     tmp = dace.define_local([N, M], dace.float64)
     for i, j in dace.map[0:N, 0:M]:
         tmp[i, j] = A[i, j] * 2.0
@@ -34,12 +38,13 @@ def stencil(A: dace.float64[N, M], B: dace.float64[N, M]):
         B[i, j] = tmp[i, j] + A[i, (j + 1) % M]
 
 
-def layout(ops: list, shape: list[str]) -> IndexMap:
+def layout(ops: Sequence[Operation], shape: list[str]) -> IndexMap:
     return run(ops, [ArraySpec("A", len(shape))], (), "operations").layout("A", shape)
 
 
 def reference(a: np.ndarray) -> np.ndarray:
-    return a * 2.0 + np.roll(a, -1, axis=1)
+    result: np.ndarray = a * 2.0 + np.roll(a, -1, axis=1)
+    return result
 
 
 @pytest.mark.parametrize(
@@ -53,7 +58,9 @@ def reference(a: np.ndarray) -> np.ndarray:
         ),
     ],
 )
-def test_laid_out_arguments_and_transients_compute_the_same(a_ops: list, b_ops: list, tmp_ops: list) -> None:
+def test_laid_out_arguments_and_transients_compute_the_same(
+    a_ops: list[Operation], b_ops: list[Operation], tmp_ops: list[Operation]
+) -> None:
     sdfg = stencil.to_sdfg(simplify=True)
     variant(sdfg, f"{len(a_ops)}_{len(b_ops)}_{len(tmp_ops)}")
     shape = ["N", "M"]
@@ -102,22 +109,22 @@ K = dace.symbol("K")
 
 
 @dace.program
-def matmul(A: dace.float64[N, K], B: dace.float64[K, M], C: dace.float64[N, M]):
+def matmul(A: dace.float64[N, K], B: dace.float64[K, M], C: dace.float64[N, M]) -> None:
     C[:] = A @ B
 
 
 @dace.program
-def contraction(A: dace.float64[N, K, M], B: dace.float64[K, M], C: dace.float64[N]):
+def contraction(A: dace.float64[N, K, M], B: dace.float64[K, M], C: dace.float64[N]) -> None:
     C[:] = np.tensordot(A, B, axes=([1, 2], [0, 1]))
 
 
 @dace.program
-def einsum(A: dace.float64[N, K], B: dace.float64[K, M], C: dace.float64[N, M]):
+def einsum(A: dace.float64[N, K], B: dace.float64[K, M], C: dace.float64[N, M]) -> None:
     C[:] = np.einsum("ij,jk->ik", A, B)
 
 
 @dace.program
-def transpose(A: dace.float64[N, K, M], C: dace.float64[M, N, K]):
+def transpose(A: dace.float64[N, K, M], C: dace.float64[M, N, K]) -> None:
     C[:] = np.transpose(A, (2, 0, 1))
 
 
@@ -131,8 +138,8 @@ def symbol_values(sdfg: dace.SDFG, shapes: dict[str, tuple[int, ...]]) -> dict[s
     return values
 
 
-TRANSPOSED = [Permute("A", ("i1", "i0"))]
-ROTATED = [Permute("A", ("i2", "i0", "i1"))]
+TRANSPOSED: list[Operation] = [Permute("A", ("i1", "i0"))]
+ROTATED: list[Operation] = [Permute("A", ("i2", "i0", "i1"))]
 
 
 @pytest.mark.parametrize(
@@ -154,8 +161,13 @@ ROTATED = [Permute("A", ("i2", "i0", "i1"))]
         ),
     ],
 )
-def test_library_nodes_absorb_a_permutation(program: object, shapes: dict, layouts: dict, reference: object) -> None:
-    sdfg = program.to_sdfg(simplify=True)  # type: ignore[attr-defined]
+def test_library_nodes_absorb_a_permutation(
+    program: DaceProgram,
+    shapes: dict[str, tuple[int, ...]],
+    layouts: dict[str, list[Operation]],
+    reference: Callable[..., np.ndarray],
+) -> None:
+    sdfg = program.to_sdfg(simplify=True)
     variant(sdfg, "laid")
     for name, ops in layouts.items():
         names = [str(s) for s in sdfg.arrays[name].shape]
@@ -163,7 +175,7 @@ def test_library_nodes_absorb_a_permutation(program: object, shapes: dict, layou
     rng = np.random.default_rng(3)
     args = {name: rng.standard_normal(shape) for name, shape in shapes.items()}
     inputs = [args[name] for name in shapes if name != "C"]
-    expected = reference(*inputs)  # type: ignore[operator]
+    expected = reference(*inputs)
     sdfg(**args, **symbol_values(sdfg, shapes))
     np.testing.assert_allclose(args["C"], expected, rtol=1e-12)
 
@@ -201,7 +213,7 @@ def test_a_json_request_lays_out_the_program() -> None:
     ],
     ids=["replicate", "place", "distribute", "load", "format"],
 )
-def test_what_the_caller_carries_out_is_refused_by_name(request_json: dict) -> None:
+def test_what_the_caller_carries_out_is_refused_by_name(request_json: dict[str, Any]) -> None:
     """A rewrite of one node's program refuses what only the caller of the program can carry out."""
     sdfg = stencil.to_sdfg(simplify=True)
     with pytest.raises(LayoutError, match="belong to the caller"):
@@ -297,7 +309,7 @@ def test_syrk_symm_and_reduce_absorb_a_transposed_operand() -> None:
 
 def test_a_library_node_without_a_rule_is_refused() -> None:
     @dace.program
-    def product(A: dace.float64[N, N], x: dace.float64[N], y: dace.float64[N]):
+    def product(A: dace.float64[N, N], x: dace.float64[N], y: dace.float64[N]) -> None:
         y[:] = A @ x
 
     sdfg = product.to_sdfg(simplify=True)
@@ -306,7 +318,7 @@ def test_a_library_node_without_a_rule_is_refused() -> None:
 
 
 @dace.program
-def half(A: dace.float64[N, M], B: dace.float64[N, M]):
+def half(A: dace.float64[N, M], B: dace.float64[N, M]) -> None:
     for i, j in dace.map[0 : N // 2, 0:M]:
         B[i, j] = A[i, j] + 1.0
 
@@ -323,7 +335,7 @@ def test_an_argument_written_in_part_keeps_the_cells_the_program_leaves() -> Non
     np.testing.assert_array_equal(b, want)
 
 
-def sliced_matmul() -> tuple[dace.SDFG, nodes.LibraryNode]:
+def sliced_matmul() -> tuple[dace.SDFG, MatMul]:
     """``C = A[1] @ B``: the MatMul reads a 2-D slice of the 3-D ``A`` straight from it, no view between."""
     sdfg = dace.SDFG("laid_sliced_matmul")
     for name, shape in (("A", (2, 4, 3)), ("B", (3, 2)), ("C", (4, 2))):
@@ -338,7 +350,9 @@ def sliced_matmul() -> tuple[dace.SDFG, nodes.LibraryNode]:
 
 
 @pytest.mark.parametrize(("order", "flipped"), [(("i1", "i0", "i2"), False), (("i0", "i2", "i1"), True)])
-def test_a_sliced_operand_flips_its_flag_only_when_the_layout_swaps_the_dimensions_it_spans(order, flipped) -> None:
+def test_a_sliced_operand_flips_its_flag_only_when_the_layout_swaps_the_dimensions_it_spans(
+    order: tuple[str, ...], flipped: bool
+) -> None:
     sdfg, node = sliced_matmul()
     a, b = np.random.default_rng(9).random((2, 4, 3)), np.random.default_rng(10).random((3, 2))
     laid = run([Permute("A", order)], [ArraySpec("A", 3)], (), "ops").layout("A", ["2", "4", "3"])

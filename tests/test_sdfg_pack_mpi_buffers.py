@@ -1,7 +1,10 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """MPI library nodes on laid-out buffers: the transfer moves a packed copy in the logical order, so the
 wire order is the original program's. Run under ``mpirun -n 2 pytest tests/test_sdfg_pack_mpi_buffers.py``;
 the structure check runs anywhere."""
+
+from collections.abc import Sequence
 
 import numpy as np
 import pytest
@@ -9,16 +12,18 @@ import pytest
 import dace
 from tests.conftest import LAYOUT_CASES, mpi_or_skip, variant
 from dace import nodes
-from relayout.passes.sdfg.pack_mpi_buffers import pack_mpi_buffers
+from dace.sdfg.utils import distributed_compile
+from relayout.passes.sdfg.pack_mpi_buffers import MpiBuffer, pack_mpi_buffers
 from relayout.passes.sdfg.relayout_array import relayout_array
 from dace.libraries.standard.nodes.copy import CopyLibraryNode
-from relayout.ops import ArraySpec, Block, Pad, Permute, Shuffle, run
+from relayout.layout import IndexMap
+from relayout.ops import ArraySpec, Block, Operation, Pad, Permute, Shuffle, run
 
 P, N = (dace.symbol(s) for s in ("P", "N"))
 
 
 @dace.program
-def exchange(A: dace.float64[P, N], B: dace.float64[P, N]):  # noqa: N803
+def exchange(A: dace.float64[P, N], B: dace.float64[P, N]) -> None:
     dace.comm.Alltoall(A, B)
 
 
@@ -39,7 +44,7 @@ def test_a_transfer_of_a_laid_out_array_goes_through_a_packed_buffer() -> None:
     state = next(s for s in sdfg.states() if any(isinstance(n, nodes.LibraryNode) for n in s.nodes()))
     transfer = next(n for n in state.nodes() if isinstance(n, nodes.LibraryNode))
     buffers = {e.data.data for e in state.all_edges(transfer)}
-    assert all(name.startswith("packed_laid_") for name in buffers), buffers
+    assert all(name is not None and name.startswith("packed_laid_") for name in buffers), buffers
     maps = sorted(n.label for n in state.nodes() if isinstance(n, nodes.MapEntry))
     assert maps == ["pack_packed_laid_A_map", "unpack_packed_laid_B_map"]
 
@@ -50,8 +55,6 @@ def check_exchange(sdfg: dace.SDFG, n: int) -> None:
     size, rank = comm.Get_size(), comm.Get_rank()
     if size < 2:
         pytest.skip("needs mpirun -n >= 2")
-    from dace.sdfg.utils import distributed_compile  # noqa: PLC0415  # MPI-only
-
     function = distributed_compile(sdfg, comm)
     a = np.arange(size * n, dtype=np.float64).reshape(size, n) + 100 * rank
     b = np.zeros((size, n))
@@ -60,11 +63,11 @@ def check_exchange(sdfg: dace.SDFG, n: int) -> None:
     np.testing.assert_array_equal(b, expected)
 
 
-def laid(ops: list) -> object:
+def laid(ops: Sequence[Operation]) -> IndexMap:
     return run(ops, [ArraySpec("A", 2)], (), "ops").layout("A", ["P", "N"])
 
 
-def movers(sdfg: dace.SDFG) -> tuple[list[str], int, set[str]]:
+def movers(sdfg: dace.SDFG) -> tuple[list[str], int, set[str | None]]:
     """The pack / unpack maps, the copy nodes, and the arrays the Alltoall's edges name."""
     state = next(s for s in sdfg.states() if any(isinstance(n, nodes.LibraryNode) for n in s.nodes()))
     transfer = next(n for n in state.nodes() if isinstance(n, nodes.LibraryNode) and not isinstance(n, CopyLibraryNode))
@@ -77,7 +80,8 @@ def test_one_layout_on_both_buffers_with_rows_outermost_moves_without_a_pack() -
     """A shuffle inside each row on the send and the receive buffer: the wire carries the laid-out rows."""
     sdfg = exchange.to_sdfg(simplify=True)
     swizzle = laid([Block("A", "i1", "2", ("o", "f")), Shuffle("A", ("f",), ("1 - f",), ("1 - f",))])
-    relayout_array(sdfg, "A", swizzle, pending := [])
+    pending: list[MpiBuffer] = []
+    relayout_array(sdfg, "A", swizzle, pending)
     relayout_array(sdfg, "B", swizzle, pending)
     pack_mpi_buffers(pending)
     sdfg.validate()
@@ -108,7 +112,7 @@ def test_every_layout_case_moves_the_logical_rows(case: str, both: bool) -> None
     sdfg = exchange.to_sdfg(simplify=True)
     variant(sdfg, f"case_{case}_{both}")
     layout = laid(LAYOUT_CASES[case])
-    pending: list = []
+    pending: list[MpiBuffer] = []
     relayout_array(sdfg, "A", layout, pending)
     if both:
         relayout_array(sdfg, "B", layout, pending)

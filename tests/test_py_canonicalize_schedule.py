@@ -1,4 +1,5 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """The loops of a Python function after a layout; the counterpart of tests/test_sdfg_canonicalize_schedule.py: a
 loop over a blocked array is tiled so its accesses lose their ``//`` and ``%``, a tiled nest over a flat array
 is merged back, and an independent loop nest is ordered by stride; every result computes what the function
@@ -9,13 +10,13 @@ import ast
 import numpy as np
 
 from relayout.layout import IndexMap
-from relayout.ops import ArraySpec, Block, Permute, run
+from relayout.ops import ArraySpec, Block, Operation, Permute, run
 from relayout.passes.py.canonicalize_schedule import canonicalize_schedule
 from relayout.passes.py.relayout_array import relayout_array
 from tests.conftest import rewritten
 
 
-def layout(ops: list, shape: list[str]) -> IndexMap:
+def layout(ops: list[Operation], shape: list[str]) -> IndexMap:
     return run(ops, [ArraySpec("A", len(shape))], (), "operations").layout("A", shape)
 
 
@@ -174,7 +175,7 @@ def test_a_nest_storing_through_chained_subscripts_keeps_its_order() -> None:
 def last_index(A: np.ndarray, B: np.ndarray, N: int) -> None:  # noqa: N803
     for i in range(N):
         B[i // 4] += A[i]
-    B[0] = i  # noqa: B007  # Python keeps a loop's variable after it
+    B[0] = i  # pyright: ignore[reportPossiblyUnboundVariable]  # loop variable outlives the loop
 
 
 def test_a_loop_whose_variable_is_read_after_it_is_not_tiled() -> None:

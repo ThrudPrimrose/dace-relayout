@@ -1,4 +1,5 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Zip and unzip on SDFGs, each the other's inverse: arrays of one element type are stacked along a new
 dimension of one array (last: AoS, first: SoA, or a layout places it), reductions into a zipped field keep
 accumulating, and an array of a small constant extent unzips into one array per index."""
@@ -20,13 +21,13 @@ KRED = 5
 
 
 @dace.program
-def madd(A: dace.float64[N, N], B: dace.float64[N, N], C: dace.float64[N, N]):  # noqa: N803
+def madd(A: dace.float64[N, N], B: dace.float64[N, N], C: dace.float64[N, N]) -> None:
     for i, j in dace.map[0:N, 0:N]:
         C[i, j] = 0.5 * (A[i, j] + B[i, j])
 
 
 @dace.program
-def dual_reduce(x: dace.float64[N], acc0: dace.float64[N], acc1: dace.float64[N]):
+def dual_reduce(x: dace.float64[N], acc0: dace.float64[N], acc1: dace.float64[N]) -> None:
     for i, j in dace.map[0:N, 0:KRED]:
         acc0[i] += x[i]
         acc1[i] += x[i] * 2.0
@@ -51,7 +52,7 @@ def test_zipped_fields_are_one_array_in_either_order() -> None:
 
 
 @dace.program
-def mixed(A: dace.float32[N, N], B: dace.float64[N, N], C: dace.float64[N, N]):  # noqa: N803
+def mixed(A: dace.float32[N, N], B: dace.float64[N, N], C: dace.float64[N, N]) -> None:
     for i, j in dace.map[0:N, 0:N]:
         C[i, j] = A[i, j] + B[i, j]
     for i, j in dace.map[0:N, 0:N]:
@@ -111,13 +112,13 @@ NCLV = 3
 
 
 @dace.program
-def species_sum(q: dace.float64[NCLV, N], out: dace.float64[N]):
+def species_sum(q: dace.float64[NCLV, N], out: dace.float64[N]) -> None:
     for i in dace.map[0:N]:
         out[i] = q[0, i] + 2.0 * q[1, i] + 3.0 * q[2, i]
 
 
 @dace.program
-def species_loop(q: dace.float64[NCLV, N], out: dace.float64[N]):
+def species_loop(q: dace.float64[NCLV, N], out: dace.float64[N]) -> None:
     for s in range(NCLV):
         for i in dace.map[0:N]:
             out[i] = out[i] + (s + 1.0) * q[s, i]
@@ -127,7 +128,7 @@ K = dace.symbol("K")
 
 
 @dace.program
-def species_pick(q: dace.float64[NCLV, N], out: dace.float64[N]):
+def species_pick(q: dace.float64[NCLV, N], out: dace.float64[N]) -> None:
     for i in dace.map[0:N]:
         out[i] = q[K, i]
 
@@ -199,7 +200,7 @@ def test_a_data_dependent_index_selects_among_the_parts() -> None:
 
 
 @dace.program
-def species_put(q: dace.float64[NCLV, N], x: dace.float64[N]):
+def species_put(q: dace.float64[NCLV, N], x: dace.float64[N]) -> None:
     for i in dace.map[0:N]:
         q[K, i] = x[i] * 2.0
 

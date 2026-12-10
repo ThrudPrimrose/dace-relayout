@@ -4,6 +4,7 @@
 
 import json
 import pathlib
+from types import ModuleType
 
 import numpy as np
 import pytest
@@ -13,7 +14,7 @@ from tests.conftest import load_example
 MODELS = pathlib.Path(__file__).parents[1] / "examples" / "initial_experiments" / "mpi_cost_models.py"
 
 
-def cost_models():
+def cost_models() -> ModuleType:
     """The analysis script as a module: examples/ is not an importable package."""
     return load_example(MODELS, "mpi_cost_models")
 

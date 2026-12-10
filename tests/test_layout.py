@@ -1,8 +1,10 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """The layout an array's operations leave (``IndexMap``): every logical cell lands on exactly one live
 physical cell and comes back, and the cuts agree with numpy's reshape and transpose."""
 
 import itertools
+from collections.abc import Sequence
 
 import numpy as np
 import pytest
@@ -11,9 +13,11 @@ from tests.conftest import LAYOUT_CASES, LAYOUT_SHAPE
 from relayout.layout import IndexMap
 from relayout.ops import (
     ArraySpec,
+    BitMatrix,
     Block,
     Distribute,
     LinearShuffle,
+    Operation,
     Pad,
     Permute,
     Scheme,
@@ -24,10 +28,10 @@ from relayout.ops import (
     run,
 )
 
-SWIZZLE = ((1, 0, 0, 0), (0, 1, 0, 0), (1, 0, 1, 0), (0, 1, 0, 1))
+SWIZZLE: BitMatrix = ((1, 0, 0, 0), (0, 1, 0, 0), (1, 0, 1, 0), (0, 1, 0, 1))
 
 
-def layout_of(ops: list, shape: tuple[int, ...], grid: tuple[int, ...] = ()) -> IndexMap:
+def layout_of(ops: Sequence[Operation], shape: tuple[int, ...], grid: tuple[int, ...] = ()) -> IndexMap:
     state = run(ops, [ArraySpec("A", len(shape))], grid, "operations")
     return state.layout("A", [str(extent) for extent in shape])
 
@@ -78,7 +82,7 @@ def test_a_ragged_block_and_a_pad_leave_dead_cells() -> None:
 
 
 def test_shuffles_renumber_their_digits_and_come_back() -> None:
-    xor = [Block("A", "i1", "4", ("o", "c")), Block("A", "i0", "4", ("r", "w"))]
+    xor: list[Operation] = [Block("A", "i1", "4", ("o", "c")), Block("A", "i0", "4", ("r", "w"))]
     xor.append(LinearShuffle("A", ("w", "c"), (2, 2), SWIZZLE))
     swizzled = placement(layout_of(xor, (8, 8)), (8, 8))
     assert sorted(swizzled.ravel()) == list(range(64))

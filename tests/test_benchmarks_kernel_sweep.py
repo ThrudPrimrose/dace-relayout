@@ -1,4 +1,6 @@
 # Copyright 2019-2026 ETH Zurich and the DaCe authors. All rights reserved.
+# Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Drive the DaCe ports of the SC26 reference kernels through the brute-force layout sweep.
 
 Each kernel enumerates its global layout candidates (dimension permutations of the array whose
@@ -17,7 +19,7 @@ from tests.layout_candidates import (
 )
 
 
-def test_k04_mvt_layout_sweep_all_verify():
+def test_k04_mvt_layout_sweep_all_verify() -> None:
     """mvt reads A in both orientations; every global permutation of A reproduces x1/x2."""
     n = 24
     inputs = k04_mvt.make_inputs(n)
@@ -30,7 +32,7 @@ def test_k04_mvt_layout_sweep_all_verify():
     assert best(results) is not None
 
 
-def test_k15_colstore_layout_sweep_all_verify():
+def test_k15_colstore_layout_sweep_all_verify() -> None:
     """Row-store vs column-store of the table T: both column-sum candidates reproduce the oracle."""
     n, c = 32, 8
     inputs = k15_colstore.make_inputs(n, c)
@@ -42,7 +44,7 @@ def test_k15_colstore_layout_sweep_all_verify():
     assert best(results) is not None
 
 
-def test_k11_thomas_layout_sweep_timed():
+def test_k11_thomas_layout_sweep_timed() -> None:
     """Batched Thomas solve, interleaved vs system-major coefficient layout. Both verify, and the
     sweep is timed with the compute-region timer (excludes the relayout copies)."""
     k, nb = 12, 40
@@ -58,7 +60,7 @@ def test_k11_thomas_layout_sweep_timed():
     assert best(results) is not None
 
 
-def test_k12_dlt_stencil_lifted_sweep_all_verify():
+def test_k12_dlt_stencil_lifted_sweep_all_verify() -> None:
     """DLT stencil: x as it is and dimension-lifted to [V, N/V] reproduce the 3-point stencil."""
     n = 32  # divisible by every block factor
     inputs = k12_dlt_stencil.make_inputs(n)
