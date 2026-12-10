@@ -76,6 +76,16 @@ footnote; the cost models keep the acceptance contract and drop the fair-review 
 the SDFG analysis reports only what the prototype does and moves tiers, placement and
 GVSoC to the roadmap; `review_phases.md` is an internal log.
 
+## Phase 4 — cluster evidence and local PRs
+
+Ault came back; job 934342 on `ault18` (EPYC 7742, 8 threads) ran the MPI halo and
+ICON-VT smokes. Raw outputs in `examples/smoke/results/ault-934342/`: gather is 9.0x
+bulk at equal bytes, and the bad VT layout loses 26.6x (fp64), 47.3x (fp32) and 9.7x
+(fp16) to the good one. The larger CPU ratios than the laptop show the bad order is
+also a vectorization cliff. The remaining roadmap work is parked as local branches:
+`local-pr/ledger-coverage` (relayout), `local-pr/copy-transpose-lowering` (dace) and
+`local-pr/distributed-mpi-kernels` (hpcagent-bench).
+
 ## Simplification passes
 
 1. **Kernel designs:** replaced per-kernel Fortran prose with one convention section and
