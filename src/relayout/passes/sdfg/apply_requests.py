@@ -52,9 +52,10 @@ def apply_requests(sdfg: dace.SDFG, requests: Requests, convert: bool = True) ->
             if not isinstance(sdfg.arrays[op.into].dtype, dace.struct):
                 stacked[op.into] = len(sdfg.arrays[op.into].shape) - 1 if op.dim is None else op.dim
         elif isinstance(op, Unzip):
-            last = len(sdfg.arrays[op.array].shape) - 1
-            dim = stacked.get(op.array, last) if op.dim is None else op.dim
-            unzip_array(sdfg, op.array, op.into, dim)
+            source = working.pop(op.array, op.array)  # a cast array splits as cast
+            last = len(sdfg.arrays[source].shape) - 1
+            dim = stacked.pop(op.array, last) if op.dim is None else op.dim
+            unzip_array(sdfg, source, op.into, dim)
     laid_out = {op.array for op in requests.operations if isinstance(op, DigitOperation)}
     pending: list[MpiBuffer] = []
     for name in sorted(laid_out):

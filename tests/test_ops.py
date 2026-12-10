@@ -11,8 +11,11 @@ not cover is refused by name.
 import itertools
 from collections.abc import Callable, Sequence
 
+import numpy as np
 import pytest
 
+from relayout.convert import from_layout, to_layout
+from relayout.layout import IndexMap
 from relayout.ops import (
     ArraySpec,
     AxisSplit,
@@ -43,6 +46,7 @@ from relayout.ops import (
     grid_extents,
     inverse_sequence,
     lower,
+    lower_with_layout,
     operations_for_axes,
     run,
 )
@@ -82,6 +86,92 @@ def test_the_short_form_is_the_primitive_operations() -> None:
     ):
         short = Distribute("A", 0, dim=0, scheme=scheme, block_size=width)
         assert lowered([short], A2, [2]) == {"A": [split, None]}
+
+
+def assert_local_round_trip(layout: IndexMap, shape: tuple[int, ...]) -> None:
+    """The rank-local map stores every local cell once and its inverse recovers a sampled index."""
+    logical = np.arange(np.prod(shape), dtype=np.int64).reshape(shape)
+    stored = to_layout(logical, layout, {})
+    np.testing.assert_array_equal(from_layout(stored, layout, {}), logical)
+    index = tuple(min(1, extent - 1) for extent in shape)
+    names = {f"x{dim}": value for dim, value in enumerate(index)}
+    position = [eval_index(expr, names, "physical") for expr in layout.physical(list(names))]
+    at = {f"p{dim}": value for dim, value in enumerate(position)}
+    assert [eval_index(expr, at, "logical") for expr in layout.logical(list(at))] == list(index)
+
+
+def test_lower_with_layout_keeps_the_legacy_undistributed_contract() -> None:
+    operations = [
+        Block("A", "i1", "2", ("o", "f")),
+        Replicate("B"),
+        Cast("C", Precision.FP32),
+    ]
+    arrays = [ArraySpec("A", 2), ArraySpec("B", 2), ArraySpec("C", 2)]
+    state = run(operations, arrays, (), "operations")
+    shapes = {"A": ["4", "6"], "B": ["4", "6"]}
+    result = lower_with_layout(state, shapes)
+    assert lower(state) == {"A": [None, None], "B": None}
+    assert {name: item.ownership for name, item in result.items()} == {"A": [None, None], "B": None}
+    assert result["A"].layout == state.layout("A", shapes["A"])
+    assert result["B"].layout.is_identity()
+    assert_local_round_trip(result["A"].layout, (4, 6))
+
+
+@pytest.mark.parametrize(
+    ("scheme", "width", "axis", "shape", "extents"),
+    [
+        (Scheme.BLOCK, None, AxisSplit(0, Scheme.BLOCK, 1), (3, 2), ("3", "2")),
+        (Scheme.CYCLIC, None, AxisSplit(0, Scheme.CYCLIC, 1), (3, 2), ("3", "2")),
+        (
+            Scheme.BLOCK_CYCLIC,
+            4,
+            AxisSplit(0, Scheme.BLOCK_CYCLIC, 4),
+            (11, 3),
+            ("3", "4", "3"),
+        ),
+    ],
+)
+def test_lower_with_layout_combines_ownership_and_the_local_map(
+    scheme: Scheme, width: int | None, axis: AxisSplit, shape: tuple[int, ...], extents: tuple[str, ...]
+) -> None:
+    operation = Distribute("A", 0, dim=0, scheme=scheme, block_size=width)
+    state = run([operation], [ArraySpec("A", 2)], [4], "operations")
+    result = lower_with_layout(state, {"A": [str(extent) for extent in shape]})["A"]
+    assert result.ownership == [axis, None]
+    assert result.layout.extents() == extents
+    assert_local_round_trip(result.layout, shape)
+
+
+def test_lower_with_layout_supports_local_permutation_raggedness_and_padding() -> None:
+    operations = [
+        Distribute("A", 0, dim=0, scheme=Scheme.BLOCK_CYCLIC, block_size=4),
+        Pad("A", "b0", "2"),
+        Permute("A", ("b0", "i1", "i0")),
+    ]
+    state = run(operations, [ArraySpec("A", 2)], [2], "operations")
+    result = lower_with_layout(state, {"A": ["11", "3"]})["A"]
+    assert result.ownership == [AxisSplit(0, Scheme.BLOCK_CYCLIC, 4), None]
+    assert [axis.name for axis in result.layout.axes] == ["b0", "i1", "i0"]
+    assert result.layout.extents() == ("4 + 2", "3", "3")
+    assert_local_round_trip(result.layout, (11, 3))
+    np.testing.assert_array_equal(to_layout(np.ones((11, 3)), result.layout, {})[4:, :, :], 0)
+    with pytest.raises(ValueError, match="pad is not implemented yet"):
+        lower(state)
+
+
+@pytest.mark.parametrize(
+    ("operations", "action"),
+    [
+        ([Shuffle("A", ("i0",), ("i0",), ("i0",))], "shuffle"),
+        ([Zip(("A", "B"), "Z")], "zip"),
+        ([Unzip("A", ("U", "V"), dim=0)], "unzip"),
+    ],
+)
+def test_lower_with_layout_still_refuses_incomplete_composition(operations: list[Operation], action: str) -> None:
+    state = run(operations, [ArraySpec("A", 2), ArraySpec("B", 2)], [2], "operations")
+    names = set(state.arrays) & {"A", "B", "Z", "U", "V"}
+    with pytest.raises(ValueError, match=rf"{action} composition .*not implemented yet"):
+        lower_with_layout(state, {name: ["8", "6"] for name in names})
 
 
 def test_a_grid_factor_re_evaluates_at_every_rank_count() -> None:

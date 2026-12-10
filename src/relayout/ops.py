@@ -23,7 +23,7 @@ import dataclasses
 import enum
 import itertools
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Annotated, Any, ClassVar, Literal, NamedTuple, NoReturn, cast
 
@@ -68,6 +68,7 @@ __all__ = [
     "IndexExprs",
     "LinearShuffle",
     "Location",
+    "LoweredArray",
     "Operation",
     "Pad",
     "Permute",
@@ -96,6 +97,7 @@ __all__ = [
     "inverse_sequence",
     "is_reserved",
     "lower",
+    "lower_with_layout",
     "normal_split",
     "operation",
     "operations_for_axes",
@@ -399,6 +401,13 @@ class AxisSplit(NamedTuple):
     grid_dim: int
     scheme: Scheme
     block_size: int
+
+
+class LoweredArray(NamedTuple):
+    """One array's ownership (None = replicated) and its rank-local layout."""
+
+    ownership: list[AxisSplit | None] | None
+    layout: IndexMap
 
 
 class DigitTuple:
@@ -771,6 +780,33 @@ def lower(state: State) -> dict[str, list[AxisSplit | None] | None]:
             out[name] = None
         elif array.touched:
             out[name] = array.digits.lower(f"array {name!r}", name)
+    return out
+
+
+def lower_with_layout(state: State, shapes: Mapping[str, Sequence[str]]) -> dict[str, LoweredArray]:
+    """Each laid-out array's ownership and rank-local :class:`IndexMap`, given its rank-local logical ``shape``.
+    Unlike :func:`lower`, local permutation, padding and ragged cuts need no row-major compatibility check.
+    Shuffling and array regrouping still have no ownership composition and are refused by name.
+    """
+    refused = next((op for op in state.applied if not op.lowers and not isinstance(op, (Pad, Unpad))), None)
+    if refused is not None:
+        raise ValueError(
+            f"{refused.action.value} composition with distribution and rank-local layout is not implemented yet"
+        )
+    out: dict[str, LoweredArray] = {}
+    for name, array in state.arrays.items():
+        if not array.replicated and not array.touched:
+            continue
+        if name not in shapes:
+            raise ValueError(f"array {name!r} needs its rank-local logical shape in lower_with_layout")
+        shape = tuple(str(extent) for extent in shapes[name])
+        if array.replicated:
+            ownership = None
+        else:
+            ownership = [None] * array.digits.ndim
+            for digit, grid_dim in array.digits.distributed:
+                ownership[digit.dim] = array.digits.axis_split(digit, grid_dim, f"array {name!r}")
+        out[name] = LoweredArray(ownership, state.layout(name, shape))
     return out
 
 

@@ -97,6 +97,28 @@ def test_a_cast_before_a_zip_makes_a_struct_of_the_cast_types() -> None:
     np.testing.assert_allclose(c, 0.5 * (a.astype(np.float32) + b), rtol=1e-6)
 
 
+def test_a_cast_before_an_unzip_splits_the_cast_working_array() -> None:
+    """A cast argument's working copy, not its original input buffer, is the array an unzip splits."""
+    pytest.importorskip("fp_arena")
+    request = parse_requests(
+        {
+            "operations": [
+                {"action": "cast", "array": "q", "to": "fp32"},
+                {"action": "unzip", "array": "q", "into": ["q_rain", "q_ice", "q_snow"], "dim": 0},
+            ]
+        }
+    )
+    sdfg = species_sum.to_sdfg(simplify=True)
+    variant(sdfg, "cast_unzip")
+    assert apply_requests(sdfg, request) == {}
+    assert all(sdfg.arrays[name].dtype == dace.float32 for name in ("q_rain", "q_ice", "q_snow"))
+    q = np.random.default_rng(22).random((NCLV, 5))
+    out = np.zeros(5)
+    sdfg(q=q.copy(), out=out, N=5)
+    cast = q.astype(np.float32)
+    np.testing.assert_allclose(out, cast[0] + 2 * cast[1] + 3 * cast[2], rtol=1e-6)
+
+
 def test_a_reduction_into_zipped_fields_keeps_accumulating() -> None:
     sdfg = dual_reduce.to_sdfg(simplify=True)
     variant(sdfg, "zipped")
@@ -220,6 +242,7 @@ if __name__ == "__main__":
     test_zipped_fields_are_one_array_in_either_order()
     test_arrays_of_different_element_types_zip_into_a_struct()
     test_a_cast_before_a_zip_makes_a_struct_of_the_cast_types()
+    test_a_cast_before_an_unzip_splits_the_cast_working_array()
     test_a_reduction_into_zipped_fields_keeps_accumulating()
     test_unzip_splits_an_array_along_a_small_dimension()
     test_a_request_zips_then_lays_out()

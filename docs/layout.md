@@ -107,8 +107,20 @@ extent `s`, and the rank-local digits end row-major (a refusal names the `permut
 `unpad`, `shuffle`, `linear_shuffle`, `zip` and `unzip` are parsed and checked, and refused at lowering
 as not implemented yet.
 
+`lower_with_layout(state, shapes)` keeps that legacy API unchanged and additionally returns a
+`LoweredArray(ownership, layout)` for each laid-out array. `shapes[name]` is the rank's local logical
+shape, not the global shape. `ownership` is the same per-dimension `AxisSplit` list (or None for a
+replicated array), and `layout` is the `IndexMap` from `State.layout()`: its `physical`, `logical`,
+`live` and `extents` methods provide the local maps, inverse maps, dead-cell conditions and storage
+extents. The combined lowering accepts non-row-major local order, local padding and ragged storage;
+it does not require the legacy row-major compatibility check. `shuffle`, `linear_shuffle`, `zip` and
+`unzip` composition with ownership is still explicitly refused as not implemented, rather than being
+silently treated as distribution-independent.
+
 Ops before a `distribute` shape ownership; ops after it shape each rank's local storage. A grid
-dimension no `distribute` of an array names replicates the array across it.
+dimension no `distribute` of an array names replicates the array across it. Halo duplication remains
+outside `AxisSplit`: it is not an injective ownership map. A runtime may extend the returned local
+`IndexMap` to an owned-plus-halo buffer, but must construct and verify that halo mapping separately.
 
 ### ScaLAPACK coverage
 
