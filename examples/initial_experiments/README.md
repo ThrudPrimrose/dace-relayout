@@ -53,13 +53,23 @@ Fits `bytes`, `hockney-global`, `hockney-per-op`, `postal`, and `logp` on traini
 held-out error, rank correlation, and a per-operation breakdown. `hockney-per-op` cannot predict an operation
 with no calibration records.
 
+## ICON-inspired cell exchange
+
+```bash
+mpirun -n 2 python examples/initial_experiments/icon_cell_exchange.py --out icon_cell_exchange.json
+```
+
+A synthetic three-cell-neighbor exchange plus consuming stencil in three physical layouts, with equal message
+entries and wire bytes. It is a control, not an ICON application result (sources in
+[docs/icon_halo_stencil.md](../../docs/icon_halo_stencil.md)).
+
 ## Tests
 
 The pure tests run without MPI:
 
 ```bash
 pytest -q tests/test_icon_vt_layout.py tests/test_mpi_cost_models.py tests/test_icon_halo_exchange.py \
-    tests/test_omen_transpose.py
+    tests/test_omen_transpose.py tests/test_icon_cell_exchange.py
 ```
 
 The MPI tests need two ranks (the pure sizing tests in `test_mpi_microbenchmarks.py` also run
