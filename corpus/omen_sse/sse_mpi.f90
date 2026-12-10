@@ -1,6 +1,6 @@
 ! Distributed SSE, same decomposition as sse_mpi.py: G energy-distributed in, Sigma momentum-distributed out.
-! Column-major makes k the fastest index, so here the PACK is the strided gather and the unpack is contiguous
-! per destination, the mirror of the C-order Python kernel.
+! Both packs are contiguous block copies (the peer-chunk axis is slowest); the unpack writes one contiguous
+! block per peer here, while the C-order Python kernel writes P x Nkzl blocks. The lever is unpack granularity.
 ! MPI symbols are external + parameter constants so the file lowers without mpi.mod (dace-fortran convention).
 module sse_mpi_mod
   implicit none

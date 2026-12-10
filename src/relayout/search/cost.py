@@ -224,6 +224,7 @@ def blocks_per_iteration(
     strides: Sequence[SymbolicLike],
     loops: list[tuple[str, tuple]],
     block: int,
+    desc_shape: Sequence[SymbolicLike] = (),
 ) -> sympy.Expr:
     """The average new blocks of ``block`` elements an access at ``index`` touches per iteration of
     ``loops`` (outermost first): each step of a loop moves the address by its stride, a fraction
@@ -245,7 +246,9 @@ def blocks_per_iteration(
     leaked = {str(s) for s in average.free_symbols} & {param for param, _ in loops}
     if leaked:
         raise ValueError(f"{name!r} is indexed by {list(index)}, not affine in {sorted(leaked)} together")
-    return average
+    # An array cannot contribute more new blocks per iteration than it has.
+    capacity = sympy.ceiling(sympy.Mul(*desc_shape) / block) if desc_shape else sympy.Integer(1)
+    return as_expr(sympy.Min(average, capacity))
 
 
 def count_nest(
@@ -268,6 +271,9 @@ def count_nest(
         if not isinstance(subset, subsets.Range):
             raise TypeError(f"{name!r} is accessed by {subset}, not a range")
         accessed[name] = union(accessed[name], subset, facts) if name in accessed else copy.deepcopy(subset)
+        if writes and memlet.other_subset is not None and isinstance(memlet.other_subset, subsets.Range):
+            # A write-conflict resolution reads the old value (the other subset) and writes the new one.
+            accessed[name] = union(accessed[name], memlet.other_subset, facts)
         written.update([name] if writes else [])
         dynamic.update([name] if memlet.dynamic else [])
     replayed = replayed or {}
@@ -285,7 +291,7 @@ def count_nest(
             counts = []
             for block in (line_bytes, sector_bytes):
                 elements, span = max(1, block // desc.dtype.bytes), max(1, -(-desc.dtype.bytes // block))
-                counts.append(blocks_per_iteration(name, index, desc.strides, loops, elements) * span)
+                counts.append(blocks_per_iteration(name, index, desc.strides, loops, elements, desc.shape) * span)
             messages, sectors = counts
         moved = sectors * sector_bytes * (2 if name in written else 1)
         arrays[name] = ArrayTraffic(messages, sectors, moved)

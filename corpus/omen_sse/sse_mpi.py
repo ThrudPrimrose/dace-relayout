@@ -1,8 +1,9 @@
 """Distributed SSE: G arrives energy-distributed (as the RGF phase produces it), SSE runs momentum-distributed.
 
 Rank r owns energies [r*NEl, (r+1)*NEl) of G and momenta [r*Nkzl, (r+1)*Nkzl) of Sigma. One Alltoall moves
-G between the two distributions. In the default k-outer layout the pack is contiguous (chunk d is
-Gl[d*Nkzl:(d+1)*Nkzl]) and the unpack is the strided transpose.
+G between the two distributions. Both packs are contiguous block copies (chunk d is
+Gl[d*Nkzl:(d+1)*Nkzl]); the unpack writes P x Nkzl blocks into Gk. The layout lever is the unpack block
+granularity, not a transpose.
 """
 
 import dace

@@ -34,4 +34,15 @@ ORDER = (
     "icon_zekinh",  # double indirection
     "k10_omen_windowed_contraction",  # OMEN SSE window, cross-phase Permute
     "k18_scattering_self_energies",  # k10 with the neighbor indirection (npbench sselfeng)
+    "k19_omen_batched_gemm",  # OMEN SSE inner step, strided-batch versus transposed batch
+    "k20_omen_window",  # OMEN consumer-only window, (NA, NE) versus (NE, NA)
+    "k21_omen_redistribute",  # OMEN pack-Alltoall-unpack, equal wire bytes
+    "k22_halo4d_ddt",  # 4D stencil plus x-face halo packing (K2)
+    "k23_fft3d_reshape",  # slab versus pencil redistribution (K3-dist)
+    "k24_pic_sort_migrate",  # cell sort plus migration (K4)
+    "k25_sparse_tc_dist_spmm",  # BCSR 16x8 plus row permute (K6)
+    "k26_moe_permute_a2a",  # token routing permute plus Alltoallv (K7)
+    "e7_ecrad_subblock",  # ecRad (ng, nlev, nproma_sub) subblocks
+    "e8_tracer_advection",  # triangular C-grid tracer advection
+    "e9_evp_subcycle",  # EVP sea-ice subcycling mini-app
 )
