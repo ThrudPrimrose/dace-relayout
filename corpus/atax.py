@@ -25,6 +25,8 @@ through the transient ``tmp`` instead of writing two independent outputs.
 import dace
 import numpy
 
+from relayout.corpus import bind_run
+
 
 M, N = dace.symbol("M"), dace.symbol("N")
 
@@ -49,13 +51,4 @@ def make_inputs(m, n, seed=0):
 
 
 def run_closure(inputs, m, n):
-    """A ``run(sdfg) -> outputs`` closure for the sweep. The permute is transparent (``A`` keeps its
-    logical ``[M, N]`` shape -- the transpose happens inside the SDFG), so ``A`` is packed by a plain
-    copy, ``x`` binds as-is, and a fresh zeroed ``y`` is allocated each call."""
-
-    def run(sdfg):
-        y = numpy.zeros(n)
-        sdfg(A=inputs["A"].copy(), x=inputs["x"].copy(), y=y, M=m, N=n)
-        return {"y": y}
-
-    return run
+    return bind_run(inputs, {"y": lambda: numpy.zeros(n)}, {"M": m, "N": n})

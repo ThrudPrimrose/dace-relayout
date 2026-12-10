@@ -20,6 +20,8 @@ internally and would hide the read-orientation conflict.
 import dace
 import numpy
 
+from relayout.corpus import bind_run
+
 
 N, M = dace.symbol("N"), dace.symbol("M")
 
@@ -41,14 +43,4 @@ def make_inputs(n, m, seed=0):
 
 
 def run_closure(inputs, n, m):
-    """A ``run(sdfg) -> outputs`` closure for the sweep. The permute is transparent (``A`` keeps its
-    logical shape, so packing it into the candidate descriptor is a plain copy); ``p`` / ``r`` bind
-    as-is and fresh zeroed ``q`` / ``s`` are allocated each call (the WCR accumulators)."""
-
-    def run(sdfg):
-        q = numpy.zeros(n)
-        s = numpy.zeros(m)
-        sdfg(A=inputs["A"].copy(), p=inputs["p"].copy(), r=inputs["r"].copy(), q=q, s=s, N=n, M=m)
-        return {"q": q, "s": s}
-
-    return run
+    return bind_run(inputs, {"q": lambda: numpy.zeros(n), "s": lambda: numpy.zeros(m)}, {"N": n, "M": m})

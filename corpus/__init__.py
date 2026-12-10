@@ -2,12 +2,15 @@
 """The relayout corpus: the input programs layout transformations are tested and benchmarked on, shipped as
 :mod:`relayout.corpus`. Each module holds a dace-numpy program, its numpy ``oracle``, ``make_inputs`` and a
 ``run_closure`` binding fresh outputs; :mod:`omen_sse` is the OMEN SSE kernel (Python, Fortran, MPI), and
-``fortran/`` holds Fortran inputs. A module never imports relayout: the layouts tried on it live with the
-tests (``tests/layout_candidates.py``).
+``fortran/`` holds Fortran inputs. A module imports relayout only for the shared ``bind_run``
+sweep helper; the layouts tried on it live with the tests (``tests/layout_candidates.py``).
 
 :data:`ORDER` runs from simple to complicated: dense elementwise, then transposes and AoS/SoA, then
 reductions where the layout is global across nests, then indirection, then the OMEN cross-phase kernels.
 """
+
+from collections.abc import Callable
+from typing import Any
 
 ORDER = (
     "k01_stream_triad",  # Block on read operands; bandwidth instrument, no layout win expected
@@ -35,3 +38,21 @@ ORDER = (
     "k10_omen_windowed_contraction",  # OMEN SSE window, cross-phase Permute
     "k18_scattering_self_energies",  # k10 with the neighbor indirection (npbench sselfeng)
 )
+
+
+def bind_run(
+    inputs: dict[str, Any],
+    makers: dict[str, Callable[[], Any]],
+    symbols: dict[str, int],
+) -> Callable[[Any], dict[str, Any]]:
+    """Copy inputs, build fresh outputs, call the SDFG, return the outputs."""
+
+    def run(sdfg: Any) -> dict[str, Any]:
+        args: dict[str, Any] = {name: value.copy() for name, value in inputs.items() if name not in makers}
+        made: dict[str, Any] = {name: make() for name, make in makers.items()}
+        args.update(made)
+        args.update(symbols)
+        sdfg(**args)
+        return made
+
+    return run

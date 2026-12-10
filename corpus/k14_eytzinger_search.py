@@ -42,6 +42,8 @@ layout decision).
 import dace
 import numpy
 
+from relayout.corpus import bind_run
+
 
 N = dace.symbol("N")
 
@@ -69,11 +71,4 @@ def make_inputs(n, seed=0):
 
 
 def run_closure(inputs, n):
-    """A ``run(sdfg) -> outputs`` closure for the sweep: binds a fresh output each call."""
-
-    def run(sdfg):
-        out = numpy.zeros(n)
-        sdfg(A=inputs["A"].copy(), out=out, N=n)
-        return {"out": out}
-
-    return run
+    return bind_run(inputs, {"out": lambda: numpy.zeros(n)}, {"N": n})

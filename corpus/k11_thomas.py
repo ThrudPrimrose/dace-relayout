@@ -19,6 +19,8 @@ QJRMS'15 (ICON vertical solvers).
 import dace
 import numpy
 
+from relayout.corpus import bind_run
+
 
 K, NB = dace.symbol("K"), dace.symbol("NB")
 
@@ -76,9 +78,4 @@ def make_inputs(k, nb, seed=0):
 
 
 def run_closure(inputs, k, nb):
-    def run(sdfg):
-        x = numpy.zeros((k, nb))
-        sdfg(a=inputs["a"].copy(), b=inputs["b"].copy(), c=inputs["c"].copy(), d=inputs["d"].copy(), x=x, K=k, NB=nb)
-        return {"x": x}
-
-    return run
+    return bind_run(inputs, {"x": lambda: numpy.zeros((k, nb))}, {"K": k, "NB": nb})

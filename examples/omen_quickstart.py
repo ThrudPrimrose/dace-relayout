@@ -10,11 +10,17 @@ import numpy as np
 from relayout.passes.sdfg.apply_requests import apply_requests
 from relayout.corpus import omen_sse
 from relayout.corpus.omen_sse.sse import sse
-from relayout.ops import ArraySpec, lower
+from relayout.ops import ArraySpec, AxisSplit, lower
 from relayout.requests import parse_requests
 
 ARRAYS = ("neigh_idx", "dH", "G", "D", "Sigma")
 SIZES = omen_sse.SIZES["S"]
+
+
+def describe(axes: list[AxisSplit | None] | None) -> str:
+    """One array's distribution: replicated, or the per-axis schemes."""
+    return "replicated" if axes is None else str([None if a is None else a.scheme.value for a in axes])
+
 
 # 1. On one node: G atom-major (the neighbour gather walks atoms, the energy loop reuses them), and dH
 #    with its 3-D direction innermost. The request is the JSON an agent or a driver sends.
@@ -48,4 +54,4 @@ distributed = parse_requests(
 )
 specs = [ArraySpec(name, len(args[name].shape)) for name in ARRAYS]
 for name, axes in lower(distributed.run(specs, ranks=4)).items():
-    print(f"{name:9} {'replicated' if axes is None else [None if a is None else a.scheme.value for a in axes]}")
+    print(f"{name:9} {describe(axes)}")

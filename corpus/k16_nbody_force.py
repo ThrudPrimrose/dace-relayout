@@ -22,6 +22,8 @@ JOSS'22); SC26 layout paper (Permute over an O(N^2) reduction).
 import dace
 import numpy
 
+from relayout.corpus import bind_run
+
 
 N = dace.symbol("N")
 
@@ -72,19 +74,8 @@ def make_inputs(n, seed=0):
 
 
 def run_closure(inputs, n):
-    """The Permute is transparent, so inputs bind as-is; fresh zeroed outputs each call."""
-
-    def run(sdfg):
-        out_vel = numpy.zeros((n, 3))
-        out_pos = numpy.zeros((n, 3))
-        sdfg(
-            pos=inputs["pos"].copy(),
-            vel=inputs["vel"].copy(),
-            mass=inputs["mass"].copy(),
-            out_vel=out_vel,
-            out_pos=out_pos,
-            N=n,
-        )
-        return {"out_vel": out_vel, "out_pos": out_pos}
-
-    return run
+    return bind_run(
+        inputs,
+        {"out_vel": lambda: numpy.zeros((n, 3)), "out_pos": lambda: numpy.zeros((n, 3))},
+        {"N": n},
+    )

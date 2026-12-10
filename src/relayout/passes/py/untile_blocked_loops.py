@@ -17,7 +17,7 @@ import ast
 import copy
 from collections.abc import Mapping
 
-from relayout.passes.py.common import Array, arguments, breaks, kernel, names_in, parse
+from relayout.passes.py.common import Array, arguments, breaks, fresh_name, kernel, names_in, parse
 from relayout.passes.py.unblock_dimensions import unblock_dimensions, unblock_is_safe
 
 __all__ = ["untile_blocked_loops"]
@@ -107,14 +107,6 @@ def tile_end(lo: str, hi: str, K: str) -> str:
     return f"{lo} + ({hi} - {lo} + {K} - 1) // {K} * {K}"
 
 
-def fresh(func: ast.FunctionDef) -> str:
-    taken = names_in(func)
-    k = 0
-    while f"_untile_k_{k}" in taken:
-        k += 1
-    return f"_untile_k_{k}"
-
-
 def untile_one(func: ast.FunctionDef, outer: ast.For, arrays: Mapping[str, Array]) -> ast.FunctionDef | None:
     """``func`` with ``outer`` (a tile loop) collapsed, as a new function, or None when the nest does not match."""
     bounds = range_args(outer.iter)
@@ -169,7 +161,7 @@ def untile_one(func: ast.FunctionDef, outer: ast.For, arrays: Mapping[str, Array
             return None
         holder = ast.Module([out], [])
         unblock_dimensions(holder, spec)
-    k = fresh(out)
+    k = fresh_name(names_in(out), "_untile_k_")
     body = [Substitute(i, ii, K, k, aligned).visit(s) for s in nest_inner.body]
     if {i, ii} & {n for s in body for n in names_in(s)}:
         return None

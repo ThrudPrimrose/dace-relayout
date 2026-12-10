@@ -27,6 +27,7 @@ __all__ = [
     "breaks",
     "definition",
     "element_loops",
+    "fresh_name",
     "fully_written",
     "ensure_numpy",
     "is_read",
@@ -120,6 +121,14 @@ def where(node: ast.AST) -> str:
 
 def names_in(node: ast.AST) -> set[str]:
     return {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
+
+
+def fresh_name(taken: set[str], base: str) -> str:
+    """``base`` with a number that is not in ``taken``."""
+    k = 0
+    while f"{base}{k}" in taken:
+        k += 1
+    return f"{base}{k}"
 
 
 def ensure_numpy(tree: ast.Module) -> None:

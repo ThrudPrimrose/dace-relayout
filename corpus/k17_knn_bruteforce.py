@@ -23,6 +23,8 @@ FLANN/FAISS IVF); SC26 layout paper (Permute over an all-pairs scan).
 import dace
 import numpy
 
+from relayout.corpus import bind_run
+
 
 NR, NQ = dace.symbol("NR"), dace.symbol("NQ")
 D = 3  # spatial dimension (small compile-time constant, like Norb in k10)
@@ -59,12 +61,8 @@ def make_inputs(nr, nq, seed=0):
 
 
 def run_closure(inputs, nr, nq):
-    """The Permute is transparent, so inputs bind as-is; fresh zeroed outputs each call."""
-
-    def run(sdfg):
-        out_idx = numpy.zeros(nq, dtype=numpy.int64)
-        out_dist = numpy.zeros(nq)
-        sdfg(ref=inputs["ref"].copy(), query=inputs["query"].copy(), out_idx=out_idx, out_dist=out_dist, NR=nr, NQ=nq)
-        return {"out_idx": out_idx, "out_dist": out_dist}
-
-    return run
+    return bind_run(
+        inputs,
+        {"out_idx": lambda: numpy.zeros(nq, dtype=numpy.int64), "out_dist": lambda: numpy.zeros(nq)},
+        {"NR": nr, "NQ": nq},
+    )

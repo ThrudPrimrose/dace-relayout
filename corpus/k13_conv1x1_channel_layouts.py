@@ -23,6 +23,8 @@ SC'18 (blocked conv layouts).
 import dace
 import numpy
 
+from relayout.corpus import bind_run
+
 
 N, C, H, W, K = (dace.symbol(s) for s in ("N", "C", "H", "W", "K"))
 
@@ -43,11 +45,4 @@ def make_inputs(n, c, h, w, k, seed=0):
 
 
 def run_closure(inputs, n, c, h, w, k):
-    """A ``run(sdfg) -> outputs`` closure for the sweep: binds a fresh zeroed ``out`` each call."""
-
-    def run(sdfg):
-        out = numpy.zeros((n, k, h, w))
-        sdfg(X=inputs["X"].copy(), Wt=inputs["Wt"].copy(), out=out, N=n, C=c, H=h, W=w, K=k)
-        return {"out": out}
-
-    return run
+    return bind_run(inputs, {"out": lambda: numpy.zeros((n, k, h, w))}, {"N": n, "C": c, "H": h, "W": w, "K": k})
