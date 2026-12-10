@@ -1,4 +1,5 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """One layout per array per kernel of the line, chosen globally and applied.
 
 A trajectory gives an array a layout at every kernel. It costs the kernels' times in their layouts, a
@@ -67,7 +68,9 @@ class AssignmentCosts:
             tags = [layout.tag for layout in layouts]
             if not layouts or not layouts[0].is_identity or len(set(tags)) != len(tags):
                 raise ValueError(f"{array!r}: the layouts must be distinct and start with the identity, got {tags}")
-            missing = [(array, k, t) for k in range(kernels) for t in tags if (array, k, t) not in self.node_cost]
+            missing: list[tuple[str, int | str, str]] = [
+                (array, k, t) for k in range(kernels) for t in tags if (array, k, t) not in self.node_cost
+            ]
             missing += [
                 (array, a, b) for a, b in itertools.permutations(tags, 2) if (array, a, b) not in self.relayout_cost
             ]

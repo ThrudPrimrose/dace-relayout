@@ -1,4 +1,5 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """``zip``: arrays of one shape fused into one new transient, stacked along a new dimension (one element
 type) or as an array of structs with one member per array (different element types).
 """
@@ -86,13 +87,13 @@ def zip_struct(sdfg: dace.SDFG, fields: Sequence[str], into: str) -> str:
             for node in [n for n in state.data_nodes() if n.data == field]:
                 member_access(state, node, into, field)
     shape_text = [str(extent) for extent in shape]
-    for field, (read, written, whole) in io.items():
+    for field, (is_in, is_out, is_whole) in io.items():
         if descs[field].transient:
             sdfg.remove_data(field, validate=False)
             continue
-        if read or (written and not whole):
+        if is_in or (is_out and not is_whole):
             member_transfer(sdfg.add_state_before(sdfg.start_block, f"zip_in_{field}"), field, into, shape_text, True)
-        if written:
+        if is_out:
             sink = next(b for b in sdfg.nodes() if sdfg.out_degree(b) == 0)
             member_transfer(sdfg.add_state_after(sink, f"zip_out_{field}"), field, into, shape_text, False)
     propagation.propagate_memlets_sdfg(sdfg)

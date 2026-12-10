@@ -1,4 +1,5 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Conversion kernels: one array moved between its logical buffer (row-major, at one element type) and
 its laid-out buffer (an :class:`~relayout.layout.IndexMap`, at another element type) in one pass.
 
@@ -14,7 +15,7 @@ conversions are ``runtime/relayout_fp.h``. A kernel takes the symbols of the log
 import ast
 import pathlib
 import subprocess
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -431,7 +432,7 @@ def compile_host(source: str, out: pathlib.Path, compiler: str = "cc", flags: Se
 
 #: The calls of a layout's expressions over numpy arrays; ``root`` takes grid constants only (a shuffle refuses a
 #: digit value in it), so it stays an int.
-NUMPY_CALLS = {"min": np.minimum, "max": np.maximum, "root": int_root}
+NUMPY_CALLS: dict[str, Callable[..., object]] = {"min": np.minimum, "max": np.maximum, "root": int_root}
 
 
 def placement(

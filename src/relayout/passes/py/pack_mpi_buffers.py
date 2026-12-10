@@ -1,4 +1,5 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """mpi4py buffers of laid-out arrays, the counterpart of :mod:`relayout.passes.sdfg.pack_mpi_buffers`:
 :func:`pack_mpi_buffers` moves each buffer through a contiguous array in logical order, packed before the call
 when it sends and unpacked after it when it receives (after the ``Wait`` of an ``Irecv``), so the wire order is
@@ -75,8 +76,8 @@ def wait_index(body: list[ast.stmt], after: int, request: str) -> int:
         for node in ast.walk(body[k]):
             if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
                 continue
-            own = node.func.attr in ("Wait", "wait") and isinstance(node.func.value, ast.Name)
-            if own and node.func.value.id == request:
+            target = node.func.value
+            if node.func.attr in ("Wait", "wait") and isinstance(target, ast.Name) and target.id == request:
                 return k
             if node.func.attr in ("Waitall", "waitall") and any(request in names_in(a) for a in node.args):
                 return k
@@ -133,7 +134,7 @@ def shared(group: Sequence[MpiBuffer]) -> bool:
     call = group[0].call
     method = call.func.attr if isinstance(call.func, ast.Attribute) else ""
     sends, receives = MPI_BUFFERS[method]
-    slots = {k for k in (*sends, *receives) if k < len(call.args)}
+    slots: set[int | str] = {k for k in (*sends, *receives) if k < len(call.args)}
     slots |= {k.arg for k in call.keywords if k.arg in SEND_KEYWORDS | RECV_KEYWORDS}
     layouts = {b.placement.layout() for b in group}
     (layout,) = layouts if len(layouts) == 1 else (None,)

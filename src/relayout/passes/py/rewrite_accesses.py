@@ -1,4 +1,5 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Every access to an array of a Python function moved to a target buffer through a
 :class:`~relayout.passes.py.placement.Placement`, the counterpart of :mod:`relayout.passes.sdfg.rewrite_accesses`:
 
@@ -24,6 +25,7 @@ from collections.abc import Callable, Sequence
 
 from relayout.layout import IndexMap
 from relayout.passes.py.common import (
+    MPI_BUFFERS,
     LayoutError,
     add_entry,
     add_exit,
@@ -40,12 +42,7 @@ from relayout.passes.py.common import (
     statement,
     where,
 )
-from relayout.passes.py.pack_mpi_buffers import (
-    MPI_BUFFERS,
-    Box,
-    MpiBuffer,
-    pack_mpi_buffers,
-)
+from relayout.passes.py.pack_mpi_buffers import Box, MpiBuffer, pack_mpi_buffers
 from relayout.passes.py.placement import Laid, Placement
 
 __all__ = ["Rewriter", "conversion", "move_array", "rewrite_accesses", "transfer"]
@@ -131,16 +128,18 @@ class Rewriter(ast.NodeTransformer):
             return self.lower.get(node.id)
         if not isinstance(node, ast.BinOp):
             return None
-        right = node.right.value if isinstance(node.right, ast.Constant) else None
-        positive = isinstance(right, int) and not isinstance(right, bool) and right > 0
+        right: int | None = None
+        if isinstance(node.right, ast.Constant) and isinstance(node.right.value, int):
+            right = None if isinstance(node.right.value, bool) else node.right.value
+        positive = right is not None and right > 0
         if isinstance(node.op, ast.Mod) and positive:
             return 0
         left = self.lower_bound(node.left)
         if left is None:
             return None
-        if isinstance(node.op, ast.FloorDiv) and positive:
-            return left // right  # type: ignore[operator]
-        if isinstance(node.op, ast.Sub) and isinstance(right, int) and not isinstance(right, bool):
+        if isinstance(node.op, ast.FloorDiv) and right is not None and right > 0:
+            return left // right
+        if isinstance(node.op, ast.Sub) and right is not None:
             return left - right
         other = self.lower_bound(node.right)
         if other is None:
@@ -241,7 +240,9 @@ class Rewriter(ast.NodeTransformer):
         """``arg`` of an mpi4py call: recorded when it is a buffer of ``name`` (the array, or a box of points and
         plain slices of it), and left for :func:`pack_mpi_buffers`; else rewritten like any expression."""
         if not (send or receive) or root(arg) != self.name or isinstance(arg, ast.Attribute):
-            return self.visit(arg)
+            visited = self.visit(arg)
+            assert isinstance(visited, ast.expr)
+            return visited
         assert self.current is not None
         request = None
         if method == "Irecv":

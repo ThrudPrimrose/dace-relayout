@@ -1,4 +1,5 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Relayout requests: how a caller asks for the data of a kernel's arrays to be changed.
 
 A request has two parts. ``startup`` settles the run before any array is touched: the libraries to
@@ -24,7 +25,7 @@ import itertools
 import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from typing import Annotated, Any, ClassVar, Literal, NamedTuple, NoReturn
+from typing import Annotated, Any, ClassVar, Literal, NamedTuple, NoReturn, cast
 
 from pydantic import AfterValidator, BeforeValidator, ConfigDict, Field, PlainSerializer, ValidationInfo
 from pydantic import WithJsonSchema
@@ -47,6 +48,7 @@ __all__ = [
     "ArraySpec",
     "ArrayState",
     "AxisSplit",
+    "Bit",
     "BitMatrix",
     "Bits",
     "Block",
@@ -298,8 +300,10 @@ Expr = Annotated[
 IndexExprs = Annotated[tuple[str, ...], checked(check_index_exprs)]
 #: The bit width of each shuffled digit (its extent is ``2**bits``).
 Bits = Annotated[tuple[Annotated[int, Field(strict=True, ge=0)], ...], Field(min_length=1)]
+#: One element of GF(2).
+Bit = Literal[0, 1]
 #: A square 0/1 matrix over GF(2): row ``r`` is output bit ``r`` as the XOR of the input bits it marks.
-BitMatrix = Annotated[tuple[tuple[Literal[0, 1], ...], ...], checked(check_bit_matrix)]
+BitMatrix = Annotated[tuple[tuple[Bit, ...], ...], checked(check_bit_matrix)]
 #: A sparse format label (``csr``, ``bsr:4``, ...); the caller checks it against the formats it offers.
 FormatLabel = Annotated[str, checked(check_format_label)]
 
@@ -358,11 +362,13 @@ OPERATION_CONFIG = ConfigDict(extra="forbid")
 OPERATIONS: Registry[Action, type[Operation]] = Registry("operation")
 
 
-def operation[C: type[Operation]](cls: C) -> C:
+def operation[C](cls: C) -> C:
     """Register an operation class under its action; it must define its own ``apply``."""
-    if "apply" not in vars(cls):
-        raise RegistryError(f"operation {cls.action.value!r} must define apply")
-    OPERATIONS.add(cls.action, cls)
+    # pydantic types the decorated class as PydanticDataclass, so the Operation contract is asserted here
+    registered = cast(type[Operation], cls)
+    if "apply" not in vars(registered):
+        raise RegistryError(f"operation {registered.action.value!r} must define apply")
+    OPERATIONS.add(registered.action, registered)
     return cls
 
 
@@ -497,7 +503,7 @@ class DigitTuple:
             for d in (*self.digits, *(digit for digit, _ in self.distributed))
         )
 
-    def block(self, name: str, factor: int | None, into: tuple[str, str]) -> None:
+    def block(self, name: str, factor: int | None, into: Sequence[str]) -> None:
         """Cut digit ``name`` ``(d, s, e)`` into coarse ``(d, s*b, ceil(e/b))`` and fine ``(d, s, b)``, in place."""
         old = self.cut(name)
         position = self.find(name)
@@ -510,7 +516,7 @@ class DigitTuple:
         coarse = Digit(into[0], old.dim, old.stride * (factor or 0), outer, old.band)
         self.replace(position, [coarse, Digit(into[1], old.dim, old.stride, factor)])
 
-    def split(self, name: str, parts: int | None, into: tuple[str, str]) -> None:
+    def split(self, name: str, parts: int | None, into: Sequence[str]) -> None:
         """Cut the whole dimension's digit ``name`` into the band index (extent ``parts``) and the index
         within the band, in place."""
         old = self.cut(name)
@@ -520,7 +526,7 @@ class DigitTuple:
         bands = Digit(into[0], old.dim, 1, parts, band=True)
         self.replace(position, [bands, Digit(into[1], old.dim, 1, None)])
 
-    def merge(self, pair: tuple[str, str], into: str, *, band: bool) -> None:
+    def merge(self, pair: Sequence[str], into: str, *, band: bool) -> None:
         """Merge the coarse and fine digits ``pair`` of one dimension back into one digit ``into``."""
         coarse, fine = (self.cut(name) for name in pair)
         adjacent = (
@@ -860,7 +866,7 @@ class Zip(Operation):
         if len(elements) != 1 and self.dim is not None:
             raise ValueError(f"{state.where}: arrays of different element types zip into a struct, which has no dim")
         if len(elements) == 1:
-            extents = [None] * ndim
+            extents: list[int | None] = [None] * ndim
             extents.insert(position, len(fields))
             spec = ArraySpec(self.into, ndim + 1, extents=tuple(extents), element=elements.pop())
             zipped = ArrayState(spec, state.grid, state.where)
@@ -1026,7 +1032,7 @@ class Permute(DigitOperation):
         digits.digits[:] = [digits.digits[digits.find(name)] for name in self.order]
 
     def inverse(self, before: tuple[str, ...]) -> "Permute":
-        return Permute(self.array, DigitNames(before))
+        return Permute(self.array, before)
 
 
 @operation
@@ -1130,7 +1136,7 @@ class LinearShuffle(DigitOperation):
         inverse = gf2_inverse(self.matrix)
         if inverse is None:
             raise ValueError("a singular GF(2) matrix has no inverse")
-        return LinearShuffle(self.array, self.digits, self.bits, BitMatrix(inverse))
+        return LinearShuffle(self.array, self.digits, self.bits, inverse)
 
 
 @operation
@@ -1174,17 +1180,17 @@ class Distribute(DigitOperation):
         if dim >= digits.ndim or len(own) != 1 or not whole:
             raise ValueError(f"{state.where}: the short form distributes a whole dimension; dimension {dim} is not one")
         name, rank, symbol = whole[0], f"r{dim}", GRID_SYMBOL.format(self.grid_dim)
-        array, into = ArrayName(self.array), DigitName(rank)
+        array, into = self.array, rank
         if self.scheme is Scheme.BLOCK:
-            cuts: list[DigitOperation] = [Split(array, DigitName(name), Expr(symbol), DigitPair((rank, name)))]
+            cuts: list[DigitOperation] = [Split(array, name, symbol, (rank, name))]
         elif self.scheme is Scheme.CYCLIC or self.block_size == 1:
             # block_cyclic of width 1 is cyclic: its width-1 cut would leave a fine digit of extent 1
-            cuts = [Block(array, DigitName(name), Expr(symbol), DigitPair((name, rank)))]
+            cuts = [Block(array, name, symbol, (name, rank))]
         else:
             cycle, width = f"c{dim}", self.block_size or 1
             cuts = [
-                Block(array, DigitName(name), Expr(f"{width}*{symbol}"), DigitPair((name, cycle))),
-                Block(array, DigitName(cycle), Expr(str(width)), DigitPair((rank, f"b{dim}"))),
+                Block(array, name, f"{width}*{symbol}", (name, cycle)),
+                Block(array, cycle, str(width), (rank, f"b{dim}")),
             ]
         return [*cuts, Distribute(array, self.grid_dim, digit=into)]
 
@@ -1228,7 +1234,7 @@ class Place(Operation):
         state.array(self.array, self).location = self.on
 
 
-def gf2_inverse(matrix: Sequence[Sequence[int]]) -> tuple[tuple[int, ...], ...] | None:
+def gf2_inverse(matrix: Sequence[Sequence[int]]) -> BitMatrix | None:
     """The inverse of a square 0/1 matrix over GF(2) by Gauss-Jordan elimination, or None when singular."""
     n = len(matrix)
     rows = [[*row, *(int(k == r) for k in range(n))] for r, row in enumerate(matrix)]
@@ -1240,7 +1246,7 @@ def gf2_inverse(matrix: Sequence[Sequence[int]]) -> tuple[tuple[int, ...], ...] 
         for r in range(n):
             if r != col and rows[r][col]:
                 rows[r] = [a ^ b for a, b in zip(rows[r], rows[col], strict=True)]
-    return tuple(tuple(row[n:]) for row in rows)
+    return tuple(tuple(1 if v else 0 for v in row[n:]) for row in rows)
 
 
 def xor_exprs(names: Sequence[str], bits: Sequence[int], matrix: Sequence[Sequence[int]]) -> tuple[str, ...]:
@@ -1292,14 +1298,14 @@ def operations_for_axes(array: str, axes: Sequence[AxisSplit | None]) -> tuple[O
     one short-form ``distribute`` per split dimension, lowered back on a grid of 2s as a self-check."""
     normal = [None if axis is None else normal_split(axis) for axis in axes]
     if all(axis is None for axis in normal):
-        return (Replicate(ArrayName(array)),)
+        return (Replicate(array),)
     ops = tuple(
         Distribute(
-            ArrayName(array),
-            GridDim(axis.grid_dim),
-            dim=Dim(dim),
+            array,
+            axis.grid_dim,
+            dim=dim,
             scheme=axis.scheme,
-            block_size=Width(axis.block_size) if axis.scheme is Scheme.BLOCK_CYCLIC else None,
+            block_size=axis.block_size if axis.scheme is Scheme.BLOCK_CYCLIC else None,
         )
         for dim, axis in enumerate(normal)
         if axis is not None

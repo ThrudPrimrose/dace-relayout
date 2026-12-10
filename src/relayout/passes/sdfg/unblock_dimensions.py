@@ -1,18 +1,22 @@
 # Copyright 2019-2026 ETH Zurich and the DaCe authors. All rights reserved.
+# Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Unblock arrays: each blocked (outer, inner) dimension pair merged back into one, ``outer*factor + inner``,
 the inverse of blocking.
 """
 
 import copy
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 import dace
 import sympy
 from dace import symbolic
-from dace.sdfg.narrowing import as_basic, as_expr
+from dace.sdfg.narrowing import SymbolicLike, as_basic, as_expr, simplified
 from dace.transformation import pass_pipeline as ppl
+
+from relayout.passes.sdfg.common import as_range
 
 __all__ = ["UnblockDimensions", "rewrite_expression", "rewrite_subscript_indices"]
 
@@ -21,7 +25,7 @@ __all__ = ["UnblockDimensions", "rewrite_expression", "rewrite_subscript_indices
 class UnblockDimensions(ppl.Pass):
     """``unblock_map``: ``{array_name: (masks, factors)}`` -- the same mapping the Block transform used; length equals the original (unblocked) rank."""
 
-    def __init__(self, unblock_map: dict[str, tuple[list[bool], list[int]]], verbose: bool = False):
+    def __init__(self, unblock_map: dict[str, tuple[list[bool], list[int]]], verbose: bool = False) -> None:
         self.unblock_map = unblock_map
         self.verbose = verbose
 
@@ -36,7 +40,7 @@ class UnblockDimensions(ppl.Pass):
         """Appended-inner-dimension index for original masked dimension ``d``."""
         return len(masks) + sum(1 for m in masks[:d] if m)
 
-    def recover_extent(self, blocked_dim, factor: int):
+    def recover_extent(self, blocked_dim: SymbolicLike, factor: int) -> sympy.Basic:
         """Invert Block's per-dimension division to recover the original extent: unwraps ``int_ceil``/``int_floor(E, factor)`` to ``E`` exactly, falling back to ``count * factor`` for a folded integer count."""
         expr = dace.symbolic.pystr_to_symbolic(blocked_dim)
         if (
@@ -44,11 +48,13 @@ class UnblockDimensions(ppl.Pass):
             and len(expr.args) == 2
             and dace.symbolic.simplify(as_expr(expr.args[1]) - factor) == 0
         ):
-            return expr.args[0]
-        return dace.symbolic.simplify(as_expr(expr) * factor)
+            return as_basic(expr.args[0])
+        return simplified(as_expr(expr) * factor)
 
-    def unblocked_shape(self, blocked_shape, masks: list[bool], factors: list[int]) -> list:
-        new_shape = []
+    def unblocked_shape(
+        self, blocked_shape: Sequence[SymbolicLike], masks: list[bool], factors: list[int]
+    ) -> list[SymbolicLike]:
+        new_shape: list[SymbolicLike] = []
         for d, m in enumerate(masks):
             if m:
                 new_shape.append(self.recover_extent(blocked_shape[d], factors[d]))
@@ -74,13 +80,13 @@ class UnblockDimensions(ppl.Pass):
             ib, ie, iss = ranges[self.inner_slot(masks, d)]
             factor = factors[d]
             # (i//f)*f + i%f -> i (symbols nonnegative).
-            new_b = dace.symbolic.simplify(ob * factor + ib)
-            new_e = dace.symbolic.simplify(oe * factor + ie)
+            new_b = simplified(as_expr(ob) * factor + as_expr(ib))
+            new_e = simplified(as_expr(oe) * factor + as_expr(ie))
             new_ranges.append((new_b, new_e, iss))
         return dace.subsets.Range(new_ranges)
 
     # Descriptor / memlet / interstate rewrites (recurse into nested SDFGs)
-    def replace_array(self, sdfg: dace.SDFG, arr_name: str, new_shape: list):
+    def replace_array(self, sdfg: dace.SDFG, arr_name: str, new_shape: list[SymbolicLike]) -> None:
         arr = sdfg.arrays[arr_name]
         datadesc = copy.deepcopy(arr)
         sdfg.remove_data(arr_name, validate=False)
@@ -96,9 +102,9 @@ class UnblockDimensions(ppl.Pass):
             find_new_name=False,
         )
 
-    def nested_targets(self, sdfg: dace.SDFG, arr_name: str):
+    def nested_targets(self, sdfg: dace.SDFG, arr_name: str) -> Iterator[tuple[dace.SDFG, str]]:
         """Yield ``(nested_sdfg, inner_name)`` per nested SDFG ``arr_name`` flows into, deduped (a read-write array shares its in/out inner name)."""
-        seen = set()
+        seen: set[tuple[int, str]] = set()
         for state in sdfg.states():
             for node in state.nodes():
                 if not isinstance(node, dace.nodes.NestedSDFG):
@@ -114,12 +120,12 @@ class UnblockDimensions(ppl.Pass):
                         seen.add(key)
                         yield node.sdfg, conn
 
-    def replace_array_recursive(self, sdfg: dace.SDFG, arr_name: str, new_shape: list):
+    def replace_array_recursive(self, sdfg: dace.SDFG, arr_name: str, new_shape: list[SymbolicLike]) -> None:
         self.replace_array(sdfg, arr_name, new_shape)
         for nsdfg, inner in self.nested_targets(sdfg, arr_name):
             self.replace_array_recursive(nsdfg, inner, new_shape)
 
-    def replace_memlets_recursive(self, sdfg: dace.SDFG, arr_name: str, masks, factors):
+    def replace_memlets_recursive(self, sdfg: dace.SDFG, arr_name: str, masks: list[bool], factors: list[int]) -> None:
         for state in sdfg.states():
             for edge in state.edges():
                 if (
@@ -131,7 +137,7 @@ class UnblockDimensions(ppl.Pass):
                     # The other side of a copy keeps its own subset; one that indexes ``arr_name`` would need unblocking
                     raise NotImplementedError(f"UnblockDimensions: a copy into '{arr_name}' named after its source.")
                 if edge.data is not None and edge.data.data == arr_name:
-                    new_subset = self.unblocked_subset(edge.data.subset, masks, factors)
+                    new_subset = self.unblocked_subset(as_range(edge.data.subset), masks, factors)
                     # keep wcr: reduction still accumulates.
                     edge.data = dace.memlet.Memlet(
                         data=edge.data.data,
@@ -144,10 +150,12 @@ class UnblockDimensions(ppl.Pass):
         for nsdfg, inner in self.nested_targets(sdfg, arr_name):
             self.replace_memlets_recursive(nsdfg, inner, masks, factors)
 
-    def replace_interstate_edges_recursive(self, sdfg: dace.SDFG, arr_name: str, masks, factors):
+    def replace_interstate_edges_recursive(
+        self, sdfg: dace.SDFG, arr_name: str, masks: list[bool], factors: list[int]
+    ) -> None:
         expected = len(masks) + sum(1 for m in masks if m)
 
-        def merge_indices(indices):
+        def merge_indices(indices: tuple[symbolic.SymbolicType, ...]) -> list[symbolic.SymbolicType]:
             if len(indices) != expected:
                 raise ValueError(
                     f"UnblockDimensions: '{arr_name}' is accessed with {len(indices)} indices, "
@@ -155,7 +163,7 @@ class UnblockDimensions(ppl.Pass):
                 )
             # fold each (outer, appended inner) pair back into the original index
             return [
-                indices[d] * factors[d] + indices[self.inner_slot(masks, d)] if m else indices[d]
+                as_expr(indices[d]) * factors[d] + as_expr(indices[self.inner_slot(masks, d)]) if m else indices[d]
                 for d, m in enumerate(masks)
             ]
 
@@ -206,7 +214,7 @@ def rewrite_subscript_indices(
     rewritten = rewrite_expression(expr, name, new_indices)
     if rewritten is expr:
         return expr_str
-    return symbolic.symstr(rewritten, arrayexprs=frozenset(symbolic.arrays(rewritten)))
+    return str(symbolic.symstr(rewritten, arrayexprs=frozenset(symbolic.arrays(rewritten))))
 
 
 def rewrite_expression(

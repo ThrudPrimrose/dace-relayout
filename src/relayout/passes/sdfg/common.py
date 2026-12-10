@@ -1,4 +1,5 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """What every SDFG layout pass shares: the refusal, the names of laid-out arrays and conversion maps, packed
 descriptors, whether a program reads or (fully) writes an array, and memlet-path surgery around tasklets.
 """
@@ -99,7 +100,7 @@ def is_written(sdfg: dace.SDFG, name: str) -> bool:
 
 
 def covers_dimension(begin: object, end: object, step: object, extent: object) -> bool:
-    return (
+    return bool(
         symbolic.equal_valued(begin, 0)
         and symbolic.equal_valued(step, 1)
         and symbolic.equal_valued(expr(str(end)), expr(str(extent)) - 1)

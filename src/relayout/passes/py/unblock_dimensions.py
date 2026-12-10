@@ -1,4 +1,5 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Unblock arrays of a Python function: each blocked (outer, inner) dimension pair merged back into one,
 ``outer*factor + inner``, the inverse of blocking; the counterpart of :mod:`relayout.passes.sdfg.unblock_dimensions`.
 
@@ -11,7 +12,16 @@ passed unblocked by the caller.
 import ast
 from collections.abc import Mapping, Sequence
 
-from relayout.passes.py.common import LayoutError, allocation, arguments, definition, kernel, parse, where
+from relayout.passes.py.common import (
+    LayoutError,
+    allocation,
+    arguments,
+    definition,
+    kernel,
+    named_subscripts,
+    parse,
+    where,
+)
 from relayout.passes.py.rewrite_accesses import scalar_indices
 
 __all__ = ["BlockedArrays", "unblock_dimensions", "unblock_is_safe"]
@@ -48,9 +58,9 @@ def recover_extent(blocked: ast.expr, factor: int) -> str:
 
 def uses(func: ast.FunctionDef, name: str) -> list[ast.AST]:
     """Every use of ``name`` in ``func``, a subscript for an element access, else the name itself."""
-    subscripts = [n for n in ast.walk(func) if isinstance(n, ast.Subscript) and isinstance(n.value, ast.Name)]
-    accessed = {id(n.value) for n in subscripts if n.value.id == name}  # type: ignore[union-attr]
-    out: list[ast.AST] = [n for n in subscripts if n.value.id == name]  # type: ignore[union-attr]
+    subscripts = named_subscripts(ast.walk(func))
+    accessed = {id(n.value) for n, base in subscripts if base == name}
+    out: list[ast.AST] = [n for n, base in subscripts if base == name]
     out += [n for n in ast.walk(func) if isinstance(n, ast.Name) and n.id == name and id(n) not in accessed]
     return out
 
@@ -68,8 +78,9 @@ def unblock_is_safe(func: ast.FunctionDef, blocked: BlockedArrays) -> bool:
                 stmt = body[index]
             except LayoutError:
                 return False
-            alloc = allocation(stmt.value) if isinstance(stmt, ast.Assign) else None
-            shape = stmt.value.args[0] if alloc is not None and isinstance(stmt.value, ast.Call) else None
+            shape = None
+            if isinstance(stmt, ast.Assign) and allocation(stmt.value) is not None and isinstance(stmt.value, ast.Call):
+                shape = stmt.value.args[0]
             if not (isinstance(shape, ast.Tuple) and len(shape.elts) == expected):
                 return False
             definition_target = stmt.targets[0] if isinstance(stmt, ast.Assign) else None

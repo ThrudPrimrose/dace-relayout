@@ -1,4 +1,5 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Every access to an array moved to a target buffer through a :class:`~relayout.passes.sdfg.placement.Placement`:
 memlets, interstate subscripts, views, copies, nested SDFGs and library nodes. :func:`move_array` adds the
 conversion maps an argument needs, as it keeps its descriptor for the caller.
@@ -125,15 +126,17 @@ def rewrite_accesses_in(
             memlet = edge.data
             if memlet.is_empty():
                 continue
-            packs = memlet.data == name and mpi_buffer(edge) and not placement.in_order(memlet.subset, target_desc)
+            subset = memlet.subset
+            assert subset is not None, "a non-empty memlet has a subset"
+            packs = memlet.data == name and mpi_buffer(edge) and not placement.in_order(subset, target_desc)
             if packs and pending is None:
-                packed_transfer(sdfg, state, edge, target, placement, memlet.subset)
+                packed_transfer(sdfg, state, edge, target, placement, subset)
             elif memlet.data == name:
                 if packs and pending is not None:
-                    pending.append(MpiBuffer(sdfg, state, edge, target, placement, copy.deepcopy(memlet.subset)))
+                    pending.append(MpiBuffer(sdfg, state, edge, target, placement, copy.deepcopy(subset)))
                 view = next((n for n in (edge.src, edge.dst) if is_view(sdfg, n)), None)
                 if view is not None:
-                    restride_view(sdfg, view.data, memlet.subset, placement, target_desc)
+                    restride_view(sdfg, view.data, subset, placement, target_desc)
                 memlet.data = target
                 nested = any(isinstance(n, nodes.NestedSDFG) for n in (edge.src, edge.dst))
                 memlet.subset = subsets.Range.from_array(target_desc) if nested else placement.box(memlet.subset)

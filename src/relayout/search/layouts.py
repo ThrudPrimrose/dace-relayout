@@ -1,4 +1,5 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """The layouts the search chooses among: an array's digit operations under a tag, and the candidate
 families (permutations, blockings) it enumerates."""
 
@@ -12,14 +13,9 @@ from relayout.passes.sdfg.canonicalize_schedule import canonicalize_schedule
 from relayout.passes.sdfg.relayout_array import relayout_array
 from relayout.layout import IndexMap
 from relayout.ops import (
-    ArrayName,
     ArraySpec,
     Block,
-    DigitName,
-    DigitNames,
     DigitOperation,
-    DigitPair,
-    Expr,
     Permute,
     run,
 )
@@ -54,7 +50,7 @@ def permutations(array: str, ndim: int) -> list[Layout]:
         raise ValueError(f"{array!r} has {ndim} dimensions; enumerate at most {MAX_PERMUTED_DIMS} (pass candidates)")
     digits = [f"i{d}" for d in range(ndim)]
     return [Layout(IDENTITY)] + [
-        Layout(f"perm{''.join(str(digits.index(d)) for d in order)}", (Permute(ArrayName(array), DigitNames(order)),))
+        Layout(f"perm{''.join(str(digits.index(d)) for d in order)}", (Permute(array, order),))
         for order in itertools.permutations(digits)
         if list(order) != digits
     ]
@@ -68,8 +64,8 @@ def blockings(array: str, ndim: int, factors: Sequence[int] = (8, 16, 32)) -> li
         for factor in factors:
             coarse, fine = f"b{d}", f"f{d}"
             order = [coarse if k == d else f"i{k}" for k in range(ndim)] + [fine]
-            block = Block(ArrayName(array), DigitName(f"i{d}"), Expr(str(factor)), DigitPair((coarse, fine)))
-            out.append(Layout(f"block{d}x{factor}", (block, Permute(ArrayName(array), DigitNames(tuple(order))))))
+            block = Block(array, f"i{d}", str(factor), (coarse, fine))
+            out.append(Layout(f"block{d}x{factor}", (block, Permute(array, tuple(order)))))
     return out
 
 

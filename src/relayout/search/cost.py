@@ -1,4 +1,5 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """What a map nest costs in a layout, by the LogGP model of one memory level.
 
 A nest moves ``B`` bytes in ``M`` messages (cache lines, GPU 128 B lines): its time is
@@ -217,7 +218,7 @@ def blocks_per_iteration(
     name: str,
     index: Sequence[SymbolicLike],
     strides: Sequence[SymbolicLike],
-    loops: list[tuple[str, tuple]],
+    loops: Sequence[tuple[str, tuple[SymbolicLike, SymbolicLike, SymbolicLike]]],
     block: int,
 ) -> sympy.Expr:
     """The average new blocks of ``block`` elements an access at ``index`` touches per iteration of

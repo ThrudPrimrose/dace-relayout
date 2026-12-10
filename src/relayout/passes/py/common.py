@@ -1,4 +1,5 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """What every Python layout pass shares: the refusal, the program's function and its arrays, where an array
 is defined, read and written, and the statements a pass adds at the function's entry and exit.
 
@@ -9,7 +10,7 @@ is rewritten in place at its one definition (:func:`definition`).
 """
 
 import ast
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 
 __all__ = [
@@ -33,6 +34,7 @@ __all__ = [
     "is_read",
     "is_written",
     "kernel",
+    "named_subscripts",
     "keyword_role",
     "locate",
     "laid_name",
@@ -224,7 +226,7 @@ def breaks(body: Sequence[ast.stmt]) -> bool:
 
 def element_loops(shape: Sequence[str], params: Sequence[str], body: Sequence[ast.stmt]) -> list[ast.stmt]:
     """``body`` inside one loop per dimension of ``shape`` (``params[d]`` over ``range(shape[d])``)."""
-    out = list(body)
+    out: list[ast.stmt] = list(body)
     for param, extent in reversed(list(zip(params, shape, strict=True))):
         loop = statement(f"for {param} in range({extent}):\n    pass")
         assert isinstance(loop, ast.For)
@@ -268,12 +270,17 @@ def allocation(value: ast.expr) -> Allocation | None:
     return Allocation(kind, fill, dtype)
 
 
+def named_subscripts(nodes: Iterable[ast.AST]) -> list[tuple[ast.Subscript, str]]:
+    """Each subscript of a plain name among ``nodes``, with that name."""
+    return [(n, n.value.id) for n in nodes if isinstance(n, ast.Subscript) and isinstance(n.value, ast.Name)]
+
+
 def assignments_to(func: ast.FunctionDef, name: str) -> Iterator[ast.AST]:
     """Every node of ``func`` that binds ``name``."""
     for node in ast.walk(func):
         if isinstance(node, ast.Name) and node.id == name and isinstance(node.ctx, (ast.Store, ast.Del)):
             yield node
-        elif isinstance(node, ast.arg) and node.arg == name and node is not func:
+        elif isinstance(node, ast.arg) and node.arg == name:
             yield node
 
 
@@ -458,7 +465,7 @@ def covering_store(nest: ast.For, name: str, shape: Sequence[str]) -> bool:
     while len(body) >= 1 and all(isinstance(s, ast.For) for s in body[:1]) and isinstance(body[0], ast.For):
         loop = body[0]
         call = loop.iter
-        whole = (
+        if not (
             isinstance(call, ast.Call)
             and isinstance(call.func, ast.Name)
             and call.func.id == "range"
@@ -466,10 +473,9 @@ def covering_store(nest: ast.For, name: str, shape: Sequence[str]) -> bool:
             and not call.keywords
             and isinstance(loop.target, ast.Name)
             and not loop.orelse
-        )
-        if not whole or any(isinstance(n, (ast.Break, ast.Continue, ast.Return, ast.Raise)) for n in ast.walk(loop)):
+        ) or any(isinstance(n, (ast.Break, ast.Continue, ast.Return, ast.Raise)) for n in ast.walk(loop)):
             return False
-        ranges[loop.target.id] = ast.unparse(call.args[0])  # type: ignore[union-attr]
+        ranges[loop.target.id] = ast.unparse(call.args[0])
         body = loop.body
     for stmt in body:
         if not (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1):

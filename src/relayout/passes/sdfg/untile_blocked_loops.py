@@ -1,4 +1,6 @@
 # Copyright 2019-2026 ETH Zurich and the DaCe authors. All rights reserved.
+# Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 r"""Untile a tiled loop nest whose body reads an array blocked to match the tile, unblocking the array.
 
 :class:`UntileBlockedLoops` is dace's :class:`~dace.transformation.passes.canonicalize.untile_loops.UntileLoops`
@@ -20,7 +22,7 @@ import dace
 import sympy
 from dace import SDFG, symbolic
 from dace.sdfg import nodes
-from dace.sdfg.narrowing import as_basic, as_range
+from dace.sdfg.narrowing import SymbolicLike, as_basic, as_expr, as_range
 from dace.sdfg.state import LoopRegion
 from dace.transformation import pass_pipeline as ppl
 from dace.transformation.passes.canonicalize.untile_loops import (
@@ -41,12 +43,10 @@ __all__ = ["UntileBlockedLoops"]
 BlockedArrays = dict[str, tuple[list[bool], list[int]]]
 
 
-def is_unit_point(
-    rng: tuple[symbolic.SymbolicType, symbolic.SymbolicType, symbolic.SymbolicType], target: symbolic.SymbolicType
-) -> bool:
+def is_unit_point(rng: tuple[SymbolicLike, SymbolicLike, SymbolicLike], target: SymbolicLike) -> bool:
     """``True`` iff ``rng`` is the unit-stride single point ``target``."""
-    lo, hi, stp = rng
-    return _diff_is_zero(lo, hi) and _diff_is_zero(stp, 1) and _diff_is_zero(lo, target)
+    lo, hi, stp = (as_expr(bound) for bound in rng)
+    return bool(_diff_is_zero(lo, hi) and _diff_is_zero(stp, sympy.Integer(1)) and _diff_is_zero(lo, as_expr(target)))
 
 
 def match_block_memlet(
@@ -60,7 +60,9 @@ def match_block_memlet(
     if arr is None or rank < 2 or len(arr.shape) != rank:
         return None
     ii_sym = symbolic.pystr_to_symbolic(inner_var)
-    if not is_unit_point(ranges[rank - 1], ii_sym) or not _diff_is_zero(arr.shape[rank - 1], K_const):
+    if not is_unit_point(ranges[rank - 1], ii_sym) or not _diff_is_zero(
+        as_expr(arr.shape[rank - 1]), sympy.Integer(K_const)
+    ):
         return None
     block_index = symbolic.pystr_to_symbolic(f"int_floor({outer_var}, {symbolic.symstr(K_expr)})")
     if not is_unit_point(ranges[rank - 2], block_index):
@@ -93,7 +95,7 @@ def blocked_arrays_of(
     blocked: BlockedArrays = {}
     for st in inner.states():
         for e in st.edges():
-            if e.data is None or e.data.is_empty():
+            if e.data is None or e.data.data is None:
                 continue
             # Naming both tile variables is not enough: ``2*i + ii`` collapses to ``k`` as well.
             texts = memlet_bound_texts(e.data)
@@ -115,7 +117,13 @@ def fold_tile_origin(text: str, outer_var: str, K_expr: symbolic.SymbolicType) -
     ``K*int_floor(i, K)`` reads as ``i`` and a lone block index stays fractional (and is refused)."""
     block_index = symbolic.pystr_to_symbolic(f"int_floor({outer_var}, {symbolic.symstr(K_expr)})")
     origin = symbolic.pystr_to_symbolic(outer_var)
-    return symbolic.symstr(sympy.expand(as_basic(symbolic.pystr_to_symbolic(text)).subs(block_index, origin / K_expr)))
+    return str(
+        symbolic.symstr(
+            sympy.expand(
+                as_basic(symbolic.pystr_to_symbolic(text)).subs(block_index, as_expr(origin) / as_expr(K_expr))
+            )
+        )
+    )
 
 
 def unblock_is_safe(sdfg: SDFG, blocked_arrays: BlockedArrays) -> bool:

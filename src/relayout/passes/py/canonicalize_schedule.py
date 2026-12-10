@@ -1,4 +1,5 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """The loops of a Python function after a layout: re-tiled to the blocks their arrays are cut into, untiled where
 a layout merged the blocks back, and reordered so the innermost loop walks the unit-stride axis; the counterpart
 of :mod:`relayout.passes.sdfg.canonicalize_schedule`.
@@ -17,7 +18,7 @@ import copy
 import math
 from collections.abc import Sequence
 
-from relayout.passes.py.common import breaks, kernel, names_in, parse
+from relayout.passes.py.common import breaks, kernel, named_subscripts, names_in, parse
 from relayout.passes.py.rewrite_accesses import scalar_indices
 
 __all__ = ["canonicalize_schedule"]
@@ -275,10 +276,9 @@ def independent(func: ast.FunctionDef, nest: Sequence[ast.For], body: Sequence[a
         return False
     if any(isinstance(n, ast.Call) and not pure_call(n) for s in body for n in ast.walk(s)):
         return False
-    subscripts = [
-        n for s in body for n in ast.walk(s) if isinstance(n, ast.Subscript) and isinstance(n.value, ast.Name)
-    ]
-    written = {n.value.id for n in subscripts if isinstance(n.ctx, ast.Store)}  # type: ignore[union-attr]
+    named = named_subscripts(n for s in body for n in ast.walk(s))
+    subscripts = [n for n, name in named]
+    written = {name for n, name in named if isinstance(n.ctx, ast.Store)}
     stored = [n for s in body for n in ast.walk(s) if isinstance(n, (ast.Subscript, ast.Attribute))]
     if any(isinstance(n.ctx, ast.Store) and not isinstance(n.value, ast.Name) for n in stored):
         return False  # a store through ``A[i][j]`` or ``A.x[i]``: its cells are no index of the check below
@@ -286,13 +286,17 @@ def independent(func: ast.FunctionDef, nest: Sequence[ast.For], body: Sequence[a
     if any(isinstance(n, ast.Name) and n.id in written and id(n) not in indexed for s in body for n in ast.walk(s)):
         return False  # a written array also read whole (``np.sum(A)``) sees the cells earlier iterations wrote
     for name in written:
-        indices = {ast.unparse(n.slice) for n in subscripts if n.value.id == name}  # type: ignore[union-attr]
+        indices = {ast.unparse(n.slice) for n, base in named if base == name}
         if len(indices) != 1:
             return False
         index = parse(indices.pop())
         if not owns_iteration(index.elts if isinstance(index, ast.Tuple) else [index], params):
             return False
-    targets = [t for s in body for t in (s.targets if isinstance(s, ast.Assign) else [s.target])]
+    targets = [
+        t
+        for s in body
+        for t in (s.targets if isinstance(s, ast.Assign) else [s.target] if isinstance(s, ast.AugAssign) else [])
+    ]
     if not all(isinstance(t, (ast.Name, ast.Subscript)) for t in targets):
         return False
     scalars = {t.id for t in targets if isinstance(t, ast.Name)}

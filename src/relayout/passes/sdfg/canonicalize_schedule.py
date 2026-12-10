@@ -1,4 +1,5 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """The schedule after a layout: maps re-tiled to the blocks their arrays are cut into, untiled where a
 layout merged the blocks back, and reordered so the innermost parameter walks the unit-stride axis.
 
@@ -16,8 +17,9 @@ the stride ordering sees a tie (another array unit-stride along another paramete
 
 import dace
 import sympy
-from dace import nodes, symbolic
-from dace.sdfg.narrowing import as_expr
+from dace import nodes, subsets, symbolic
+from dace.sdfg.graph import Edge
+from dace.sdfg.narrowing import as_expr, as_range
 from dace.sdfg.state import SDFGState
 from dace.transformation.dataflow.map_collapse import MapCollapse
 from dace.transformation.dataflow.map_dim_shuffle import MapDimShuffle
@@ -27,7 +29,7 @@ from dace.transformation.passes.minimize_stride_permutation import MinimizeStrid
 __all__ = ["block_widths", "canonicalize_schedule", "laid_out_unit_stride_innermost", "tile_by_block"]
 
 
-def leaf_edges(state: SDFGState, entry: nodes.MapEntry) -> list:
+def leaf_edges(state: SDFGState, entry: nodes.MapEntry) -> list[Edge[dace.Memlet]]:
     """The point accesses inside ``entry``'s scope: memlets into or out of a node that is no scope node."""
     scope = state.scope_subgraph(entry)
     return [
@@ -55,12 +57,12 @@ def block_widths(state: SDFGState, entry: nodes.MapEntry) -> dict[str, int]:
     }
     widths: dict[str, set[int]] = {p: set() for p in params}
     for edge in leaf_edges(state, entry):
-        for begin, _, _ in edge.data.subset.ranges:
-            for atom in sympy.sympify(begin).atoms(sympy.Function, sympy.Mod):
+        for bounds in as_range(edge.data.subset).ranges:
+            for atom in sympy.sympify(bounds[0]).atoms(sympy.Function, sympy.Mod):
                 if (isinstance(atom, MODULOS) or type(atom).__name__ in FLOORS) and len(atom.args) == 2:
                     base, width = atom.args
                     for p, symbol in params.items():
-                        if base == symbol and width.is_Integer:
+                        if base == symbol and isinstance(width, sympy.Integer):
                             widths[p].add(int(width))
     inside = enclosing_params(state, entry)
     return {p: next(iter(ws)) for p, ws in widths.items() if len(ws) == 1 and f"{p}_o" not in inside}
@@ -84,12 +86,12 @@ def multiple_of(expression: sympy.Basic, width: int) -> bool:
         return True
     symbols = sorted(expression.free_symbols, key=str)
     if not symbols:
-        return expression.is_Integer and int(expression) % width == 0
+        return isinstance(expression, sympy.Integer) and int(expression) % width == 0
     try:
         poly = sympy.Poly(expression, *symbols)
     except sympy.PolynomialError:
         return False
-    return all(c.is_Integer and int(c) % width == 0 for c in poly.coeffs())
+    return all(isinstance(c, sympy.Integer) and int(c) % width == 0 for c in poly.coeffs())
 
 
 def simplify_blocks(expression: sympy.Basic, outer: sympy.Symbol, inner: sympy.Symbol, width: int) -> sympy.Basic:
@@ -97,7 +99,7 @@ def simplify_blocks(expression: sympy.Basic, outer: sympy.Symbol, inner: sympy.S
     width`` (any multiple of ``width`` plus ``inner``, modulo ``width``) as ``inner``, knowing ``0 <= inner <
     width``. The parameters are integers, whether or not their symbols say so, and a symbol is matched by name
     (dace's symbols carry their declaration's assumptions, so one made here need not equal the memlet's)."""
-    by_name = {str(symbol): symbol for symbol in expression.free_symbols}
+    by_name = {str(symbol): symbol for symbol in expression.free_symbols if isinstance(symbol, sympy.Symbol)}
     outer, inner = by_name.get(str(outer), outer), by_name.get(str(inner), inner)
     tiled = width * outer + inner
     replacements = {}
@@ -136,7 +138,10 @@ def tile_by_block(sdfg: dace.SDFG, state: SDFGState, entry: nodes.MapEntry, para
     outer, inner = symbolic.symbol(block), symbolic.symbol(param)
     for edge in leaf_edges(state, outer_entry):
         edge.data.subset = dace.subsets.Range(
-            [tuple(simplify_blocks(sympy.sympify(v), outer, inner, width) for v in r) for r in edge.data.subset.ranges]
+            [
+                tuple(simplify_blocks(sympy.sympify(v), outer, inner, width) for v in r)
+                for r in as_range(edge.data.subset).ranges
+            ]
         )
 
 
@@ -162,7 +167,7 @@ def simplify_tiles(sdfg: dace.SDFG) -> None:
                     edge.data.subset = dace.subsets.Range(
                         [
                             tuple(simplify_blocks(sympy.sympify(v), outer, inner, width) for v in r)
-                            for r in edge.data.subset.ranges
+                            for r in as_range(edge.data.subset).ranges
                         ]
                     )
 
@@ -191,10 +196,10 @@ def untile(sdfg: dace.SDFG) -> int:
             rewritten, ok = [], True
             for edge in leaf_edges(state, inner_entry):
                 ranges = []
-                for r in edge.data.subset.ranges:
+                for r in as_range(edge.data.subset).ranges:
                     # Matched by name: the memlet's symbols carry their declaration's assumptions.
                     values = [sympy.sympify(v) for v in r]
-                    by_name = {str(sym): sym for v in values for sym in v.free_symbols}
+                    by_name = {str(sym): sym for v in values for sym in v.free_symbols if isinstance(sym, sympy.Symbol)}
                     outer = by_name.get(outer_name, symbolic.symbol(outer_name))
                     inner = by_name.get(inner_name, symbolic.symbol(inner_name))
                     # A blocked access reads the tile's block and offset (``// width``, ``% width``) and keeps it.
@@ -243,13 +248,13 @@ def unit_stride_params(state: SDFGState, entry: nodes.MapEntry, laid_out: set[st
 
     def visit_nested(sdfg: dace.SDFG, arrays: set[str], rename: dict[str, sympy.Basic]) -> None:
         for edge, _ in sdfg.all_edges_recursive():
-            memlet = getattr(edge, "data", None)
-            if isinstance(memlet, dace.Memlet) and memlet.data in arrays and memlet.subset is not None:
+            memlet = edge.data
+            if isinstance(memlet, dace.Memlet) and memlet.data in arrays and isinstance(memlet.subset, subsets.Range):
                 visit(memlet.subset.ranges[-1][0], rename)
 
     for edge in leaf_edges(state, entry):
         if edge.data.data in laid_out:
-            visit(edge.data.subset.ranges[-1][0], {})
+            visit(as_range(edge.data.subset).ranges[-1][0], {})
     for node in state.scope_subgraph(entry).nodes():
         if isinstance(node, nodes.NestedSDFG):
             inner = {e.dst_conn for e in state.in_edges(node) if e.data.data in laid_out}

@@ -1,4 +1,5 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """``unzip``: an array split along a dimension of constant extent into one array per index; the maps and
 loops over that dimension are unrolled, and a data-dependent index selects its part in a tasklet.
 """
@@ -11,6 +12,7 @@ import dace
 from dace import nodes, subsets, symbolic
 from dace.properties import CodeBlock
 from dace.sdfg import propagation
+from dace.sdfg.narrowing import as_expr
 from dace.sdfg.graph import MultiConnectorEdge
 from dace.sdfg.state import LoopRegion, SDFGState
 from dace.transformation.dataflow.map_unroll import MapUnroll
@@ -41,10 +43,10 @@ from relayout.passes.sdfg.rewrite_accesses import (
 __all__ = ["unzip_array"]
 
 
-def split_indices(sdfg: dace.SDFG, name: str, dim: int) -> list[object]:
+def split_indices(sdfg: dace.SDFG, name: str, dim: int) -> list[tuple[object, object]]:
     """The ranges point accesses of ``name`` (a memlet inside every scope; the scopes' propagated ranges
     follow from them) take on dimension ``dim``: a range spans several parts, which no access can."""
-    found = []
+    found: list[tuple[object, object]] = []
     for state in sdfg.states():
         for edge in state.edges():
             leaf = not isinstance(edge.dst, nodes.EntryNode) and not isinstance(edge.src, nodes.ExitNode)
@@ -64,7 +66,7 @@ def trip_count(loop: LoopRegion) -> int | None:
     )
     if start is None or end is None or step is None:
         return None
-    return constant(symbolic.int_floor(end + 1 - start, step))
+    return constant(symbolic.int_floor(as_expr(end) + 1 - as_expr(start), step))
 
 
 def unroll_over(sdfg: dace.SDFG, extent: int) -> None:

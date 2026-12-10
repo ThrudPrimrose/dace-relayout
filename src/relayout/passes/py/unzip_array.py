@@ -1,4 +1,5 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """``unzip``: an array split along a dimension of constant extent into one array per index, the counterpart of
 :mod:`relayout.passes.sdfg.unzip_array`. An access ``W[i, c]`` with a constant ``c`` on the dimension reads part
 ``c`` (``W_c[i]``); a data-dependent index picks its part at run time (``(W_0, W_1)[c][i]``), read or written. A
@@ -68,7 +69,9 @@ class Split(ast.NodeTransformer):
         if isinstance(index, ast.Constant) and isinstance(index.value, int) and 0 <= index.value < len(self.parts):
             return ast.Subscript(ast.Name(self.parts[index.value], ast.Load()), rest, node.ctx)
         if isinstance(index, ast.Constant):
-            raise LayoutError(f"{where(node)}: {self.name!r} has {len(self.parts)} parts; index {index.value} is none")
+            raise LayoutError(
+                f"{where(node)}: {self.name!r} has {len(self.parts)} parts; index {index.value!r} is none"
+            )
         parts = ast.Tuple([ast.Name(part, ast.Load()) for part in self.parts], ast.Load())
         return ast.Subscript(ast.Subscript(parts, index, ast.Load()), rest, node.ctx)
 

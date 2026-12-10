@@ -1,4 +1,5 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """MPI buffers of laid-out arrays: :func:`pack_mpi_buffers` moves each buffer whose cells are no contiguous
 run in logical order through a packed transient in logical order (pack before a send, unpack after a
 receive), or keeps it in place where both ends provably share one layout.
@@ -79,7 +80,7 @@ def pack_mpi_buffers(buffers: Sequence[MpiBuffer]) -> None:
             and rows_outermost(layout)
             and all(trailing_axes(b.logical, layout) is not None for b in group)
         )
-        if shared:
+        if shared and layout is not None:
             for b in group:  # the whole run of the buffer, dead cells included: both ends hold the same cells
                 b.edge.data = dace.Memlet(data=b.laid, subset=run_subset(b.logical, layout))
             continue
@@ -131,7 +132,9 @@ def packed_transfer(
     packed_memlet = dace.Memlet(f"{packed}[{', '.join(params)}]")
     whole = dace.Memlet.from_array(packed, sdfg.arrays[packed])
 
-    def move(target: SDFGState, label: str, inward: bool, laid_node: nodes.AccessNode, packed_node: nodes.AccessNode):
+    def move(
+        target: SDFGState, label: str, inward: bool, laid_node: nodes.AccessNode, packed_node: nodes.AccessNode
+    ) -> None:
         """The cells from the laid-out buffer into the packed one (``inward``), or back."""
         source, destination = (laid_node, packed_node) if inward else (packed_node, laid_node)
         if by_copy:

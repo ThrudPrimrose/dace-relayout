@@ -1,4 +1,5 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """The JSON form of a relayout request, mapped one to one onto :mod:`relayout.ops`.
 
 ``{"startup": {"load": [...], "grid": [...]}, "operations": [{"action": ..., ...}, ...]}`` is a
@@ -59,7 +60,8 @@ def parse_operation(raw: object, where: str) -> Operation:
             f"{where}.action must be one of {[a.value for a in OPERATIONS.entries]}; got {raw.get('action')!r}"
         ) from None
     try:
-        return ADAPTERS[action].validate_python(fields)
+        parsed: Operation = ADAPTERS[action].validate_python(fields)
+        return parsed
     except ValidationError as exc:
         raise refusal(where, exc) from None
 

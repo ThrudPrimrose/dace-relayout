@@ -1,4 +1,5 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """How a library node takes an operand stored permuted (:mod:`relayout.rules` on dace's library nodes):
 it flips a flag or renames its axes, or the layout is refused by name.
 """
@@ -45,14 +46,15 @@ def blas_rule(state: SDFGState, node: Gemm | MatMul, connector: str, perm: tuple
 
 def einsum_rule(state: SDFGState, node: Einsum, connector: str, perm: tuple[int, ...], output: bool) -> None:
     """An einsum operand (or its output) stored permuted names its subscripts in stored order."""
-    inputs, _, output = node.einsum_str.partition("->")
-    groups = [group.strip() for group in inputs.split(",")]
+    parts = node.einsum_str.partition("->")
+    groups = [group.strip() for group in parts[0].split(",")]
+    result = parts[2]
     if connector.startswith("_ein"):
         k = sorted(c for c in node.in_connectors if c.startswith("_ein")).index(connector)
         groups[k] = einsum_operand(groups[k], perm)
     else:
-        output = einsum_operand(output.strip(), perm)
-    node.einsum_str = f"{','.join(groups)}->{output.strip()}"
+        result = einsum_operand(result.strip(), perm)
+    node.einsum_str = f"{','.join(groups)}->{result.strip()}"
 
 
 def tensor_transpose_rule(
@@ -145,7 +147,7 @@ def operand_permutation(perm: tuple[int, ...], memlet: dace.Memlet, shape: Seque
     """``perm`` as the operand ``memlet`` reads sees it: for a slice (a memlet over less than the stored ``shape``),
     the stored order of the dimensions it spans, the ones it fixes to one index dropped; ``perm`` for the whole
     array."""
-    assert isinstance(memlet.subset, subsets.Subset), "a library operand's memlet has a subset"
+    assert isinstance(memlet.subset, subsets.Range), "a library operand's memlet has a range subset"
     sizes = memlet.subset.size()
     if all(symbolic.simplify(size - extent) == 0 for size, extent in zip(sizes, shape, strict=True)):
         return perm
