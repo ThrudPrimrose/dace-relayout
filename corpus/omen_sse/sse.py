@@ -1,3 +1,5 @@
+# Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """SSE as written in OMEN: the eight-deep loop nest the SC19 sequence starts from."""
 
 import dace
@@ -14,7 +16,7 @@ def sse(
     G: dace.complex128[Nkz, NE, NA, Norb, Norb],
     D: dace.complex128[Nqz, Nw, NA, NB, N3D, N3D],
     Sigma: dace.complex128[Nkz, NE, NA, Norb, Norb],
-):
+) -> None:
     for k in range(Nkz):
         for E in range(NE):
             for q in range(Nqz):

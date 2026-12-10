@@ -1,3 +1,5 @@
+# Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """OMEN scattering self-energy (SSE) kernel, the SC19 Gordon Bell example.
 
 Ziogas et al., "A Data-Centric Approach to Extreme-Scale Ab initio Dissipative Quantum Transport
@@ -6,6 +8,7 @@ Simulations", SC'19, doi.org/10.1145/3295500.3357156. Sizes follow the hpcagent-
 """
 
 import numpy as np
+import numpy.typing as npt
 
 SIZES = {
     "S": {"Nkz": 2, "NE": 4, "Nqz": 2, "Nw": 2, "N3D": 2, "NA": 6, "NB": 2, "Norb": 3},
@@ -13,12 +16,20 @@ SIZES = {
 }
 
 
-def initialize(Nkz, NE, Nqz, Nw, N3D, NA, NB, Norb, seed=42):
+def initialize(
+    Nkz: int, NE: int, Nqz: int, Nw: int, N3D: int, NA: int, NB: int, Norb: int, seed: int = 42
+) -> tuple[
+    npt.NDArray[np.int32],
+    npt.NDArray[np.complex128],
+    npt.NDArray[np.complex128],
+    npt.NDArray[np.complex128],
+    npt.NDArray[np.complex128],
+]:
     """Inputs in the default layout: neigh_idx, dH, G, D, and a zeroed Sigma."""
     rng = np.random.default_rng(seed)
 
-    def cplx(*shape):
-        return rng.random(shape) + 1j * rng.random(shape)
+    def cplx(*shape: int) -> npt.NDArray[np.complex128]:
+        return (rng.random(shape) + 1j * rng.random(shape)).astype(np.complex128)
 
     neigh_idx = ((np.arange(NA)[:, None] + np.arange(NB)[None, :] - NB // 2) % NA).astype(np.int32)
     dH = cplx(NA, NB, N3D, Norb, Norb)
@@ -28,7 +39,13 @@ def initialize(Nkz, NE, Nqz, Nw, N3D, NA, NB, Norb, seed=42):
     return neigh_idx, dH, G, D, Sigma
 
 
-def reference(neigh_idx, dH, G, D, Sigma):
+def reference(
+    neigh_idx: npt.NDArray[np.int32],
+    dH: npt.NDArray[np.complex128],
+    G: npt.NDArray[np.complex128],
+    D: npt.NDArray[np.complex128],
+    Sigma: npt.NDArray[np.complex128],
+) -> None:
     """Sigma += SSE(G, D); the closed form the SC19 sequence ends at.
 
     dHG drops q and j (it reads neither), and D is summed over q and contracted with dH over j

@@ -1,4 +1,6 @@
 # Copyright 2019-2026 ETH Zurich and the DaCe authors. All rights reserved.
+# Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-License-Identifier: GPL-3.0-or-later
 """k17 brute-force k-nearest-neighbour (1-NN) -- the layout+tiling witness over an argmin reduction.
 
@@ -20,10 +22,13 @@ each reproduces the argmin oracle. Ties resolve to the first (lowest) index in b
 FLANN/FAISS IVF); SC26 layout paper (Permute over an all-pairs scan).
 """
 
+from collections.abc import Callable
+
 import dace
 import numpy
+import numpy.typing as npt
 
-from relayout.corpus import bind_run
+from relayout.corpus import Arrays, bind_run
 
 
 NR, NQ = dace.symbol("NR"), dace.symbol("NQ")
@@ -31,7 +36,9 @@ D = 3  # spatial dimension (small compile-time constant, like Norb in k10)
 
 
 @dace.program
-def knn(ref: dace.float64[NR, D], query: dace.float64[NQ, D], out_idx: dace.int64[NQ], out_dist: dace.float64[NQ]):
+def knn(
+    ref: dace.float64[NR, D], query: dace.float64[NQ, D], out_idx: dace.int64[NQ], out_dist: dace.float64[NQ]
+) -> None:
     """The q-loop is data-parallel; the r-scan is a sequential running-min argmin."""
     for q in dace.map[0:NQ] @ dace.ScheduleType.Sequential:
         best = dace.float64(1e38)
@@ -48,19 +55,19 @@ def knn(ref: dace.float64[NR, D], query: dace.float64[NQ, D], out_idx: dace.int6
         out_dist[q] = best
 
 
-def oracle(ref, query):
+def oracle(ref: npt.NDArray[numpy.float64], query: npt.NDArray[numpy.float64]) -> dict[str, npt.NDArray[numpy.generic]]:
     d2 = numpy.square(query[:, None, :] - ref[None, :, :]).sum(-1)  # (NQ, NR)
     return {"out_idx": d2.argmin(1).astype(numpy.int64), "out_dist": d2.min(1)}
 
 
-def make_inputs(nr, nq, seed=0):
+def make_inputs(nr: int, nq: int, seed: int = 0) -> dict[str, npt.NDArray[numpy.float64]]:
     if nr < 1:
         raise ValueError(f"NR={nr} needs at least one reference point")
     rng = numpy.random.default_rng(seed)
     return {"ref": rng.random((nr, D)), "query": rng.random((nq, D))}
 
 
-def run_closure(inputs, nr, nq):
+def run_closure(inputs: Arrays, nr: int, nq: int) -> Callable[[dace.SDFG], dict[str, npt.NDArray[numpy.generic]]]:
     return bind_run(
         inputs,
         {"out_idx": lambda: numpy.zeros(nq, dtype=numpy.int64), "out_dist": lambda: numpy.zeros(nq)},

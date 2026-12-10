@@ -1,3 +1,5 @@
+# Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Distributed SSE: G arrives energy-distributed (as the RGF phase produces it), SSE runs momentum-distributed.
 
 Rank r owns energies [r*NEl, (r+1)*NEl) of G and momenta [r*Nkzl, (r+1)*Nkzl) of Sigma. One Alltoall moves
@@ -20,7 +22,7 @@ def sse_mpi(
     Gl: dace.complex128[P * Nkzl, NEl, NA, Norb, Norb],
     D: dace.complex128[Nqz, Nw, NA, NB, N3D, N3D],
     Sigmal: dace.complex128[Nkzl, NE, NA, Norb, Norb],
-):
+) -> None:
     send = dace.define_local([P, Nkzl, NEl, NA, Norb, Norb], dace.complex128)
     recv = dace.define_local([P, Nkzl, NEl, NA, Norb, Norb], dace.complex128)
     Gk = dace.define_local([Nkzl, NE, NA, Norb, Norb], dace.complex128)

@@ -1,4 +1,6 @@
 # Copyright 2019-2026 ETH Zurich and the DaCe authors. All rights reserved.
+# Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-License-Identifier: GPL-3.0-or-later
 """k10 OMEN SSE windowed batched contraction -- the cross-phase Permute witness (complex128).
 
@@ -25,10 +27,13 @@ Approach to Extreme-Scale Ab initio Dissipative Quantum Transport Simulations," 
 finalist; arXiv:1912.10024); NPBench 'sselfeng' (Ziogas et al., ICS'21); SC26 layout paper.
 """
 
+from collections.abc import Callable
+
 import dace
 import numpy
+import numpy.typing as npt
 
-from relayout.corpus import bind_run
+from relayout.corpus import Arrays, bind_run
 
 
 NA, NE = dace.symbol("NA"), dace.symbol("NE")
@@ -42,7 +47,7 @@ def omen(
     X: dace.complex128[NA, NE, M, M],
     D: dace.complex128[W, M, M],
     Sigma: dace.complex128[NA, NE - W, M, M],
-):
+) -> None:
     G = numpy.empty((NA, NE, M, M), dace.complex128)  # single-writer (scalar-acc) so Permute(G) is legal
     for a, e, i, j in dace.map[0:NA, 0:NE, 0:M, 0:M] @ dace.ScheduleType.Sequential:
         s = dace.complex128(0)
@@ -53,7 +58,9 @@ def omen(
         Sigma[a, eo, i, j] += G[a, eo + W - 1 - w, i, k] * D[w, k, j]
 
 
-def oracle(H, X, D):
+def oracle(
+    H: npt.NDArray[numpy.complex128], X: npt.NDArray[numpy.complex128], D: npt.NDArray[numpy.complex128]
+) -> dict[str, npt.NDArray[numpy.complex128]]:
     G = numpy.matmul(H, X)  # (NA, NE, M, M)
     na, ne = G.shape[0], G.shape[1]
     eout = ne - W
@@ -67,15 +74,18 @@ def oracle(H, X, D):
     return {"Sigma": Sigma}
 
 
-def make_inputs(na, ne, seed=0):
+def make_inputs(na: int, ne: int, seed: int = 0) -> dict[str, npt.NDArray[numpy.complex128]]:
     if ne < W:
         raise ValueError(f"NE={ne} needs at least one W={W} window")
     rng = numpy.random.default_rng(seed)
-    cplx = lambda *s: (rng.random(s) + 1j * rng.random(s)).astype(numpy.complex128)
+
+    def cplx(*s: int) -> npt.NDArray[numpy.complex128]:
+        return (rng.random(s) + 1j * rng.random(s)).astype(numpy.complex128)
+
     return {"H": cplx(na, ne, M, M), "X": cplx(na, ne, M, M), "D": cplx(W, M, M)}
 
 
-def run_closure(inputs, na, ne):
+def run_closure(inputs: Arrays, na: int, ne: int) -> Callable[[dace.SDFG], dict[str, npt.NDArray[numpy.generic]]]:
     return bind_run(
         inputs, {"Sigma": lambda: numpy.zeros((na, ne - W, M, M), dtype=numpy.complex128)}, {"NA": na, "NE": ne}
     )

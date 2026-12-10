@@ -1,4 +1,6 @@
 # Copyright 2019-2026 ETH Zurich and the DaCe authors. All rights reserved.
+# Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """The relayout corpus: the input programs layout transformations are tested and benchmarked on, shipped as
 :mod:`relayout.corpus`. Each module holds a dace-numpy program, its numpy ``oracle``, ``make_inputs`` and a
 ``run_closure`` binding fresh outputs; :mod:`omen_sse` is the OMEN SSE kernel (Python, Fortran, MPI), and
@@ -9,8 +11,11 @@ sweep helper; the layouts tried on it live with the tests (``tests/layout_candid
 reductions where the layout is global across nests, then indirection, then the OMEN cross-phase kernels.
 """
 
-from collections.abc import Callable
-from typing import Any
+from collections.abc import Callable, Mapping
+
+import dace
+import numpy as np
+import numpy.typing as npt
 
 ORDER = (
     "k01_stream_triad",  # Block on read operands; bandwidth instrument, no layout win expected
@@ -40,16 +45,19 @@ ORDER = (
 )
 
 
+type Arrays = Mapping[str, npt.NDArray[np.generic]]
+
+
 def bind_run(
-    inputs: dict[str, Any],
-    makers: dict[str, Callable[[], Any]],
-    symbols: dict[str, int],
-) -> Callable[[Any], dict[str, Any]]:
+    inputs: Arrays,
+    makers: Mapping[str, Callable[[], npt.NDArray[np.generic]]],
+    symbols: Mapping[str, int],
+) -> Callable[[dace.SDFG], dict[str, npt.NDArray[np.generic]]]:
     """Copy inputs, build fresh outputs, call the SDFG, return the outputs."""
 
-    def run(sdfg: Any) -> dict[str, Any]:
-        args: dict[str, Any] = {name: value.copy() for name, value in inputs.items() if name not in makers}
-        made: dict[str, Any] = {name: make() for name, make in makers.items()}
+    def run(sdfg: dace.SDFG) -> dict[str, npt.NDArray[np.generic]]:
+        args: dict[str, object] = {name: value.copy() for name, value in inputs.items() if name not in makers}
+        made = {name: make() for name, make in makers.items()}
         args.update(made)
         args.update(symbols)
         sdfg(**args)

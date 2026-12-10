@@ -1,4 +1,6 @@
 # Copyright 2019-2026 ETH Zurich and the DaCe authors. All rights reserved.
+# Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """e6 ICON indirect (connectivity-table) stencil -- the data-dependent-gather Permute witness.
 
 E6_VelocityTendencies loopnest_1, the ICON semi-structured *indirect* stencil (paper Listing 2). k07
@@ -37,8 +39,14 @@ ICON-A model for direct QBO simulations on GPUs," GMD 2022 ((nproma, nlev) vs le
 SC26 layout paper Listing 2 (E6_VelocityTendencies indirect stencil), connectivity AoS/SoA decision.
 """
 
+from collections.abc import Callable
+from typing import Any
+
 import dace
 import numpy
+import numpy.typing as npt
+
+from relayout.corpus import Arrays
 
 
 NC, NV, NE, NL = dace.symbol("NC"), dace.symbol("NV"), dace.symbol("NE"), dace.symbol("NL")
@@ -56,7 +64,7 @@ def indirect_stencil(
     inv_primal: dace.float64[NE],
     tangent: dace.float64[NE],
     out: dace.float64[NE, NL],
-):
+) -> None:
     """One velocity-tendency edge stencil: gather two cell columns of ``w`` and two vertex columns of
     ``z_w_v`` through the connectivity tables, combine per (edge, level). Pure elementwise (no WCR)."""
     for je, jk in dace.map[0:NE, 0:NL] @ dace.ScheduleType.Sequential:
@@ -65,7 +73,17 @@ def indirect_stencil(
         ] * inv_primal[je] * tangent[je] * (z_w_v[vert_idx[je, 0], jk] - z_w_v[vert_idx[je, 1], jk])
 
 
-def oracle(w, z_w_v, cell_idx, vert_idx, vn_ie, z_vt_ie, inv_dual, inv_primal, tangent):
+def oracle(
+    w: npt.NDArray[numpy.float64],
+    z_w_v: npt.NDArray[numpy.float64],
+    cell_idx: npt.NDArray[numpy.int64],
+    vert_idx: npt.NDArray[numpy.int64],
+    vn_ie: npt.NDArray[numpy.float64],
+    z_vt_ie: npt.NDArray[numpy.float64],
+    inv_dual: npt.NDArray[numpy.float64],
+    inv_primal: npt.NDArray[numpy.float64],
+    tangent: npt.NDArray[numpy.float64],
+) -> dict[str, npt.NDArray[numpy.float64]]:
     """Pure-numpy vectorization of the indirect stencil: fancy-index the gathers, broadcast the
     per-edge scalars over the level axis, elementwise combine."""
     w0, w1 = w[cell_idx[:, 0], :], w[cell_idx[:, 1], :]
@@ -74,7 +92,7 @@ def oracle(w, z_w_v, cell_idx, vert_idx, vn_ie, z_vt_ie, inv_dual, inv_primal, t
     return {"out": out}
 
 
-def make_inputs(nc, nv, ne, nl, seed=0):
+def make_inputs(nc: int, nv: int, ne: int, nl: int, seed: int = 0) -> dict[str, npt.NDArray[Any]]:
     """Small synthetic ICON-shaped inputs: random fields plus random-but-valid int64 connectivity
     (each edge points at two in-range cells / vertices)."""
     rng = numpy.random.default_rng(seed)
@@ -91,10 +109,12 @@ def make_inputs(nc, nv, ne, nl, seed=0):
     }
 
 
-def run_closure(inputs, nc, nv, ne, nl):
+def run_closure(
+    inputs: Arrays, nc: int, nv: int, ne: int, nl: int
+) -> Callable[[dace.SDFG], dict[str, npt.NDArray[numpy.generic]]]:
     """A ``run(sdfg) -> outputs`` closure for the sweep: binds copies of the inputs and fresh outputs each call."""
 
-    def run(sdfg):
+    def run(sdfg: dace.SDFG) -> dict[str, npt.NDArray[numpy.generic]]:
         args = {name: arr.copy() for name, arr in inputs.items()}
         out = numpy.zeros((ne, nl))
         sdfg(NC=nc, NV=nv, NE=ne, NL=nl, out=out, **args)

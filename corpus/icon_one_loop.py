@@ -1,4 +1,6 @@
 # Copyright 2019-2026 ETH Zurich and the DaCe authors. All rights reserved.
+# Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-License-Identifier: GPL-3.0-or-later
 """icon_one_loop -- ICON velocity one-loop vertical block stencil (multi-output, vertical backref).
 
@@ -31,8 +33,13 @@ ICON-A model for direct QBO simulations on GPUs," GMD 2022 (blocked Fortran ``(n
 storage order, nproma unit-stride); SC26 layout paper SS IV-D.
 """
 
+from collections.abc import Callable
+
 import dace
 import numpy
+import numpy.typing as npt
+
+from relayout.corpus import Arrays
 
 
 NB, NLEV, NPROMA = dace.symbol("NB"), dace.symbol("NLEV"), dace.symbol("NPROMA")
@@ -45,7 +52,7 @@ def one_loop(
     vt: dace.float64[NB, NLEV, NPROMA],
     vn_ie: dace.float64[NB, NLEV, NPROMA],
     zkh: dace.float64[NB, NLEV, NPROMA],
-):
+) -> None:
     """One velocity one-loop sweep over interior levels ``jk in [1, NLEV)``: difference ``vn`` against
     the level below it into ``vn_ie`` and difference ``vt``/``wgtfac_e`` into ``zkh``. Pure
     elementwise per ``(jb, jk, je)`` (no reduction); ``jk = 0`` is never written and stays 0."""
@@ -54,7 +61,9 @@ def one_loop(
         zkh[jb, jk, je] = vt[jb, jk, je] - wgtfac_e[jb, jk, je]
 
 
-def oracle(vn, wgtfac_e, vt):
+def oracle(
+    vn: npt.NDArray[numpy.float64], wgtfac_e: npt.NDArray[numpy.float64], vt: npt.NDArray[numpy.float64]
+) -> dict[str, npt.NDArray[numpy.float64]]:
     """Pure-numpy reference: both outputs start at zero (level 0 never written), the interior levels
     are the vertical backward difference of ``vn`` and the level difference of ``vt``/``wgtfac_e``."""
     vn_ie = numpy.zeros_like(vn)
@@ -64,7 +73,7 @@ def oracle(vn, wgtfac_e, vt):
     return {"vn_ie": vn_ie, "zkh": zkh}
 
 
-def make_inputs(nb=2, nlev=16, nproma=8, seed=0):
+def make_inputs(nb: int = 2, nlev: int = 16, nproma: int = 8, seed: int = 0) -> dict[str, npt.NDArray[numpy.float64]]:
     """Small synthetic ICON-shaped fields: ``vn``, ``wgtfac_e``, ``vt`` random ``[NB, NLEV, NPROMA]``."""
     rng = numpy.random.default_rng(seed)
     return {
@@ -74,10 +83,12 @@ def make_inputs(nb=2, nlev=16, nproma=8, seed=0):
     }
 
 
-def run_closure(inputs, nb=2, nlev=16, nproma=8):
+def run_closure(
+    inputs: Arrays, nb: int = 2, nlev: int = 16, nproma: int = 8
+) -> Callable[[dace.SDFG], dict[str, npt.NDArray[numpy.generic]]]:
     """A ``run(sdfg) -> outputs`` closure for the sweep: binds copies of the inputs and fresh outputs each call."""
 
-    def run(sdfg):
+    def run(sdfg: dace.SDFG) -> dict[str, npt.NDArray[numpy.generic]]:
         args = {name: arr.copy() for name, arr in inputs.items()}
         vn_ie = numpy.zeros((nb, nlev, nproma))
         zkh = numpy.zeros((nb, nlev, nproma))

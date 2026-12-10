@@ -1,4 +1,6 @@
 # Copyright 2019-2026 ETH Zurich and the DaCe authors. All rights reserved.
+# Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """k06 gather-accumulate-scatter -- the Shuffle witness (QUANTUM ESPRESSO ``addusxx_g``).
 
 The reference kernel is the US-augmentation charge update in G-space::
@@ -21,32 +23,37 @@ Source: P. Giannozzi et al., "QUANTUM ESPRESSO," J. Phys.: Condens. Matter 21 (2
 isolation). Elementwise accumulate form so the layout is honest -- a BLAS ``zaxpy`` would hide it.
 """
 
+from collections.abc import Callable
+
 import dace
 import numpy
+import numpy.typing as npt
 
-from relayout.corpus import bind_run
+from relayout.corpus import Arrays, bind_run
 
 
 N = dace.symbol("N")
 
 
 @dace.program
-def gather_accumulate_scatter(x: dace.complex128[N], y: dace.complex128[N], out: dace.complex128[N]):
+def gather_accumulate_scatter(x: dace.complex128[N], y: dace.complex128[N], out: dace.complex128[N]) -> None:
     for i in dace.map[0:N] @ dace.ScheduleType.Sequential:
         out[i] = y[i] + x[i]
 
 
-def oracle(x, y):
+def oracle(
+    x: npt.NDArray[numpy.complex128], y: npt.NDArray[numpy.complex128]
+) -> dict[str, npt.NDArray[numpy.complex128]]:
     """The running charge plus the (gathered) augmentation charge -- the value-permuted accumulate."""
     return {"out": y + x}
 
 
-def make_inputs(n, seed=0):
+def make_inputs(n: int, seed: int = 0) -> dict[str, npt.NDArray[numpy.complex128]]:
     rng = numpy.random.default_rng(seed)
     x = rng.random(n) + 1j * rng.random(n)
     y = rng.random(n) + 1j * rng.random(n)
     return {"x": x.astype(numpy.complex128), "y": y.astype(numpy.complex128)}
 
 
-def run_closure(inputs, n):
+def run_closure(inputs: Arrays, n: int) -> Callable[[dace.SDFG], dict[str, npt.NDArray[numpy.generic]]]:
     return bind_run(inputs, {"out": lambda: numpy.zeros(n, dtype=numpy.complex128)}, {"N": n})

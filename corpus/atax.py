@@ -1,4 +1,6 @@
 # Copyright 2019-2026 ETH Zurich and the DaCe authors. All rights reserved.
+# Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """atax -- the pair-nest GLOBAL-Permute witness (PolyBench atax, reduction form).
 
     tmp[i] = sum_j A[i,j] * x[j]     (row-streaming of A)
@@ -22,17 +24,20 @@ hide it. Sibling of k04 mvt (two nests, shared ``A`` read both ways); here the t
 through the transient ``tmp`` instead of writing two independent outputs.
 """
 
+from collections.abc import Callable
+
 import dace
 import numpy
+import numpy.typing as npt
 
-from relayout.corpus import bind_run
+from relayout.corpus import Arrays, bind_run
 
 
 M, N = dace.symbol("M"), dace.symbol("N")
 
 
 @dace.program
-def atax(A: dace.float64[M, N], x: dace.float64[N], y: dace.float64[N]):
+def atax(A: dace.float64[M, N], x: dace.float64[N], y: dace.float64[N]) -> None:
     tmp = numpy.zeros((M,), dace.float64)  # zeroed transient: fully accumulated before it is read
     for i, j in dace.map[0:M, 0:N] @ dace.ScheduleType.Sequential:
         tmp[i] += A[i, j] * x[j]
@@ -40,15 +45,15 @@ def atax(A: dace.float64[M, N], x: dace.float64[N], y: dace.float64[N]):
         y[j] += A[i, j] * tmp[i]
 
 
-def oracle(A, x):
+def oracle(A: npt.NDArray[numpy.float64], x: npt.NDArray[numpy.float64]) -> dict[str, npt.NDArray[numpy.float64]]:
     tmp = A @ x
     return {"y": A.T @ tmp}
 
 
-def make_inputs(m, n, seed=0):
+def make_inputs(m: int, n: int, seed: int = 0) -> dict[str, npt.NDArray[numpy.float64]]:
     rng = numpy.random.default_rng(seed)
     return {"A": rng.random((m, n)), "x": rng.random(n)}
 
 
-def run_closure(inputs, m, n):
+def run_closure(inputs: Arrays, m: int, n: int) -> Callable[[dace.SDFG], dict[str, npt.NDArray[numpy.generic]]]:
     return bind_run(inputs, {"y": lambda: numpy.zeros(n)}, {"M": m, "N": n})

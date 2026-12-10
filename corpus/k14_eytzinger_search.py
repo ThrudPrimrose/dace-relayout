@@ -1,4 +1,6 @@
 # Copyright 2019-2026 ETH Zurich and the DaCe authors. All rights reserved.
+# Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """k14 eytzinger search -- the Shuffle (value-permutation) layout witness.
 
 Eytzinger / BFS-heap layout of a sorted key set for cache-friendly, branch-free
@@ -39,17 +41,20 @@ per-key touch of ``A`` -- and drop the descent (it is a compute detail, not a
 layout decision).
 """
 
+from collections.abc import Callable
+
 import dace
 import numpy
+import numpy.typing as npt
 
-from relayout.corpus import bind_run
+from relayout.corpus import Arrays, bind_run
 
 
 N = dace.symbol("N")
 
 
 @dace.program
-def eytzinger_search(A: dace.float64[N], out: dace.float64[N]):
+def eytzinger_search(A: dace.float64[N], out: dace.float64[N]) -> None:
     # A per-key elementwise pass: read every key point-wise and write a monotone
     # transform of it. The point access on ``A`` is what the shuffle composes
     # ``sigma^{-1}`` into; the multiply keeps a genuine per-element tasklet so the
@@ -58,17 +63,17 @@ def eytzinger_search(A: dace.float64[N], out: dace.float64[N]):
         out[i] = A[i] * A[i]
 
 
-def oracle(A):
+def oracle(A: npt.NDArray[numpy.float64]) -> dict[str, npt.NDArray[numpy.float64]]:
     """Pure-numpy reference. Layout-independent: the shuffle is transparent, so the
     reordered key array reproduces the same per-key result."""
     return {"out": A * A}
 
 
-def make_inputs(n, seed=0):
+def make_inputs(n: int, seed: int = 0) -> dict[str, npt.NDArray[numpy.float64]]:
     """A sorted key set of length ``n`` (Eytzinger operates on sorted keys)."""
     rng = numpy.random.default_rng(seed)
     return {"A": numpy.sort(rng.random(n))}
 
 
-def run_closure(inputs, n):
+def run_closure(inputs: Arrays, n: int) -> Callable[[dace.SDFG], dict[str, npt.NDArray[numpy.generic]]]:
     return bind_run(inputs, {"out": lambda: numpy.zeros(n)}, {"N": n})

@@ -1,4 +1,6 @@
 # Copyright 2019-2026 ETH Zurich and the DaCe authors. All rights reserved.
+# Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """k01 STREAM triad -- the bandwidth / fragmentation instrument (McCalpin STREAM).
 
     a[i] = b[i] + Q * c[i]
@@ -15,10 +17,13 @@ Source: J. D. McCalpin, "Memory Bandwidth and Machine Balance in Current High Pe
 Computers," IEEE TCCA Newsletter, 1995 (STREAM Triad); SC26 layout paper (fragmentation parameter).
 """
 
+from collections.abc import Callable
+
 import dace
 import numpy
+import numpy.typing as npt
 
-from relayout.corpus import bind_run
+from relayout.corpus import Arrays, bind_run
 
 
 N = dace.symbol("N")
@@ -26,19 +31,19 @@ Q = 1.5
 
 
 @dace.program
-def triad(a: dace.float64[N], b: dace.float64[N], c: dace.float64[N]):
+def triad(a: dace.float64[N], b: dace.float64[N], c: dace.float64[N]) -> None:
     for i in dace.map[0:N] @ dace.ScheduleType.Sequential:
         a[i] = b[i] + Q * c[i]
 
 
-def oracle(b, c):
+def oracle(b: npt.NDArray[numpy.float64], c: npt.NDArray[numpy.float64]) -> dict[str, npt.NDArray[numpy.float64]]:
     return {"a": b + Q * c}
 
 
-def make_inputs(n, seed=0):
+def make_inputs(n: int, seed: int = 0) -> dict[str, npt.NDArray[numpy.float64]]:
     rng = numpy.random.default_rng(seed)
     return {"b": rng.random(n), "c": rng.random(n)}
 
 
-def run_closure(inputs, n):
+def run_closure(inputs: Arrays, n: int) -> Callable[[dace.SDFG], dict[str, npt.NDArray[numpy.generic]]]:
     return bind_run(inputs, {"a": lambda: numpy.zeros(n)}, {"N": n})

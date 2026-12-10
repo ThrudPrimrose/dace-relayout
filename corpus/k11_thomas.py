@@ -1,4 +1,6 @@
 # Copyright 2019-2026 ETH Zurich and the DaCe authors. All rights reserved.
+# Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-License-Identifier: GPL-3.0-or-later
 """k11 batched tridiagonal (Thomas) -- interleaved vs system-major coefficient layout.
 
@@ -16,10 +18,13 @@ Source: Laszlo, Giles, Appleyard, ACM TOMS 42(4) 2016 (cuThomasBatch convention)
 QJRMS'15 (ICON vertical solvers).
 """
 
+from collections.abc import Callable
+
 import dace
 import numpy
+import numpy.typing as npt
 
-from relayout.corpus import bind_run
+from relayout.corpus import Arrays, bind_run
 
 
 K, NB = dace.symbol("K"), dace.symbol("NB")
@@ -32,7 +37,7 @@ def thomas(
     c: dace.float64[K, NB],
     d: dace.float64[K, NB],
     x: dace.float64[K, NB],
-):
+) -> None:
     cp = numpy.empty((K, NB), dace.float64)
     dp = numpy.empty((K, NB), dace.float64)
     for j in dace.map[0:NB]:
@@ -50,7 +55,12 @@ def thomas(
             x[k, j] = dp[k, j] - cp[k, j] * x[k + 1, j]
 
 
-def oracle(a, b, c, d):
+def oracle(
+    a: npt.NDArray[numpy.float64],
+    b: npt.NDArray[numpy.float64],
+    c: npt.NDArray[numpy.float64],
+    d: npt.NDArray[numpy.float64],
+) -> dict[str, npt.NDArray[numpy.float64]]:
     k_, nb_ = a.shape
     cp = numpy.empty((k_, nb_))
     dp = numpy.empty((k_, nb_))
@@ -66,7 +76,7 @@ def oracle(a, b, c, d):
     return {"x": x}
 
 
-def make_inputs(k, nb, seed=0):
+def make_inputs(k: int, nb: int, seed: int = 0) -> dict[str, npt.NDArray[numpy.float64]]:
     if k < 1:
         raise ValueError(f"K={k} needs at least one level")
     rng = numpy.random.default_rng(seed)
@@ -77,5 +87,5 @@ def make_inputs(k, nb, seed=0):
     return {"a": a, "b": b, "c": c, "d": d}
 
 
-def run_closure(inputs, k, nb):
+def run_closure(inputs: Arrays, k: int, nb: int) -> Callable[[dace.SDFG], dict[str, npt.NDArray[numpy.generic]]]:
     return bind_run(inputs, {"x": lambda: numpy.zeros((k, nb))}, {"K": k, "NB": nb})

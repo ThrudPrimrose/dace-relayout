@@ -1,4 +1,6 @@
 # Copyright 2019-2026 ETH Zurich and the DaCe authors. All rights reserved.
+# Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """E1 matrix add -- the SC26 Fig.4 running example (dense two-input elementwise add).
 
     C[i, j] = A[i, j] + B[i, j]        (dense elementwise add over an [N, N] domain)
@@ -23,29 +25,32 @@ the read operand); Chatterjee et al., "Nonlinear array layouts for hierarchical 
 ICS'99 (blocked layout).
 """
 
+from collections.abc import Callable
+
 import dace
 import numpy
+import numpy.typing as npt
 
-from relayout.corpus import bind_run
+from relayout.corpus import Arrays, bind_run
 
 
 N = dace.symbol("N")
 
 
 @dace.program
-def matrix_add(A: dace.float64[N, N], B: dace.float64[N, N], C: dace.float64[N, N]):
+def matrix_add(A: dace.float64[N, N], B: dace.float64[N, N], C: dace.float64[N, N]) -> None:
     for i, j in dace.map[0:N, 0:N] @ dace.ScheduleType.Sequential:
         C[i, j] = A[i, j] + B[i, j]
 
 
-def oracle(A, B):
+def oracle(A: npt.NDArray[numpy.float64], B: npt.NDArray[numpy.float64]) -> dict[str, npt.NDArray[numpy.float64]]:
     return {"C": A + B}
 
 
-def make_inputs(n, seed=0):
+def make_inputs(n: int, seed: int = 0) -> dict[str, npt.NDArray[numpy.float64]]:
     rng = numpy.random.default_rng(seed)
     return {"A": rng.random((n, n)), "B": rng.random((n, n))}
 
 
-def run_closure(inputs, n):
+def run_closure(inputs: Arrays, n: int) -> Callable[[dace.SDFG], dict[str, npt.NDArray[numpy.generic]]]:
     return bind_run(inputs, {"C": lambda: numpy.zeros((n, n))}, {"N": n})

@@ -1,4 +1,6 @@
 # Copyright 2019-2026 ETH Zurich and the DaCe authors. All rights reserved.
+# Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-License-Identifier: GPL-3.0-or-later
 """k07 ICON semi-structured stencil -- vertical-first vs horizontal-first as a global Permute.
 
@@ -25,8 +27,13 @@ MPI-M," QJRMS 141, 2015 (dynamical core); M. Giorgetta et al., "The ICON-A model
 simulations on GPUs," GMD 2022 (blocked Fortran ``(nproma, nlev, nblocks)`` storage order, nproma unit-stride); SC26 layout paper SS IV-D.
 """
 
+from collections.abc import Callable
+
 import dace
 import numpy
+import numpy.typing as npt
+
+from relayout.corpus import Arrays
 
 
 NI, NJ, NK = dace.symbol("NI"), dace.symbol("NJ"), dace.symbol("NK")
@@ -34,14 +41,14 @@ WV, WH = 0.5, 0.25
 
 
 @dace.program
-def stencil(A: dace.float64[NI, NJ, NK], out: dace.float64[NI, NJ, NK]):
+def stencil(A: dace.float64[NI, NJ, NK], out: dace.float64[NI, NJ, NK]) -> None:
     for i, j, k in dace.map[1 : NI - 1, 1 : NJ - 1, 1 : NK - 1] @ dace.ScheduleType.Sequential:
         out[i, j, k] = WV * (A[i, j, k - 1] + A[i, j, k + 1]) + WH * (
             A[i - 1, j, k] + A[i + 1, j, k] + A[i, j - 1, k] + A[i, j + 1, k]
         )
 
 
-def oracle(A):
+def oracle(A: npt.NDArray[numpy.float64]) -> dict[str, npt.NDArray[numpy.float64]]:
     out = numpy.zeros_like(A)  # boundary faces are never written -> stay 0
     out[1:-1, 1:-1, 1:-1] = WV * (A[1:-1, 1:-1, :-2] + A[1:-1, 1:-1, 2:]) + WH * (
         A[:-2, 1:-1, 1:-1] + A[2:, 1:-1, 1:-1] + A[1:-1, :-2, 1:-1] + A[1:-1, 2:, 1:-1]
@@ -49,15 +56,17 @@ def oracle(A):
     return {"out": out}
 
 
-def make_inputs(ni, nj, nk, seed=0):
+def make_inputs(ni: int, nj: int, nk: int, seed: int = 0) -> dict[str, npt.NDArray[numpy.float64]]:
     return {"A": numpy.random.default_rng(seed).random((ni, nj, nk))}
 
 
-def run_closure(inputs, ni, nj, nk):
+def run_closure(
+    inputs: Arrays, ni: int, nj: int, nk: int
+) -> Callable[[dace.SDFG], dict[str, npt.NDArray[numpy.generic]]]:
     """A ``run(sdfg) -> outputs`` closure for the sweep. The permute is transparent (``A`` keeps its
     logical shape), so the input is bound as-is and fresh zeroed output is allocated each call."""
 
-    def run(sdfg):
+    def run(sdfg: dace.SDFG) -> dict[str, npt.NDArray[numpy.generic]]:
         out = numpy.zeros((ni, nj, nk))
         sdfg(A=inputs["A"].copy(), out=out, NI=ni, NJ=nj, NK=nk)
         return {"out": out}

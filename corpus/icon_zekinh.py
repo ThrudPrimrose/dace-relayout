@@ -1,4 +1,6 @@
 # Copyright 2019-2026 ETH Zurich and the DaCe authors. All rights reserved.
+# Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """icon_zekinh -- the ICON DOUBLE-indirect (cell-from-edges) bilinear-interpolation witness.
 
 ICON's kinetic-energy-at-cells reconstruction ``z_ekinh`` bilinearly interpolates the horizontal
@@ -39,8 +41,14 @@ al., "The ICON-A model for direct QBO simulations on GPUs," GMD 2022 (blocked (n
 storage order); SC26 layout paper (indirect-stencil connectivity layout).
 """
 
+from collections.abc import Callable
+from typing import Any
+
 import dace
 import numpy
+import numpy.typing as npt
+
+from relayout.corpus import Arrays
 
 
 NB, NLEV, NPROMA = dace.symbol("NB"), dace.symbol("NLEV"), dace.symbol("NPROMA")
@@ -53,7 +61,7 @@ def zekinh(
     edge_blk: dace.int64[NB, NPROMA, 3],
     z_kin_hor_e: dace.float64[NB, NLEV, NPROMA],
     z_ekinh: dace.float64[NB, NLEV, NPROMA],
-):
+) -> None:
     """Reconstruct cell kinetic energy: for each cell ``(jb, jc)`` and level ``jk``, gather the three
     incident edge columns of ``z_kin_hor_e`` through ``edge_blk`` / ``edge_idx`` and combine them with
     the barycentric weights ``e_bln``. The three ``m`` terms are written out (no WCR, no nested loop)."""
@@ -65,7 +73,12 @@ def zekinh(
         )
 
 
-def oracle(e_bln, edge_idx, edge_blk, z_kin_hor_e):
+def oracle(
+    e_bln: npt.NDArray[numpy.float64],
+    edge_idx: npt.NDArray[numpy.int64],
+    edge_blk: npt.NDArray[numpy.int64],
+    z_kin_hor_e: npt.NDArray[numpy.float64],
+) -> dict[str, npt.NDArray[numpy.float64]]:
     """Pure-numpy vectorization of the double-indirect interpolation: for each stencil arm ``m`` fancy-
     index the block/in-block gather of ``z_kin_hor_e`` (the level axis is a plain ``arange`` broadcast),
     weight by ``e_bln[:, m, :]`` broadcast over the levels, and accumulate."""
@@ -80,7 +93,7 @@ def oracle(e_bln, edge_idx, edge_blk, z_kin_hor_e):
     return {"z_ekinh": out}
 
 
-def make_inputs(nb, nlev, nproma, seed=0):
+def make_inputs(nb: int, nlev: int, nproma: int, seed: int = 0) -> dict[str, npt.NDArray[Any]]:
     """Small synthetic ICON-shaped inputs: random f64 weight / edge fields plus random-but-valid int64
     connectivity (each of a cell's three arms points at an in-range block and in-block index)."""
     rng = numpy.random.default_rng(seed)
@@ -92,10 +105,12 @@ def make_inputs(nb, nlev, nproma, seed=0):
     }
 
 
-def run_closure(inputs, nb, nlev, nproma):
+def run_closure(
+    inputs: Arrays, nb: int, nlev: int, nproma: int
+) -> Callable[[dace.SDFG], dict[str, npt.NDArray[numpy.generic]]]:
     """A ``run(sdfg) -> outputs`` closure for the sweep: binds copies of the inputs and fresh outputs each call."""
 
-    def run(sdfg):
+    def run(sdfg: dace.SDFG) -> dict[str, npt.NDArray[numpy.generic]]:
         args = {name: arr.copy() for name, arr in inputs.items()}
         out = numpy.zeros((nb, nlev, nproma))
         sdfg(NB=nb, NLEV=nlev, NPROMA=nproma, z_ekinh=out, **args)

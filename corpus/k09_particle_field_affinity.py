@@ -1,4 +1,6 @@
 # Copyright 2019-2026 ETH Zurich and the DaCe authors. All rights reserved.
+# Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-License-Identifier: GPL-3.0-or-later
 """k09 particle field affinity -- the Zip/Block AoSoA witness (SoA <-> AoS <-> AoSoA).
 
@@ -20,8 +22,13 @@ reference affinity (PLDI'04); Chilimbi et al., cache-conscious structure definit
 Sung et al., in-place AoS->AoSoA (InPar'12).
 """
 
+from collections.abc import Callable
+
 import dace
 import numpy
+import numpy.typing as npt
+
+from relayout.corpus import Arrays
 
 
 N = dace.symbol("N")
@@ -40,7 +47,7 @@ def particle_step(
     vz: dace.float64[N],
     q: dace.float64[N],
     m: dace.float64[N],
-):
+) -> None:
     """One drift+kick+decay step per particle, in place on every field (all reads use old values)."""
     for i in dace.map[0:N] @ dace.ScheduleType.Sequential:
         x[i] = x[i] + DT * vx[i]  # drift: positions from (old) velocities
@@ -53,7 +60,16 @@ def particle_step(
         q[i] = q[i] * 0.999  # tag: charge decay (written last)
 
 
-def oracle(x, y, z, vx, vy, vz, q, m):
+def oracle(
+    x: npt.NDArray[numpy.float64],
+    y: npt.NDArray[numpy.float64],
+    z: npt.NDArray[numpy.float64],
+    vx: npt.NDArray[numpy.float64],
+    vy: npt.NDArray[numpy.float64],
+    vz: npt.NDArray[numpy.float64],
+    q: npt.NDArray[numpy.float64],
+    m: npt.NDArray[numpy.float64],
+) -> dict[str, npt.NDArray[numpy.float64]]:
     """Pure-numpy reference in particle order; every output is a function of the ORIGINAL inputs."""
     return {
         "x": x + DT * vx,
@@ -67,16 +83,16 @@ def oracle(x, y, z, vx, vy, vz, q, m):
     }
 
 
-def make_inputs(n, seed=0):
+def make_inputs(n: int, seed: int = 0) -> dict[str, npt.NDArray[numpy.float64]]:
     rng = numpy.random.default_rng(seed)
     return {f: rng.random(n) for f in FIELDS}
 
 
-def run_closure(inputs, n):
+def run_closure(inputs: Arrays, n: int) -> Callable[[dace.SDFG], dict[str, npt.NDArray[numpy.generic]]]:
     """A ``run(sdfg) -> outputs`` closure for the sweep: the fields are updated in place, so each call
     binds fresh copies."""
 
-    def run(sdfg):
+    def run(sdfg: dace.SDFG) -> dict[str, npt.NDArray[numpy.generic]]:
         fields = {f: inputs[f].copy() for f in FIELDS}
         sdfg(N=n, **fields)
         return fields

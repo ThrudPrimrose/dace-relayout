@@ -1,4 +1,6 @@
 # Copyright 2019-2026 ETH Zurich and the DaCe authors. All rights reserved.
+# Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """k05 SpMV under formats and orderings -- the Pad + Block + Permute witness (ELL sparse gather).
 
 Sparse matrix-vector product ``y[i] = sum_j val[j] * x[col[j]]`` (CSR). The port uses the ELL
@@ -34,10 +36,14 @@ sparse symmetric matrices," ACM 1969 (vertex ordering); SC26 layout-algebra pape
 gather isolation: Pad width, Block rows, Permute ELL<->SELL).
 """
 
+from collections.abc import Callable
+from typing import Any
+
 import dace
 import numpy
+import numpy.typing as npt
 
-from relayout.corpus import bind_run
+from relayout.corpus import Arrays, bind_run
 
 
 NR = dace.symbol("NR")  # number of rows (matrix and output length)
@@ -46,7 +52,7 @@ W = 4  # ELL width == max vertex degree of grid5 (an interior 5-point node has 4
 
 
 @dace.program
-def spmv_ell(ecol: dace.int64[NR, W], eval_: dace.float64[NR, W], x: dace.float64[NC], y: dace.float64[NR]):
+def spmv_ell(ecol: dace.int64[NR, W], eval_: dace.float64[NR, W], x: dace.float64[NC], y: dace.float64[NR]) -> None:
     """ELL SpMV as gather-then-reduce: ``y[i] = sum_k eval_[i,k] * x[ecol[i,k]]`` (y pre-zeroed)."""
     g = numpy.empty((NR, W), dtype=numpy.float64)  # per-row gathered x values (transient, fully written)
     for i, k in dace.map[0:NR, 0:W]:
@@ -56,7 +62,7 @@ def spmv_ell(ecol: dace.int64[NR, W], eval_: dace.float64[NR, W], x: dace.float6
 
 
 # graph -> ELL (numpy spec) ---------
-def grid5(side):
+def grid5(side: int) -> tuple[npt.NDArray[numpy.int64], int]:
     """2D ``side x side`` 5-point Laplacian as a symmetric edge list (upper triangle), ``NR = side^2``."""
     idx = numpy.arange(side * side).reshape(side, side)
     right = numpy.stack([idx[:, :-1].ravel(), idx[:, 1:].ravel()], axis=1)
@@ -64,7 +70,9 @@ def grid5(side):
     return numpy.concatenate([right, down]), side * side
 
 
-def to_csr(edges, n):
+def to_csr(
+    edges: npt.NDArray[numpy.int64], n: int
+) -> tuple[npt.NDArray[numpy.int64], npt.NDArray[numpy.int64], npt.NDArray[numpy.float64], npt.NDArray[numpy.int64]]:
     """Symmetrize the edge list into CSR arrays ``(indptr, col, val, row-of-nnz)``."""
     src = numpy.concatenate([edges[:, 0], edges[:, 1]])
     dst = numpy.concatenate([edges[:, 1], edges[:, 0]])
@@ -77,7 +85,9 @@ def to_csr(edges, n):
     return indptr, numpy.ascontiguousarray(dst), val, numpy.ascontiguousarray(src)
 
 
-def make_ell(indptr, col, val, n):
+def make_ell(
+    indptr: npt.NDArray[numpy.int64], col: npt.NDArray[numpy.int64], val: npt.NDArray[numpy.float64], n: int
+) -> tuple[npt.NDArray[numpy.int64], npt.NDArray[numpy.float64], int]:
     """Pad CSR to a dense ``(n, maxdeg)`` ELL: padded columns point at the row's own index, value 0."""
     deg = numpy.diff(indptr)
     w = int(deg.max())
@@ -89,17 +99,26 @@ def make_ell(indptr, col, val, n):
     return numpy.ascontiguousarray(ecol), numpy.ascontiguousarray(eval_), w
 
 
-def spmv_csr(indptr, col, val, row, x, n):
+def spmv_csr(
+    indptr: npt.NDArray[numpy.int64],
+    col: npt.NDArray[numpy.int64],
+    val: npt.NDArray[numpy.float64],
+    row: npt.NDArray[numpy.int64],
+    x: npt.NDArray[numpy.float64],
+    n: int,
+) -> npt.NDArray[numpy.float64]:
     """Reference CSR SpMV, used only to cross-check the ELL oracle in the sweep driver."""
     return numpy.bincount(row, weights=val * x[col], minlength=n)
 
 
-def oracle(ecol, eval_, x):
+def oracle(
+    ecol: npt.NDArray[numpy.int64], eval_: npt.NDArray[numpy.float64], x: npt.NDArray[numpy.float64]
+) -> dict[str, npt.NDArray[numpy.float64]]:
     """The ELL SpMV ``y = (eval_ * x[ecol]).sum(axis=1)`` -- equal to ``spmv_csr`` on the same graph."""
     return {"y": (eval_ * x[ecol]).sum(axis=1)}
 
 
-def make_inputs(side=8, seed=0):
+def make_inputs(side: int = 8, seed: int = 0) -> dict[str, npt.NDArray[Any]]:
     """Build the grid5 graph, convert to CSR, pad to ELL, and draw a random ``x`` (int64 index array)."""
     edges, n = grid5(side)
     indptr, col, val, _row = to_csr(edges, n)
@@ -110,6 +129,6 @@ def make_inputs(side=8, seed=0):
     return {"ecol": ecol, "eval_": eval_, "x": x}
 
 
-def run_closure(inputs, side):
+def run_closure(inputs: Arrays, side: int) -> Callable[[dace.SDFG], dict[str, npt.NDArray[numpy.generic]]]:
     n = side * side
     return bind_run(inputs, {"y": lambda: numpy.zeros(n)}, {"NR": n, "NC": n})

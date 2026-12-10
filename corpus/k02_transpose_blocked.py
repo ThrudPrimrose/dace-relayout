@@ -1,4 +1,6 @@
 # Copyright 2019-2026 ETH Zurich and the DaCe authors. All rights reserved.
+# Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-License-Identifier: GPL-3.0-or-later
 """k02 blocked transpose -- the Block/Permute witness (out-of-place 2D transpose).
 
@@ -21,31 +23,36 @@ Source: Springer, Su, Bientinesi, "HPTT," ARRAY@PLDI'17 (reference transposer); 
 paper SS IV-B2 (transpose microbenchmark, Block primitive).
 """
 
+from collections.abc import Callable
+
 import dace
 import numpy
+import numpy.typing as npt
+
+from relayout.corpus import Arrays
 
 
 N = dace.symbol("N")
 
 
 @dace.program
-def transpose(A: dace.float64[N, N], B: dace.float64[N, N]):
+def transpose(A: dace.float64[N, N], B: dace.float64[N, N]) -> None:
     for i, j in dace.map[0:N, 0:N] @ dace.ScheduleType.Sequential:
         B[j, i] = A[i, j]
 
 
-def oracle(A):
+def oracle(A: npt.NDArray[numpy.float64]) -> dict[str, npt.NDArray[numpy.float64]]:
     return {"B": A.T.copy()}
 
 
-def make_inputs(n, seed=0):
+def make_inputs(n: int, seed: int = 0) -> dict[str, npt.NDArray[numpy.float64]]:
     return {"A": numpy.random.default_rng(seed).random((n, n))}
 
 
-def run_closure(inputs, n):
+def run_closure(inputs: Arrays, n: int) -> Callable[[dace.SDFG], dict[str, npt.NDArray[numpy.generic]]]:
     """A ``run(sdfg) -> outputs`` closure for the sweep: binds a fresh output each call."""
 
-    def run(sdfg):
+    def run(sdfg: dace.SDFG) -> dict[str, npt.NDArray[numpy.generic]]:
         B = numpy.zeros((n, n))
         sdfg(A=inputs["A"].copy(), B=B, N=n)
         return {"B": B}

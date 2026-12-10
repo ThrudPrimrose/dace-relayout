@@ -1,4 +1,6 @@
 # Copyright 2019-2026 ETH Zurich and the DaCe authors. All rights reserved.
+# Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """k08 mesh edge-residual scatter -- the Pad / Permute / Shuffle witness (OP2 airfoil ``res_calc``).
 
 An unstructured-mesh edge residual: each edge carries a flux from its two incident cells, scattered
@@ -51,10 +53,14 @@ uncompilable ``tab[std::make_tuple(c, v)]``). The Permute/Pad witnesses therefor
 table ``tsg``; the edge-index table stays a flat CSR-style gather index.
 """
 
+from collections.abc import Callable
+from typing import Any
+
 import dace
 import numpy
+import numpy.typing as npt
 
-from relayout.corpus import bind_run
+from relayout.corpus import Arrays, bind_run
 
 
 NC, NE, V = dace.symbol("NC"), dace.symbol("NE"), dace.symbol("V")
@@ -68,7 +74,7 @@ def mesh_edge_residual(
     tabf: dace.int64[NC * V],
     tsg: dace.float64[NC, V],
     y: dace.float64[NC],
-):
+) -> None:
     """Per-edge flux into a single-writer transient, then a per-cell WCR gather-reduce over V."""
     f = dace.define_local([NE], dace.float64)
     for e in dace.map[0:NE] @ dace.ScheduleType.Sequential:
@@ -77,7 +83,7 @@ def mesh_edge_residual(
         y[c] += f[tabf[c * V + v]] * tsg[c, v]
 
 
-def grid_edges(n):
+def grid_edges(n: int) -> tuple[npt.NDArray[numpy.int64], int]:
     """An ``n x n`` structured quad mesh as an UNstructured edge list (cells = grid points; right +
     down neighbours), so cell/edge orderings are non-trivial. Returns ``(edges[NE, 2], NC)``."""
     idx = numpy.arange(n * n, dtype=numpy.int64).reshape(n, n)
@@ -86,7 +92,9 @@ def grid_edges(n):
     return numpy.concatenate([right, down]), n * n
 
 
-def make_padded_gather(e0, e1, ncells):
+def make_padded_gather(
+    e0: npt.NDArray[numpy.int64], e1: npt.NDArray[numpy.int64], ncells: int
+) -> tuple[npt.NDArray[numpy.int64], npt.NDArray[numpy.float64]]:
     """Cell <- incident-edge table, valence-padded (the Pad primitive): turns the conflicting scatter
     into a per-cell gather (race-free by construction). Unused slots stay ``(edge 0, sign 0)`` -- they
     read a valid edge and contribute nothing. Returns ``(tab[NC, V], tsg[NC, V])``."""
@@ -105,14 +113,20 @@ def make_padded_gather(e0, e1, ncells):
     return numpy.ascontiguousarray(tab), numpy.ascontiguousarray(tsg)
 
 
-def oracle(x, e0, e1, tab, tsg):
+def oracle(
+    x: npt.NDArray[numpy.float64],
+    e0: npt.NDArray[numpy.int64],
+    e1: npt.NDArray[numpy.int64],
+    tab: npt.NDArray[numpy.int64],
+    tsg: npt.NDArray[numpy.float64],
+) -> dict[str, npt.NDArray[numpy.float64]]:
     """The dense padded-gather residual (== the ``np.add.at`` scatter, addition commutes): the
     per-edge flux gathered per cell and signed-summed over the valence axis."""
     f = (x[e0] - x[e1]) * 0.5
     return {"y": (f[tab] * tsg).sum(axis=1)}
 
 
-def make_inputs(n=8, seed=0):
+def make_inputs(n: int = 8, seed: int = 0) -> dict[str, npt.NDArray[Any]]:
     """Small ``n x n`` mesh (``NC = n*n`` cells). Returns the per-cell field ``x``, the edge endpoint
     tables ``e0`` / ``e1``, and the valence-padded gather table ``tab`` (edge ids) / ``tsg`` (signs)."""
     edges, ncells = grid_edges(n)
@@ -124,7 +138,7 @@ def make_inputs(n=8, seed=0):
     return {"x": x, "e0": e0, "e1": e1, "tab": tab, "tsg": tsg}
 
 
-def run_closure(inputs, n=8):
+def run_closure(inputs: Arrays, n: int = 8) -> Callable[[dace.SDFG], dict[str, npt.NDArray[numpy.generic]]]:
     nc = int(inputs["x"].shape[0])
     ne = int(inputs["e0"].shape[0])
     v = int(inputs["tab"].shape[1])

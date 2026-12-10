@@ -1,4 +1,6 @@
 # Copyright 2019-2026 ETH Zurich and the DaCe authors. All rights reserved.
+# Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """k18 scattering self-energies (npbench ``sselfeng``) -- k10's cross-phase Permute WITH an indirect
 neighbour gather.
 
@@ -26,10 +28,14 @@ Transport Simulations," SC'19 (Gordon Bell finalist; arXiv:1912.10024); npbench 
 (dense_linear_algebra); SC26 layout paper.
 """
 
+from collections.abc import Callable
+from typing import Any
+
 import dace
 import numpy
+import numpy.typing as npt
 
-from relayout.corpus import bind_run
+from relayout.corpus import Arrays, bind_run
 
 
 NA, NE = dace.symbol("NA"), dace.symbol("NE")
@@ -43,7 +49,7 @@ def sselfeng(
     G: dace.complex128[Nkz, NE, NA, Norb, Norb],
     D: dace.complex128[Nqz, Nw, NA, NB, N3D, N3D],
     Sigma: dace.complex128[Nkz, NE, NA, Norb, Norb],
-):
+) -> None:
     for k in range(Nkz):
         for E in range(NE):
             for q in range(Nqz):
@@ -58,7 +64,12 @@ def sselfeng(
                                         Sigma[k, E, a] += dHG @ dHD
 
 
-def oracle(neigh_idx, dH, G, D):
+def oracle(
+    neigh_idx: npt.NDArray[numpy.int32],
+    dH: npt.NDArray[numpy.complex128],
+    G: npt.NDArray[numpy.complex128],
+    D: npt.NDArray[numpy.complex128],
+) -> dict[str, npt.NDArray[numpy.complex128]]:
     Sigma = numpy.zeros([Nkz, G.shape[1], G.shape[2], Norb, Norb], dtype=numpy.complex128)
     for k in range(G.shape[0]):
         for E in range(G.shape[1]):
@@ -75,9 +86,12 @@ def oracle(neigh_idx, dH, G, D):
     return {"Sigma": Sigma}
 
 
-def make_inputs(na, ne, seed=0):
+def make_inputs(na: int, ne: int, seed: int = 0) -> dict[str, npt.NDArray[Any]]:
     rng = numpy.random.default_rng(seed)
-    cplx = lambda *s: (rng.random(s) + 1j * rng.random(s)).astype(numpy.complex128)
+
+    def cplx(*s: int) -> npt.NDArray[numpy.complex128]:
+        return (rng.random(s) + 1j * rng.random(s)).astype(numpy.complex128)
+
     neigh_idx = numpy.zeros([na, NB], dtype=numpy.int32)
     for i in range(na):
         neigh_idx[i] = numpy.mod(numpy.arange(i - NB // 2, i - NB // 2 + NB), na)  # each atom's NB neighbours
@@ -89,7 +103,7 @@ def make_inputs(na, ne, seed=0):
     }
 
 
-def run_closure(inputs, na, ne):
+def run_closure(inputs: Arrays, na: int, ne: int) -> Callable[[dace.SDFG], dict[str, npt.NDArray[numpy.generic]]]:
     return bind_run(
         inputs,
         {"Sigma": lambda: numpy.zeros([Nkz, ne, na, Norb, Norb], dtype=numpy.complex128)},

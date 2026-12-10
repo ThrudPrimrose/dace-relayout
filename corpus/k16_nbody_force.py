@@ -1,4 +1,6 @@
 # Copyright 2019-2026 ETH Zurich and the DaCe authors. All rights reserved.
+# Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """k16 N-body pairwise force -- the layout+tiling reuse witness (AoS/SoA over an O(N^2) loop).
 
 The gravitational all-pairs force: each body ``i`` accumulates over every other body ``j``::
@@ -19,10 +21,13 @@ singularity. Source: npbench ``nbody`` (all-pairs ``getAcc`` kernel); Cabana AoS
 JOSS'22); SC26 layout paper (Permute over an O(N^2) reduction).
 """
 
+from collections.abc import Callable
+
 import dace
 import numpy
+import numpy.typing as npt
 
-from relayout.corpus import bind_run
+from relayout.corpus import Arrays, bind_run
 
 
 N = dace.symbol("N")
@@ -38,7 +43,7 @@ def nbody_force(
     mass: dace.float64[N],
     out_vel: dace.float64[N, 3],
     out_pos: dace.float64[N, 3],
-):
+) -> None:
     """One force step. The (i, j) pairwise accumulation is a WCR sum-reduction over j (both are map
     dims so ``pos``'s Permute stays transparent, k10-style); then a per-body drift/kick update."""
     acc = numpy.zeros((N, 3), dace.float64)
@@ -59,7 +64,9 @@ def nbody_force(
         out_pos[i, 2] = pos[i, 2] + DT * out_vel[i, 2]
 
 
-def oracle(pos, vel, mass):
+def oracle(
+    pos: npt.NDArray[numpy.float64], vel: npt.NDArray[numpy.float64], mass: npt.NDArray[numpy.float64]
+) -> dict[str, npt.NDArray[numpy.float64]]:
     diff = pos[None, :, :] - pos[:, None, :]  # diff[i, j] = pos[j] - pos[i]
     inv = (numpy.square(diff).sum(-1) + SOFT) ** -1.5  # (N, N) = 1 / r^3
     acc = (mass[None, :, None] * diff * inv[:, :, None]).sum(1)  # sum over j
@@ -68,12 +75,12 @@ def oracle(pos, vel, mass):
     return {"out_vel": out_vel, "out_pos": out_pos}
 
 
-def make_inputs(n, seed=0):
+def make_inputs(n: int, seed: int = 0) -> dict[str, npt.NDArray[numpy.float64]]:
     rng = numpy.random.default_rng(seed)
     return {"pos": rng.random((n, 3)), "vel": rng.random((n, 3)), "mass": rng.random(n) + 0.5}
 
 
-def run_closure(inputs, n):
+def run_closure(inputs: Arrays, n: int) -> Callable[[dace.SDFG], dict[str, npt.NDArray[numpy.generic]]]:
     return bind_run(
         inputs,
         {"out_vel": lambda: numpy.zeros((n, 3)), "out_pos": lambda: numpy.zeros((n, 3))},
