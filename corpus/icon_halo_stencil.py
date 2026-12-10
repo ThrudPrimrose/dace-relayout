@@ -59,7 +59,7 @@ class EntityPartition:
 
     @property
     def capacity(self) -> int:
-        return self.send_indices.shape[1]
+        return int(self.send_indices.shape[1])
 
     def logical_bytes(self, levels: int) -> int:
         return int(self.send_counts.sum()) * levels * np.dtype(np.float64).itemsize
@@ -185,7 +185,7 @@ def build_local(mesh: Mesh, ranks: int, rank: int) -> LocalProblem:
             owned_table.shape
         )
 
-    values = {}
+    values: dict[str, npt.NDArray[np.float64]] = {}
     for entity, part in (("cell", cells), ("edge", edges), ("vertex", vertices)):
         local_values = np.full((len(part.extended), mesh.levels), np.nan)
         local_values[: part.owned_count] = field_values(mesh.cells, mesh.levels, len(values))[part.owned]
@@ -219,9 +219,10 @@ def stencil(
     for neighbor in range(3):
         out = out + coefficients[neighbor + 1][None, :] * cell[cell_neighbors[:, neighbor]]
     out = out + coefficients[4][None, :] * (edge[cell_edges[:, 0]] + edge[cell_edges[:, 1]] + edge[cell_edges[:, 2]])
-    return out + coefficients[5][None, :] * (
+    result: npt.NDArray[np.float64] = out + coefficients[5][None, :] * (
         vertex[cell_vertices[:, 0]] + vertex[cell_vertices[:, 1]] + vertex[cell_vertices[:, 2]]
     )
+    return result
 
 
 def reference_step(
@@ -258,7 +259,15 @@ def reference(mesh: Mesh) -> npt.NDArray[np.float64]:
     )
 
 
-def oracle(cell, edge, vertex, cell_neighbors, cell_edges, cell_vertices, coefficients):
+def oracle(
+    cell: npt.NDArray[np.float64],
+    edge: npt.NDArray[np.float64],
+    vertex: npt.NDArray[np.float64],
+    cell_neighbors: npt.NDArray[np.int64],
+    cell_edges: npt.NDArray[np.int64],
+    cell_vertices: npt.NDArray[np.int64],
+    coefficients: npt.NDArray[np.float64],
+) -> dict[str, npt.NDArray[np.float64]]:
     """The corpus's numpy-oracle form."""
     return {"out": stencil(cell, edge, vertex, cell_neighbors, cell_edges, cell_vertices, coefficients)}
 
@@ -276,7 +285,7 @@ def icon_cell_stencil(
     cell_vertices: dace.int64[NC, 3],
     coefficients: dace.float64[6, NL],
     out: dace.float64[NC, NL],
-):
+) -> None:
     """An SDFG form of the control, including all three indirect connectivity table families."""
     for c, k in dace.map[0:NC, 0:NL] @ dace.ScheduleType.Sequential:
         out[c, k] = (

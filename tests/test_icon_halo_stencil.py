@@ -193,7 +193,8 @@ def test_each_layout_correctness_run_starts_from_the_same_initial_state(monkeypa
         vertex: npt.NDArray[np.float64],
     ) -> npt.NDArray[np.float64]:
         seen.append(cell.copy())
-        return reference_step(mesh, cell, edge, vertex)
+        result: npt.NDArray[np.float64] = reference_step(mesh, cell, edge, vertex)
+        return result
 
     monkeypatch.setattr(bench, "reference_step", record_reference)
     bench.check_steps(OneRank(), problem, ["horizontal", "vertical"], steps=2)

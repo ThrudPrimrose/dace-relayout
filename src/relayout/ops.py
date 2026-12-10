@@ -800,12 +800,12 @@ def lower_with_layout(state: State, shapes: Mapping[str, Sequence[str]]) -> dict
         if name not in shapes:
             raise ValueError(f"array {name!r} needs its rank-local logical shape in lower_with_layout")
         shape = tuple(str(extent) for extent in shapes[name])
-        if array.replicated:
-            ownership = None
-        else:
-            ownership = [None] * array.digits.ndim
+        ownership: list[AxisSplit | None] | None = None
+        if not array.replicated:
+            splits: list[AxisSplit | None] = [None] * array.digits.ndim
             for digit, grid_dim in array.digits.distributed:
-                ownership[digit.dim] = array.digits.axis_split(digit, grid_dim, f"array {name!r}")
+                splits[digit.dim] = array.digits.axis_split(digit, grid_dim, f"array {name!r}")
+            ownership = splits
         out[name] = LoweredArray(ownership, state.layout(name, shape))
     return out
 
