@@ -88,7 +88,7 @@ GVSoC to the roadmap; `review_phases.md` is an internal log.
 
 ## Added artifacts from the reviews
 
-- `src/relayout/search/ledger.py` + `tests/test_sdfg_ledger.py` (7 tests): strict,
+- `src/relayout/search/ledger.py` + `tests/test_sdfg_ledger.py` (8 tests): strict,
   replay-aware, wire bytes, no latency double count.
 - `examples/smoke/gather_vs_bulk.py` (MPI gather vs bulk) and
   `examples/smoke/icon_vt_layout.c` (fp16/fp32/fp64 layout + staging).

@@ -274,6 +274,13 @@ def sdfg_ledger(
                     )
             except (ValueError, TypeError) as error:
                 unmodeled.append(f"{state.label}/{entry.label}: {error}")
+        if not entries:
+            has_code = any(
+                isinstance(node, nodes.CodeNode) and not isinstance(node, nodes.NestedSDFG) for node in state.nodes()
+            )
+            has_comm = any(collective_kind(type(node).__name__) is not None for node in state.nodes())
+            if has_code and not has_comm:
+                unmodeled.append(f"{state.label}: no top-level map nest (scalar code or loop is not priced)")
         for node in state.nodes():
             if not isinstance(node, nodes.NestedSDFG):
                 continue
@@ -292,7 +299,9 @@ def sdfg_ledger(
                 continue
             messages += sum(kernel.total_messages() for kernel in nested.kernels)
             moved += sum(kernel.total_bytes() for kernel in nested.kernels)
-            unmodeled.extend(f"{state.label}/{node.label}: {item}" for kernel in nested.kernels for item in kernel.unmodeled)
+            unmodeled.extend(
+                f"{state.label}/{node.label}: {item}" for kernel in nested.kernels for item in kernel.unmodeled
+            )
         comm = []
         for node in state.nodes():
             kind = collective_kind(type(node).__name__)

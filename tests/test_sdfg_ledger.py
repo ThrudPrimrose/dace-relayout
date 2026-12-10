@@ -10,9 +10,16 @@ import dace
 import pytest
 from dace.libraries.comm.nodes import Barrier, Gather
 
+
 from corpus.omen_sse.sse_mpi import sse_mpi
 from relayout.corpus import e6_indirect_stencil, k19_omen_batched_gemm
 from relayout.search.ledger import comm_messages, sdfg_ledger, wire_bytes
+
+
+@dace.program
+def scalar_loop(A: dace.float64[100]):
+    for i in range(10):
+        A[i] += 1.0
 
 
 def test_collective_message_and_wire_formulas():
@@ -47,13 +54,18 @@ def test_omen_redistribution_wire_bytes_exclude_the_self_chunk():
 
 
 def test_local_kernel_has_no_communication():
+    # The inner Norb reduction is a scalar loop the ledger refuses to price; the outer map still counts.
     sdfg = k19_omen_batched_gemm.batched_gemm.to_sdfg(simplify=True)
     symbols = {"Batch": 4, "Norb": 3}
-    ledger = sdfg_ledger(sdfg, symbols)
-    messages, moved = ledger.totals()
+    ledger = sdfg_ledger(sdfg, symbols, strict=False)
+    assert any(kernel.unmodeled for kernel in ledger.kernels)
+    messages = sum(kernel.total_messages() for kernel in ledger.kernels)
+    moved = sum(kernel.total_bytes() for kernel in ledger.kernels)
     assert messages > 0
     assert moved > 0
     assert all(not kernel.comm for kernel in ledger.kernels)
+    with pytest.raises(ValueError, match="unmodeled"):
+        ledger.totals()
 
 
 def test_indirect_access_raises_in_strict_mode():
@@ -65,6 +77,12 @@ def test_indirect_access_raises_in_strict_mode():
     assert any(kernel.unmodeled for kernel in ledger.kernels)
     with pytest.raises(ValueError, match="unmodeled"):
         ledger.totals()
+
+
+def test_scalar_loop_is_unmodeled():
+    sdfg = scalar_loop.to_sdfg(simplify=True)
+    with pytest.raises(ValueError, match="no top-level map nest"):
+        sdfg_ledger(sdfg, {})
 
 
 def test_barrier_needs_no_buffer():

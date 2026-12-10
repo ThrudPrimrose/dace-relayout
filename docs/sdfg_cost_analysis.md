@@ -128,7 +128,7 @@ ledger.network_time(latency, inverse_bandwidth, concurrency)
   of a state are summed.
 - Local traffic comes from `count_nest`; communication from MPI nodes.
 
-Tests (`tests/test_sdfg_ledger.py`, 7 passed):
+Tests (`tests/test_sdfg_ledger.py`, 8 passed):
 
 - `sse_mpi`: one `Alltoall`, 2 messages at `P=2`, buffer 6912 B, wire 3456 B.
 - `k19 batched_gemm`: positive local traffic, no communication.
@@ -138,6 +138,7 @@ Tests (`tests/test_sdfg_ledger.py`, 7 passed):
 - `network_time` never charges latency twice, and its per-message overhead is explicit.
 - a `Barrier` needs no buffer and costs one message; a `Gather` (no price rule) is
   unmodeled and strict mode raises.
+- a scalar loop with no top-level map nest is unmodeled (strict raises), not silent zero.
 
 ## 5. Limitations and roadmap
 
@@ -145,7 +146,7 @@ Tests (`tests/test_sdfg_ledger.py`, 7 passed):
 | --- | --- | --- |
 | Library nodes are priced by their connector memlets | a `MatMul`/`Copy` ignores its internal loops and library rules | use the per-op rules in `passes/sdfg/library_rules.py` |
 | A state inside a `LoopRegion` is counted once | the trip count is missing from `iterations` | multiply by `program.loop_spans` |
-| Inner tasklet loops are not loops | an inner-product depth is missed (k19) | charge the non-map subset extents |
+| Inner tasklet/scalar loops are not priced | an inner-product depth (k19) is unmodeled, not zero | charge the non-map subset extents |
 | Indirect accesses refused | ICON/OMEM gathers need replay | pass `replayed_blocks` from the connectivity artifact |
 | No cross-kernel cache reuse | L2/L3 reuse is over-charged | add a per-array reuse window from consecutive kernels |
 | MPI formulas are algorithmic hypotheses | wrong for a different installed algorithm | record the measured algorithm and refit |
