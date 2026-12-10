@@ -151,7 +151,7 @@ Tests (`tests/test_sdfg_ledger.py`, 8 passed):
 | No cross-kernel cache reuse | L2/L3 reuse is over-charged | add a per-array reuse window from consecutive kernels |
 | MPI formulas are algorithmic hypotheses | wrong for a different installed algorithm | record the measured algorithm and refit |
 | No congestion/noise | shared-fabric regimes are optimistic | keep the latency/guard terms and report the regime |
-| Placement is static (`relayout.softheir.placement_for`), not costed | SoftHier channel conflicts need the map | run the stride/channel sweep from the plan |
+| Placement is static (`relayout.softhier.placement_for`), not costed | SoftHier channel conflicts need the map | run the stride/channel sweep from the plan |
 
 The intended use is not a replacement for measurement. It is the attribution layer:
 every paper number is `measured`; the ledger explains which term moved and gives the

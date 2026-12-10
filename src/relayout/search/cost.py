@@ -15,7 +15,7 @@ over message sizes and :func:`validate` cross-checks the fit against the measure
 
 import copy
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 import dace
@@ -149,13 +149,13 @@ class NestCounts:
     iterations: sympy.Expr
     arrays: dict[str, ArrayTraffic]
 
-    def messages(self, symbols: dict[str, int], name: str | None = None) -> float:
+    def messages(self, symbols: Mapping[str, int], name: str | None = None) -> float:
         return self.total(symbols, [t.messages for n, t in self.arrays.items() if name in (None, n)])
 
-    def bytes_moved(self, symbols: dict[str, int], name: str | None = None) -> float:
+    def bytes_moved(self, symbols: Mapping[str, int], name: str | None = None) -> float:
         return self.total(symbols, [t.bytes_moved for n, t in self.arrays.items() if name in (None, n)])
 
-    def total(self, symbols: dict[str, int], per_iteration: list[sympy.Expr]) -> float:
+    def total(self, symbols: Mapping[str, int], per_iteration: list[sympy.Expr]) -> float:
         return float(symbolic.evaluate(sympy.Add(*per_iteration, 0) * self.iterations, symbol_values(symbols)))
 
 
@@ -243,7 +243,11 @@ def blocks_per_iteration(
     if leaked:
         raise ValueError(f"{name!r} is indexed by {list(index)}, not affine in {sorted(leaked)} together")
     # An array cannot contribute more new blocks per iteration than it has.
-    capacity = sympy.ceiling(sympy.Mul(*desc_shape) / block) if desc_shape else sympy.Integer(1)
+    capacity = (
+        sympy.ceiling(sympy.Mul(*(as_expr(extent) for extent in desc_shape)) / block)
+        if desc_shape
+        else sympy.Integer(1)
+    )
     return as_expr(sympy.Min(average, capacity))
 
 

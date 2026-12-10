@@ -19,8 +19,13 @@ Source: A. N. Ziogas et al., SC19, doi:10.1145/3295500.3357156,
 arXiv:1912.10024; relayout k10 without the producer nest.
 """
 
+from collections.abc import Callable
+
 import dace
 import numpy
+import numpy.typing as npt
+
+from relayout.corpus import Arrays, bind_run
 
 
 NA, NE = dace.symbol("NA"), dace.symbol("NE")
@@ -33,7 +38,7 @@ def omen_window(
     G: dace.complex128[NA, NE, M, M],
     D: dace.complex128[W, M, M],
     Sigma: dace.complex128[NA, NE - W, M, M],
-):
+) -> None:
     for a, eo, i, j, w, k in dace.map[0:NA, 0 : NE - W, 0:M, 0:M, 0:W, 0:M] @ dace.ScheduleType.Sequential:
         Sigma[a, eo, i, j] += G[a, eo + W - 1 - w, i, k] * D[w, k, j]
 
@@ -53,16 +58,14 @@ def oracle(G: numpy.ndarray, D: numpy.ndarray) -> dict[str, numpy.ndarray]:
 
 def make_inputs(na: int, ne: int, seed: int = 0) -> dict[str, numpy.ndarray]:
     rng = numpy.random.default_rng(seed)
-    cplx = lambda *s: (rng.random(s) + 1j * rng.random(s)).astype(numpy.complex128)
+
+    def cplx(*shape: int) -> npt.NDArray[numpy.complex128]:
+        return (rng.random(shape) + 1j * rng.random(shape)).astype(numpy.complex128)
+
     return {"G": cplx(na, ne, M, M), "D": cplx(W, M, M)}
 
 
-def run_closure(inputs: dict[str, numpy.ndarray], na: int, ne: int):
+def run_closure(inputs: Arrays, na: int, ne: int) -> Callable[[dace.SDFG], dict[str, npt.NDArray[numpy.generic]]]:
     """Fresh zeroed Sigma each call."""
-
-    def run(sdfg) -> dict[str, numpy.ndarray]:
-        Sigma = numpy.zeros((na, ne - W, M, M), dtype=numpy.complex128)
-        sdfg(G=inputs["G"].copy(), D=inputs["D"].copy(), Sigma=Sigma, NA=na, NE=ne)
-        return {"Sigma": Sigma}
-
-    return run
+    makers = {"Sigma": lambda: numpy.zeros((na, ne - W, M, M), dtype=numpy.complex128)}
+    return bind_run(inputs, makers, {"NA": na, "NE": ne})

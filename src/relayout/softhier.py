@@ -12,10 +12,11 @@ Only constant physical extents are mapped; a symbolic extent raises rather than 
 block boundary. The placement is a pure description: it does not move data or require Alloy.
 """
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 from dace import placement
 
+from relayout.expr import eval_index
 from relayout.layout import IndexMap
 
 __all__ = ["block_cyclic", "placement_for"]
@@ -34,11 +35,11 @@ def block_cyclic(extents: Sequence[int], axis: int, block: int, nodes: int) -> p
         raise ValueError(f"axis {axis} is outside the {len(extents)} physical dimensions")
     if block < 1 or nodes < 1:
         raise ValueError("block and nodes must be positive")
-    node_map = _node_lambda(axis, block, nodes, len(extents))
+    node_map = node_lambda(axis, block, nodes, len(extents))
     return placement.Placement(nodes, placement.SymbolicLambda(node_map))
 
 
-def _node_lambda(axis: int, block: int, nodes: int, ndim: int):
+def node_lambda(axis: int, block: int, nodes: int, ndim: int) -> Callable[..., int]:
     """A lambda with one named parameter per physical axis; ``SymbolicLambda`` traces its signature."""
     if ndim == 1:
         return lambda i0: (i0 // block) % nodes
@@ -61,8 +62,6 @@ def placement_for(index_map: IndexMap, axis: int, block: int = DEFAULT_BLOCK, no
     The physical extents come from :meth:`IndexMap.extents`; a non-constant extent is refused,
     because a block boundary that moves at runtime is not a static placement.
     """
-    from relayout.expr import eval_index
-
     extents: list[int] = []
     for extent in index_map.extents():
         try:

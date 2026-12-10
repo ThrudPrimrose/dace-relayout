@@ -225,7 +225,7 @@ def payload_bytes(state: SDFGState, node: nodes.Node, sdfg: dace.SDFG, symbols: 
         raise ValueError(f"{type(node).__name__} {node.label!r}: buffer {edge.data.data!r} is not an SDFG array")
     desc = sdfg.arrays[edge.data.data]
     count = float(symbolic.evaluate(subset.num_elements(), symbol_values(symbols)))
-    return count * desc.dtype.bytes
+    return count * float(desc.dtype.bytes)
 
 
 def sdfg_ledger(

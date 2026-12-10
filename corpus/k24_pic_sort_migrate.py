@@ -17,15 +17,20 @@ numpy ``pos[N]`` row-major vectors elementwise; the 2D AoSoA view Fortran
 ``P(V, N/V)`` mirrors numpy ``P[N/V, V]``.
 """
 
+from collections.abc import Callable
+
 import dace
 import numpy
+import numpy.typing as npt
+
+from relayout.corpus import Arrays, bind_run
 
 
 N, Cells = dace.symbol("N"), dace.symbol("Cells")
 
 
 @dace.program
-def pic_deposit(pos: dace.int64[N], w: dace.float64[N], grid: dace.float64[Cells]):
+def pic_deposit(pos: dace.int64[N], w: dace.float64[N], grid: dace.float64[Cells]) -> None:
     for i in dace.map[0:N] @ dace.ScheduleType.Sequential:
         grid[pos[i]] += w[i]
 
@@ -56,12 +61,6 @@ def make_inputs(n: int, cells: int, seed: int = 0) -> dict[str, numpy.ndarray]:
     return {"pos": pos, "w": w}
 
 
-def run_closure(inputs: dict[str, numpy.ndarray], n: int, cells: int):
+def run_closure(inputs: Arrays, n: int, cells: int) -> Callable[[dace.SDFG], dict[str, npt.NDArray[numpy.generic]]]:
     """Bind a fresh zeroed grid each call (deposit only; sorting/migration are host helpers)."""
-
-    def run(sdfg) -> dict[str, numpy.ndarray]:
-        grid = numpy.zeros(cells, dtype=numpy.float64)
-        sdfg(pos=inputs["pos"].copy(), w=inputs["w"].copy(), grid=grid, N=n, Cells=cells)
-        return {"grid": grid}
-
-    return run
+    return bind_run(inputs, {"grid": lambda: numpy.zeros(cells, dtype=numpy.float64)}, {"N": n, "Cells": cells})

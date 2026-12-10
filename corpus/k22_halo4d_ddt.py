@@ -17,15 +17,20 @@ when preserving contiguity. The reference below is row-major native with
 logical ``(x, y, z, t)`` indices; a Fortran caller reverses extents.
 """
 
+from collections.abc import Callable
+
 import dace
 import numpy
+import numpy.typing as npt
+
+from relayout.corpus import Arrays, bind_run
 
 
 Nx, Ny, Nz, Nt = (dace.symbol(s) for s in ("Nx", "Ny", "Nz", "Nt"))
 
 
 @dace.program
-def halo4d_step(psi: dace.complex128[Nx, Ny, Nz, Nt], out: dace.complex128[Nx, Ny, Nz, Nt]):
+def halo4d_step(psi: dace.complex128[Nx, Ny, Nz, Nt], out: dace.complex128[Nx, Ny, Nz, Nt]) -> None:
     for x, y, z, t in dace.map[0:Nx, 0:Ny, 0:Nz, 0:Nt] @ dace.ScheduleType.Sequential:
         xm = psi[x - 1 if x > 0 else Nx - 1, y, z, t]
         xp = psi[x + 1 if x < Nx - 1 else 0, y, z, t]
@@ -39,24 +44,6 @@ def halo4d_step(psi: dace.complex128[Nx, Ny, Nz, Nt], out: dace.complex128[Nx, N
 
 
 def oracle(psi: numpy.ndarray) -> dict[str, numpy.ndarray]:
-    out = numpy.empty_like(psi)
-    out[1:-1, 1:-1, 1:-1, 1:-1] = psi[1:-1, 1:-1, 1:-1, 1:-1] + 0.125 * (
-        psi[:-2, 1:-1, 1:-1, 1:-1]
-        + psi[2:, 1:-1, 1:-1, 1:-1]
-        + psi[1:-1, :-2, 1:-1, 1:-1]
-        + psi[1:-1, 2:, 1:-1, 1:-1]
-        + psi[1:-1, 1:-1, :-2, 1:-1]
-        + psi[1:-1, 1:-1, 2:, 1:-1]
-        + psi[1:-1, 1:-1, 1:-1, :-2]
-        + psi[1:-1, 1:-1, 1:-1, 2:]
-    )
-    # Periodic wrap for faces to match the dace program.
-    for axis in range(4):
-        src = [slice(None)] * 4
-        dst = [slice(None)] * 4
-        src[axis] = 0
-        dst[axis] = -1
-        # Recompute boundary via roll for exactness.
     rolled = sum(
         numpy.roll(psi, shift, axis)
         for shift, axis in [(1, 0), (-1, 0), (1, 1), (-1, 1), (1, 2), (-1, 2), (1, 3), (-1, 3)]
@@ -76,10 +63,8 @@ def make_inputs(nx: int, ny: int, nz: int, nt: int, seed: int = 0) -> dict[str, 
     return {"psi": psi}
 
 
-def run_closure(inputs: dict[str, numpy.ndarray], nx: int, ny: int, nz: int, nt: int):
-    def run(sdfg) -> dict[str, numpy.ndarray]:
-        out = numpy.zeros((nx, ny, nz, nt), dtype=numpy.complex128)
-        sdfg(psi=inputs["psi"].copy(), out=out, Nx=nx, Ny=ny, Nz=nz, Nt=nt)
-        return {"out": out}
-
-    return run
+def run_closure(
+    inputs: Arrays, nx: int, ny: int, nz: int, nt: int
+) -> Callable[[dace.SDFG], dict[str, npt.NDArray[numpy.generic]]]:
+    makers = {"out": lambda: numpy.zeros((nx, ny, nz, nt), dtype=numpy.complex128)}
+    return bind_run(inputs, makers, {"Nx": nx, "Ny": ny, "Nz": nz, "Nt": nt})

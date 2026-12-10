@@ -18,8 +18,13 @@ fastest) mirrors numpy ``q[nlev, nproma]`` row-major; the reference below
 is row-major native ``q[NC, NL]`` with identical logical ``(c, k)`` indices.
 """
 
+from collections.abc import Callable
+
 import dace
 import numpy
+import numpy.typing as npt
+
+from relayout.corpus import Arrays, bind_run
 
 
 NC, NE, NL = (dace.symbol(s) for s in ("NC", "NE", "NL"))
@@ -32,7 +37,7 @@ def tracer_step(
     weights: dace.float64[NC, NE],
     area: dace.float64[NC],
     out: dace.float64[NC, NL],
-):
+) -> None:
     for c, k in dace.map[0:NC, 0:NL] @ dace.ScheduleType.Sequential:
         acc = dace.float64(0)
         for e in range(NE):
@@ -55,21 +60,8 @@ def make_inputs(nc: int, ne: int, nl: int, seed: int = 0) -> dict[str, numpy.nda
     return {"q": q, "edge_vel": edge_vel, "weights": weights, "area": area}
 
 
-def run_closure(inputs: dict[str, numpy.ndarray], nc: int, ne: int, nl: int):
+def run_closure(
+    inputs: Arrays, nc: int, ne: int, nl: int
+) -> Callable[[dace.SDFG], dict[str, npt.NDArray[numpy.generic]]]:
     """Bind a fresh output each call."""
-
-    def run(sdfg) -> dict[str, numpy.ndarray]:
-        out = numpy.zeros((nc, nl), dtype=numpy.float64)
-        sdfg(
-            q=inputs["q"].copy(),
-            edge_vel=inputs["edge_vel"].copy(),
-            weights=inputs["weights"].copy(),
-            area=inputs["area"].copy(),
-            out=out,
-            NC=nc,
-            NE=ne,
-            NL=nl,
-        )
-        return {"out": out}
-
-    return run
+    return bind_run(inputs, {"out": lambda: numpy.zeros((nc, nl))}, {"NC": nc, "NE": ne, "NL": nl})

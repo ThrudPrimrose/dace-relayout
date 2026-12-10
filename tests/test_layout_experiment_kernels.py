@@ -32,7 +32,7 @@ def fortran_mirror(array: numpy.ndarray) -> numpy.ndarray:
     return numpy.transpose(numpy.asfortranarray(numpy.transpose(array, reversed_axes)), reversed_axes)
 
 
-def test_k19_independent_batched_gemm():
+def test_k19_independent_batched_gemm() -> None:
     inputs = k19_omen_batched_gemm.make_inputs(3, 4, seed=0)
     got = k19_omen_batched_gemm.oracle(inputs["Gb"], inputs["Hb"])["out"]
     expected = numpy.stack(
@@ -50,7 +50,7 @@ def test_k19_independent_batched_gemm():
     numpy.testing.assert_array_equal(fortran_mirror(inputs["Gb"]), inputs["Gb"])
 
 
-def test_k20_independent_window():
+def test_k20_independent_window() -> None:
     inputs = k20_omen_window.make_inputs(2, 6, seed=1)
     got = k20_omen_window.oracle(inputs["G"], inputs["D"])["Sigma"]
     na, ne = inputs["G"].shape[0], inputs["G"].shape[1]
@@ -66,7 +66,7 @@ def test_k20_independent_window():
     numpy.testing.assert_array_equal(fortran_mirror(inputs["G"]), inputs["G"])
 
 
-def test_k21_independent_redistribute():
+def test_k21_independent_redistribute() -> None:
     inputs = k21_omen_redistribute.make_inputs(2, 3, 2, 2, seed=2)
     got = k21_omen_redistribute.oracle(inputs["Gl_all"])["Gk_all"]
     ranks, kd_total, nel, na = inputs["Gl_all"].shape
@@ -82,7 +82,7 @@ def test_k21_independent_redistribute():
     numpy.testing.assert_array_equal(fortran_mirror(inputs["Gl_all"]), inputs["Gl_all"])
 
 
-def test_k22_independent_halo4d():
+def test_k22_independent_halo4d() -> None:
     inputs = k22_halo4d_ddt.make_inputs(3, 3, 3, 3, seed=3)
     got = k22_halo4d_ddt.oracle(inputs["psi"])["out"]
     psi = inputs["psi"]
@@ -106,7 +106,7 @@ def test_k22_independent_halo4d():
     numpy.testing.assert_array_equal(fortran_mirror(psi), psi)
 
 
-def test_k23_independent_fft3d():
+def test_k23_independent_fft3d() -> None:
     inputs = k23_fft3d_reshape.make_inputs(4, 4, 4, seed=4)
     got = k23_fft3d_reshape.oracle(inputs["A"])["F"]
     expected = numpy.zeros_like(got)
@@ -126,7 +126,7 @@ def test_k23_independent_fft3d():
     assert sum(slab.size for slab in slabs) == inputs["A"].size
 
 
-def test_k24_independent_pic():
+def test_k24_independent_pic() -> None:
     inputs = k24_pic_sort_migrate.make_inputs(10, 4, seed=5)
     got = k24_pic_sort_migrate.oracle(inputs["pos"], inputs["w"], 4)["grid"]
     expected = numpy.zeros(4)
@@ -138,7 +138,7 @@ def test_k24_independent_pic():
     numpy.testing.assert_array_equal(fortran_mirror(inputs["w"]), inputs["w"])
 
 
-def test_k25_independent_spmm():
+def test_k25_independent_spmm() -> None:
     inputs = k25_sparse_tc_dist_spmm.make_inputs(6, 5, 0.4, 3, seed=6)
     got = k25_sparse_tc_dist_spmm.oracle(inputs["row_ptr"], inputs["col_idx"], inputs["values"], inputs["X"])["C"]
     dense = numpy.zeros((6, 5))
@@ -150,7 +150,7 @@ def test_k25_independent_spmm():
     numpy.testing.assert_array_equal(fortran_mirror(inputs["X"]), inputs["X"])
 
 
-def test_k26_independent_moe():
+def test_k26_independent_moe() -> None:
     inputs = k26_moe_permute_a2a.make_inputs(12, 4, 3, seed=7)
     got = k26_moe_permute_a2a.oracle(inputs["tok"], inputs["route"], 3)
     order = got["order"]
@@ -162,7 +162,7 @@ def test_k26_independent_moe():
     numpy.testing.assert_array_equal(fortran_mirror(inputs["tok"]), inputs["tok"])
 
 
-def test_e7_independent_ecrad():
+def test_e7_independent_ecrad() -> None:
     inputs = e7_ecrad_subblock.make_inputs(4, 3, 6, seed=8)
     got = e7_ecrad_subblock.oracle(inputs["trans"], inputs["src"])["flux"]
     expected = numpy.zeros_like(got)
@@ -176,7 +176,7 @@ def test_e7_independent_ecrad():
     numpy.testing.assert_array_equal(fortran_mirror(inputs["src"]), inputs["src"])
 
 
-def test_e8_independent_tracer():
+def test_e8_independent_tracer() -> None:
     inputs = e8_tracer_advection.make_inputs(5, 3, 4, seed=9)
     got = e8_tracer_advection.oracle(inputs["q"], inputs["edge_vel"], inputs["weights"], inputs["area"])["out"]
     expected = numpy.zeros_like(got)
@@ -188,7 +188,7 @@ def test_e8_independent_tracer():
     numpy.testing.assert_array_equal(fortran_mirror(inputs["q"]), inputs["q"])
 
 
-def test_e9_independent_evp():
+def test_e9_independent_evp() -> None:
     inputs = e9_evp_subcycle.make_inputs(6, 2, seed=10)
     got = e9_evp_subcycle.oracle(inputs["u"], inputs["wind"], inputs["mass"], inputs["neigh"], 3)["u"]
     current = inputs["u"].copy()

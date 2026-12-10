@@ -18,8 +18,13 @@ fastest) mirrors numpy ``flux[ncol, nlev, ng]`` row-major (``ng`` fastest).
 Logical ``(jg, jk, c)`` indices are identical.
 """
 
+from collections.abc import Callable
+
 import dace
 import numpy
+import numpy.typing as npt
+
+from relayout.corpus import Arrays, bind_run
 
 
 Ng, Nlev, Ncol = (dace.symbol(s) for s in ("Ng", "Nlev", "Ncol"))
@@ -30,7 +35,7 @@ def ecrad_flux(
     trans: dace.float64[Ng, Nlev],
     src: dace.float64[Ng, Nlev, Ncol],
     flux: dace.float64[Ng, Nlev, Ncol],
-):
+) -> None:
     for g, k, c in dace.map[0:Ng, 0:Nlev, 0:Ncol] @ dace.ScheduleType.Sequential:
         flux[g, k, c] = trans[g, k] * src[g, k, c]
 
@@ -55,12 +60,8 @@ def make_inputs(ng: int, nlev: int, ncol: int, seed: int = 0) -> dict[str, numpy
     return {"trans": trans, "src": src}
 
 
-def run_closure(inputs: dict[str, numpy.ndarray], ng: int, nlev: int, ncol: int):
+def run_closure(
+    inputs: Arrays, ng: int, nlev: int, ncol: int
+) -> Callable[[dace.SDFG], dict[str, npt.NDArray[numpy.generic]]]:
     """Bind a fresh zeroed flux each call."""
-
-    def run(sdfg) -> dict[str, numpy.ndarray]:
-        flux = numpy.zeros((ng, nlev, ncol), dtype=numpy.float64)
-        sdfg(trans=inputs["trans"].copy(), src=inputs["src"].copy(), flux=flux, Ng=ng, Nlev=nlev, Ncol=ncol)
-        return {"flux": flux}
-
-    return run
+    return bind_run(inputs, {"flux": lambda: numpy.zeros((ng, nlev, ncol))}, {"Ng": ng, "Nlev": nlev, "Ncol": ncol})

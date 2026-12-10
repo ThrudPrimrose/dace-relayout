@@ -37,7 +37,7 @@ P, Nkzl, NEl, NA = (dace.symbol(s, dtype=dace.int64, positive=True) for s in ("P
 def redist_pack(
     Gl: dace.complex128[P * Nkzl, NEl, NA],
     send: dace.complex128[P, Nkzl, NEl, NA],
-):
+) -> None:
     for d, kl, el, a in dace.map[0:P, 0:Nkzl, 0:NEl, 0:NA] @ dace.ScheduleType.Sequential:
         send[d, kl, el, a] = Gl[d * Nkzl + kl, el, a]
 
@@ -46,7 +46,7 @@ def redist_pack(
 def redist_unpack(
     recv: dace.complex128[P, Nkzl, NEl, NA],
     Gk: dace.complex128[Nkzl, P * NEl, NA],
-):
+) -> None:
     for s, kl, el, a in dace.map[0:P, 0:Nkzl, 0:NEl, 0:NA] @ dace.ScheduleType.Sequential:
         Gk[kl, s * NEl + el, a] = recv[s, kl, el, a]
 
