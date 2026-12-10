@@ -98,6 +98,8 @@ def check_result(operation: str, comm: MPI.Comm, send: np.ndarray, receive: np.n
     sees its own source buffer).
     """
     rank, ranks = comm.Get_rank(), comm.Get_size()
+    if operation not in OPERATIONS:
+        raise ValueError(f"unknown MPI operation {operation!r}")
     valid = True
     if operation == "pingpong":
         expected = 1 if rank == 0 else 0
