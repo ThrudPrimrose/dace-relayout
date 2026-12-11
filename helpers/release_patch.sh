@@ -10,6 +10,8 @@
 #   helpers/release_patch.sh --dry-run  # print the plan and build + check the current tree; change nothing
 #   helpers/release_patch.sh --github-only  # everything but the PyPI upload: the GitHub release carries the dists (no
 #                                       # TWINE_* needed); the next run without it first uploads exactly those to PyPI
+#   helpers/release_patch.sh --without-green-ci  # release without the CI check (CI down); test locally first
+#   helpers/release_patch.sh --minor    # minor release vX.Y.Z -> vX.(Y+1).0; combines with any flag above
 # Needs gh (authenticated), uv, and for the upload TWINE_USER and TWINE_TOKEN in the environment (never in a file).
 # The same script lives in dace-relayout, dace-alloy, dace-fortran, tactics and fp-arena; keep the copies identical.
 set -euo pipefail
@@ -18,12 +20,17 @@ die() { echo "release_patch.sh: $*" >&2; exit 1; }
 cd "$(git -C "$(dirname -- "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
 dry=0
 github_only=0
-case "${1:-}" in
-    --dry-run) dry=1 ;;
-    --github-only) github_only=1 ;;
-    "") ;;
-    *) echo "usage: $0 [--dry-run | --github-only]" >&2; exit 2 ;;
-esac
+skip_ci=0
+minor=0
+for arg in "$@"; do
+    case "${arg}" in
+        --dry-run) dry=1 ;;
+        --github-only) github_only=1 ;;
+        --without-green-ci) skip_ci=1 ;;
+        --minor) minor=1 ;;
+        *) echo "usage: $0 [--minor] [--dry-run | --github-only | --without-green-ci]" >&2; exit 2 ;;
+    esac
+done
 
 [[ "$(git branch --show-current)" == main ]] || die "not on main"
 [[ -z "$(git status --porcelain)" ]] || die "the working tree has uncommitted changes"
@@ -121,7 +128,11 @@ upload() { TWINE_USERNAME="${TWINE_USER}" TWINE_PASSWORD="${TWINE_TOKEN}" uvx tw
 name="$(project name)"
 old="$(project version)"
 [[ "${old}" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || die "version '${old}' is not X.Y.Z"
-new="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 1))"
+if ((minor)); then
+    new="${BASH_REMATCH[1]}.$((BASH_REMATCH[2] + 1)).0"
+else
+    new="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 1))"
+fi
 tag="v${new}"
 # A release made with --github-only reaches PyPI on the next run without it: exactly the dists its GitHub release
 # carries, before anything new is released.
@@ -140,12 +151,16 @@ git rev-parse -q --verify "refs/tags/v${old}" >/dev/null || die "no tag v${old} 
 commits="$(git log --no-merges --format='- %s (%h)' "v${old}..HEAD")"
 [[ -n "${commits}" ]] || { echo "${name}: no commits since v${old}, nothing to release"; exit 0; }
 
-# Only a commit every workflow passed on is released.
+# Only a commit every workflow passed on is released, unless --without-green-ci.
+if ((skip_ci)); then
+    echo "WARNING: releasing ${head:0:9} without checking CI" >&2
+else
 runs="$(gh run list -R "${slug}" -c "${head}" -L 100 --json workflowName,status,conclusion)"
 [[ "$(jq length <<<"${runs}")" -gt 0 ]] || die "no CI run on ${head:0:9}"
 open="$(jq -r '.[] | select(.status != "completed" or (.conclusion != "success" and .conclusion != "skipped"))
     | "  \(.workflowName): \(.status) \(.conclusion)"' <<<"${runs}")"
 [[ -z "${open}" ]] || die "CI on ${head:0:9} is not green:"$'\n'"${open}"
+fi
 
 echo "=== ${name} ${old} -> ${new} (${slug}, main ${head:0:9}) ==="
 echo "${commits}"

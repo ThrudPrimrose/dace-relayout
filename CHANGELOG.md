@@ -1,7 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-11)
 
+- `lower_with_layout` returns each laid-out array's ownership and rank-local `IndexMap` (`LoweredArray`): local permutation, padding and ragged cuts need no row-major check, and composing shuffle, zip or unzip with ownership is refused by name. An unzip after a cast splits the cast working array, not the input buffer
+- `relayout.softhier.placement_for`: a block-cyclic `dace.placement.Placement` of a laid-out array over SoftHier HBM nodes (symbolic extents are refused)
+- `relayout.search.ledger`: a per-state SDFG cost ledger. Nested SDFGs are counted recursively, write-conflict memlets charge their other subset, and a state with scalar code but no top-level map nest is reported unmodeled (strict mode raises instead of reporting zero)
+- Corpus and examples: K1-K7 layout isolates, an ICON-inspired halo exchange (single-rank oracle, connectivity-derived peers and send/receive indices), a typed three-entity halo stencil, and initial ICON, OMEN and MPI-model experiments
 - Strict mypy and pyright (standard) over `src/` and `tests/` in `pyproject.toml`, pre-commit and CI; the package ships `py.typed`; `relayout.ops` exports `Bit`, and its `Annotated` field aliases (`ArrayName`, `Dim`, ...) are types only, no longer called
 
 ## 0.1.2 (2026-11-23)
