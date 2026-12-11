@@ -177,7 +177,7 @@ sdist = { url = "https://files.pythonhosted.org/packages/07/08/e02a771ee94c47f5b
 
 [[package]]
 name = "dace-extended"
-version = "1.0.0"
+version = "1.0.8"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "astunparse" },
@@ -201,15 +201,15 @@ dependencies = [
     { name = "typing-extensions" },
     { name = "z3-solver" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/19/77/f5d22bea269bd9dbff5f26a695ec796156c35c16a7ac0086c64a5c940e09/dace_extended-1.0.0.tar.gz", hash = "sha256:e400ccd5211ec3656e3604cd5dd4895bf9d8447041a6740b949a889093784119", size = 9173389, upload-time = "2026-11-23T16:19:30.534Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/89/98/e4021b2b4a1d6e835b746bf939fe65d80cbf40fe072dd4e3c140aadaf6f8/dace_extended-1.0.8.tar.gz", hash = "sha256:f024306e9309885973d9feac06935bd3c305aae401c33c97be4edbcdc2f192e7", size = 9658429, upload-time = "2026-12-03T20:09:16.043Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/03/41/8a456422f5dc378e6d3355a1251b9c922513d9e5a341f7d65ee3e27f52fc/dace_extended-1.0.0-py3-none-any.whl", hash = "sha256:5b230e739575de45a046da881ebd458090ce098e1218655a1699ef1b6a58381a", size = 10068641, upload-time = "2026-11-23T16:19:27.675Z" },
+    { url = "https://files.pythonhosted.org/packages/99/57/58a361d80bec5509403f6d4ef38f1715246dfe2a9e9655eb7ad669943f33/dace_extended-1.0.8-py3-none-any.whl", hash = "sha256:5da043d95ccbaa20e839d17a49142332d509f82622633c0228e5044f2751e1e2", size = 10608217, upload-time = "2026-12-03T20:09:13.308Z" },
 ]
 
 [[package]]
 name = "dace-fortran"
-version = "1.0.0"
-source = { git = "https://github.com/spcl/dace-fortran.git?branch=main#a65937ea39a4869b8bf9c3a28736252ed98a365e" }
+version = "1.4.3"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "dace", marker = "sys_platform == 'never'" },
     { name = "fparser" },
@@ -217,10 +217,14 @@ dependencies = [
     { name = "networkx" },
     { name = "numpy" },
 ]
+sdist = { url = "https://files.pythonhosted.org/packages/7a/b1/4f12cc378659eba63fd4a091435c8ed5cc10dad87bd58fbf5edd86bd3612/dace_fortran-1.4.3.tar.gz", hash = "sha256:f45e520026caeb4ee4a21c430c5647777751b73356617ca7935d96b114c66f89", size = 1026311, upload-time = "2026-12-03T19:29:43.989Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/d3/f3/91ab34799d99eb0b60090d21d988fb0eff14caa06b9bd130880409ce7942/dace_fortran-1.4.3-py3-none-any.whl", hash = "sha256:cfd85f4881c9bc3d07f21a5db50de5ccf11850f978b85ca3a72fe8d769c30d0d", size = 1083417, upload-time = "2026-12-03T19:29:42.524Z" },
+]
 
 [[package]]
 name = "dace-relayout"
-version = "0.1.2"
+version = "0.2.0"
 source = { editable = "." }
 dependencies = [
     { name = "dace-extended" },
@@ -255,7 +259,7 @@ fparena = [
 
 [package.metadata]
 requires-dist = [
-    { name = "dace-extended", specifier = ">=1.0.0" },
+    { name = "dace-extended", specifier = ">=1.0.8" },
     { name = "islpy" },
     { name = "mpi4py", marker = "extra == 'mpi'" },
     { name = "numpy", specifier = ">=2.3.2" },
@@ -275,10 +279,10 @@ dev = [
     { name = "ruff" },
 ]
 fortran = [
-    { name = "dace-fortran", git = "https://github.com/spcl/dace-fortran.git?branch=main" },
+    { name = "dace-fortran" },
     { name = "nanobind" },
 ]
-fparena = [{ name = "fp-arena", specifier = ">=0.1.0" }]
+fparena = [{ name = "fp-arena", specifier = ">=0.2.0" }]
 
 [[package]]
 name = "dill"
@@ -318,7 +322,7 @@ wheels = [
 
 [[package]]
 name = "fp-arena"
-version = "0.1.0"
+version = "0.2.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "numpy" },
@@ -326,9 +330,9 @@ dependencies = [
     { name = "scipy" },
     { name = "tqdm" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/4f/5d/b44dfb01a392d4dd45f7d446a25f344d1de54adf9ec1141872c2d82fec4e/fp_arena-0.1.0.tar.gz", hash = "sha256:30b8a5200073f6f27e7bf07908e6af099951c23e027bfe8e107440ad25200948", size = 132963, upload-time = "2026-11-23T17:06:05.101Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/46/c8/ad36f3049d50d52f6c077360e5adf5a189d3b2db11babffa9731fb009277/fp_arena-0.2.0.tar.gz", hash = "sha256:48b63d8718be7163db1a2312f2aa08c71149df36759d56fe68c8db26d947bb2a", size = 172824, upload-time = "2026-12-11T14:25:41.873Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/43/88/6b180ff115ff99853d42a8c82138ab928d4171e45a1cea44b8f5f73d29fa/fp_arena-0.1.0-py3-none-any.whl", hash = "sha256:e7f0ac9de81c6aed6fe13c1e6c610ca8fdc9e293af7de7304c3380c8fbea1937", size = 114171, upload-time = "2026-11-23T17:06:03.896Z" },
+    { url = "https://files.pythonhosted.org/packages/31/79/ac155143f71b680fd47bd2d742c99b2aea15e476c9f778dda09e4f3427f0/fp_arena-0.2.0-py3-none-any.whl", hash = "sha256:049402c5592c1fa670c5f54be5e84d466b858a7a05235dc920bde0402bbec840", size = 138315, upload-time = "2026-12-11T14:25:40.688Z" },
 ]
 
 [[package]]

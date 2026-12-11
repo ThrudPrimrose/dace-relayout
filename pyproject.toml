@@ -6,7 +6,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "dace-relayout"
-version = "0.1.2"
+version = "0.2.0"
 description = "Layout transformation sequences on SDFGs: GPU linear layouts and distributed (MPI, NCCL/RCCL) data movement"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -17,7 +17,7 @@ authors = [{ name = "Yakup Budanaz", email = "budanaz.yakup@gmail.com" }]
 # and kernels need DaCe extended, published as dace-extended (import dace). hpcagent-bench depends on relayout, so
 # relayout never depends on it.
 dependencies = [
-    "dace-extended>=1.0.0",
+    "dace-extended>=1.0.8",
     "numpy>=2.3.2",
     "pydantic>=2",
     "islpy",
@@ -39,11 +39,10 @@ dev = ["pytest", "pytest-timeout", "ruff", "pre-commit", "ml-dtypes", "mypy", "p
 # testing group.
 fortran = ["dace-fortran", "nanobind"]
 # SDFG casts (apply_requests): FP-Arena's floating-point type transformation.
-fparena = ["fp-arena>=0.1.0"]
+fparena = ["fp-arena>=0.2.0"]
 
 [tool.uv.sources]
 # dace-extended and FP-Arena resolve from PyPI, the releases pip installs; dace-fortran has no release.
-dace-fortran = { git = "https://github.com/spcl/dace-fortran.git", branch = "main" }
 
 [tool.uv]
 # dace-fortran names plain `dace`, which would install upstream DaCe into the same dace/ folder as dace-extended:
