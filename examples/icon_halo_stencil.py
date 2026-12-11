@@ -236,7 +236,7 @@ def check_steps(comm: MPI.Comm, problem: LocalProblem, kinds: list[str], steps: 
                 },
             )
             fields = make_fields(logical_problem, kind)
-            _, received = synchronize(comm, fields)
+            received = synchronize(comm, fields)[1]
             for name, field in fields.items():
                 for peer, message in received[name].items():
                     ids = field.part.receive_identifiers[peer, : message.shape[0]]

@@ -42,7 +42,7 @@ class Mesh:
 
 @dataclass(frozen=True, slots=True)
 class EntityPartition:
-    """One entity type's owned-plus-halo indexing and deduplicated Alltoall messages."""
+    """One entity type's owned-plus-halo indexing and deduplicated point-to-point messages."""
 
     owned: npt.NDArray[np.int64]
     extended: npt.NDArray[np.int64]
