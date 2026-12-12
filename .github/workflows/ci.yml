@@ -21,7 +21,7 @@ jobs:
           python-version: "3.14"
       # DaCe builds through CMake + Ninja.
       - run: sudo apt-get update && sudo apt-get install -y ninja-build
-      - run: uv sync --locked --group fparena
+      - run: uv sync --locked --group dev
       # mypy and pyright run as their own steps below
       - run: uv run --no-sync pre-commit run --all-files
         env:
