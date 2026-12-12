@@ -8,17 +8,6 @@ communication experiments build on. Each driver prints a Markdown summary and wr
 with the raw repetitions; driver JSON records carry `"kind": "measured"` or `"kind": "fitted"`.
 The analysis and measurement protocol are in [docs/initial_experiments.md](../../docs/initial_experiments.md).
 
-## ICON velocity tendencies: layout x precision
-
-```bash
-python examples/initial_experiments/icon_vt_layout_precision.py --target cpu   # validate, no GPU
-python examples/initial_experiments/icon_vt_layout_precision.py --target gpu --out icon_vt.json
-```
-
-Compares `klon`, `klev`, and `vn-klev` at fp64/fp32/fp16. Every point is checked against the numpy oracle
-before it is timed. The GPU path lowers through FP-Arena (install the `fparena` group); CPU timings are only
-a smoke test.
-
 ## OMEN: transpose before communication
 
 ```bash
@@ -68,8 +57,8 @@ entries and wire bytes. It is a control, not an ICON application result (sources
 The pure tests run without MPI:
 
 ```bash
-pytest -q tests/test_icon_vt_layout.py tests/test_mpi_cost_models.py tests/test_icon_halo_exchange.py \
-    tests/test_omen_transpose.py tests/test_icon_cell_exchange.py
+pytest -q tests/test_mpi_cost_models.py tests/test_icon_halo_exchange.py tests/test_omen_transpose.py \
+    tests/test_icon_cell_exchange.py
 ```
 
 The MPI tests need two ranks (the pure sizing tests in `test_mpi_microbenchmarks.py` also run

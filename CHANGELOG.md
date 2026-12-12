@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- The SDFG cast is injected: `apply_requests` takes an optional keyword-only `cast` callback
+  (`SdfgCast = Callable[[dace.SDFG, str, Precision, bool], str]`) instead of calling FP-Arena itself; a
+  request containing `cast` without a callback is refused before any request operation mutates the SDFG.
+  The `fparena` checkout group, the FP-Arena typing override, the FP-Arena-backed examples
+  (`icon_vt_layout_precision.py`, `zekin_staging`) and their numerical tests are gone; the relocated
+  cast adapter is tactics' now. An `outer_rank` on `zip_arrays` / `zip_struct` fuses a block record
+  (a `ContainerArray` of `Structure`) that `unzip_array` splits into independent arrays.
+
 ## 0.2.0 (2026-12-11)
 
 - `lower_with_layout` returns each laid-out array's ownership and rank-local `IndexMap` (`LoweredArray`): local permutation, padding and ragged cuts need no row-major check, and composing shuffle, zip or unzip with ownership is refused by name. An unzip after a cast splits the cast working array, not the input buffer
@@ -10,7 +20,8 @@
 
 ## 0.1.2 (2026-11-23)
 
-- fortran and fparena are checkout groups, not published extras: dace-fortran and FP-Arena are not on PyPI, so an extra naming them could resolve to whatever someone registers there (39f662f)
+- fortran is a checkout group, not a published extra: dace-fortran is not on PyPI, so an extra naming it
+  could resolve to whatever someone registers there (39f662f)
 
 ## 0.1.1 (2026-11-23)
 
@@ -33,5 +44,5 @@ The first release, published on PyPI as `dace-relayout` (import `relayout`).
 - **Corpus.** Reference kernels from stream, transpose and sparse kernels to ICON, CLOUDSC and OMEN (`relayout.corpus`),
   with an OMEN quickstart (`examples/omen_quickstart.py`).
 - **Python.** 3.12 and later, no upper bound. DaCe follows the `extended` branch, installed from GitHub (see the
-  README); the `fortran` and `fparena` extras need a checkout.
+  README); the `fortran` extra needs a checkout.
 - **License.** GPL-3.0-or-later.

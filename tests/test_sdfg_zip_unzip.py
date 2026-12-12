@@ -2,22 +2,32 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Zip and unzip on SDFGs, each the other's inverse: arrays of one element type are stacked along a new
 dimension of one array (last: AoS, first: SoA, or a layout places it), reductions into a zipped field keep
-accumulating, and an array of a small constant extent unzips into one array per index."""
+accumulating, an array of a small constant extent unzips into one array per index, and an outer rank zips a
+block record (one array member per source with a shape suffix beyond the common outer shape, one scalar member
+per source without one) that a later unzip splits into independent arrays."""
+
+import os
+import subprocess
+import sys
 
 import numpy as np
 import pytest
 
 import dace
+from dace.properties import CodeBlock
 from tests.conftest import variant
 from relayout.passes.sdfg.apply_requests import apply_requests
+from relayout.passes.sdfg.common import LayoutError
 from relayout.passes.sdfg.relayout_array import relayout_array
 from relayout.passes.sdfg.unzip_array import unzip_array
 from relayout.passes.sdfg.zip_arrays import zip_arrays
-from relayout.ops import ArraySpec, Permute, run
+from relayout.ops import ArraySpec, Block, Permute, run
 from relayout.requests import parse_requests
 
 N = dace.symbol("N")
+M = dace.symbol("M")
 KRED = 5
+BZ, BY, BX, Z, Y, X = (dace.symbol(s) for s in ("BZ", "BY", "BX", "Z", "Y", "X"))
 
 
 @dace.program
@@ -74,49 +84,6 @@ def test_arrays_of_different_element_types_zip_into_a_struct() -> None:
     sdfg(A=a.copy(), B=got_b, C=c, N=4)
     np.testing.assert_allclose(c, want_c)
     np.testing.assert_allclose(got_b, 2.0 * want_c)
-
-
-def test_a_cast_before_a_zip_makes_a_struct_of_the_cast_types() -> None:
-    pytest.importorskip("fp_arena")
-    request = parse_requests(
-        {
-            "operations": [
-                {"action": "cast", "array": "A", "to": "fp32"},
-                {"action": "zip", "arrays": ["A", "B"], "into": "Z"},
-            ]
-        }
-    )
-    sdfg = madd.to_sdfg(simplify=True)
-    variant(sdfg, "cast_zip")
-    apply_requests(sdfg, request)
-    members = dict(sdfg.arrays["Z"].dtype.fields)
-    assert list(members.values()) == [dace.float32, dace.float64]
-    a, b = np.random.default_rng(10).random((2, 4, 4))
-    c = np.zeros((4, 4))
-    sdfg(A=a.copy(), B=b.copy(), C=c, N=4)
-    np.testing.assert_allclose(c, 0.5 * (a.astype(np.float32) + b), rtol=1e-6)
-
-
-def test_a_cast_before_an_unzip_splits_the_cast_working_array() -> None:
-    """A cast argument's working copy, not its original input buffer, is the array an unzip splits."""
-    pytest.importorskip("fp_arena")
-    request = parse_requests(
-        {
-            "operations": [
-                {"action": "cast", "array": "q", "to": "fp32"},
-                {"action": "unzip", "array": "q", "into": ["q_rain", "q_ice", "q_snow"], "dim": 0},
-            ]
-        }
-    )
-    sdfg = species_sum.to_sdfg(simplify=True)
-    variant(sdfg, "cast_unzip")
-    assert apply_requests(sdfg, request) == {}
-    assert all(sdfg.arrays[name].dtype == dace.float32 for name in ("q_rain", "q_ice", "q_snow"))
-    q = np.random.default_rng(22).random((NCLV, 5))
-    out = np.zeros(5)
-    sdfg(q=q.copy(), out=out, N=5)
-    cast = q.astype(np.float32)
-    np.testing.assert_allclose(out, cast[0] + 2 * cast[1] + 3 * cast[2], rtol=1e-6)
 
 
 def test_a_reduction_into_zipped_fields_keeps_accumulating() -> None:
@@ -238,14 +205,589 @@ def test_a_data_dependent_write_stores_into_the_part_it_names() -> None:
     np.testing.assert_allclose(q, np.stack([np.zeros(5), 2 * x, np.zeros(5)]))
 
 
+def blocked_add() -> dace.SDFG:
+    """values, one int32 tile per block, and scale, one float64 scalar per block, added into out."""
+    sdfg = dace.SDFG("blocked_add")
+    sdfg.add_array("values", [BZ, BY, BX, Z, Y, X], dace.int32)
+    sdfg.add_array("scale", [BZ, BY, BX], dace.float64)
+    sdfg.add_array("out", [BZ, BY, BX, Z, Y, X], dace.float64)
+    state = sdfg.add_state("add")
+    entry, exit_ = state.add_map("add", {"bz": "0:BZ", "by": "0:BY", "bx": "0:BX", "z": "0:Z", "y": "0:Y", "x": "0:X"})
+    tasklet = state.add_tasklet("add", {"__v", "__s"}, {"__o"}, "__o = __v + __s")
+    state.add_memlet_path(
+        state.add_read("values"), entry, tasklet, dst_conn="__v", memlet=dace.Memlet("values[bz, by, bx, z, y, x]")
+    )
+    state.add_memlet_path(
+        state.add_read("scale"), entry, tasklet, dst_conn="__s", memlet=dace.Memlet("scale[bz, by, bx]")
+    )
+    state.add_memlet_path(
+        tasklet, exit_, state.add_write("out"), src_conn="__o", memlet=dace.Memlet("out[bz, by, bx, z, y, x]")
+    )
+    return sdfg
+
+
+def test_a_block_record_zips_and_unzips_into_independent_arrays() -> None:
+    """One record per block: values keeps its tile as an array member of the record, scale stays one
+    scalar member per block (not one scalar per value), and the unzip splits the record into independent
+    arrays of exactly the common outer shape plus the member's own, the outer shape alone for the scalar.
+    Adjacent blocks carry different scalars, and one scalar is shared by the whole tile of values in its
+    block. The record is eliminated before code generation; no whole record is read or written."""
+    sdfg = blocked_add()
+    zip_arrays(sdfg, ["values", "scale"], "records", outer_rank=3)
+    record = sdfg.arrays["records"]
+    assert isinstance(record, dace.data.ContainerArray) and isinstance(record.stype, dace.data.Structure)
+    assert [str(s) for s in record.shape] == ["BZ", "BY", "BX"]  # one record per block element
+    members = record.stype.members
+    assert list(members) == ["values", "scale"]  # one member per source, named after it
+    assert isinstance(members["values"], dace.data.Array) and members["values"].dtype == dace.int32
+    assert [str(s) for s in members["values"].shape] == ["Z", "Y", "X"]  # the tile, the suffix beyond the outer rank
+    assert isinstance(members["scale"], dace.data.Scalar) and members["scale"].dtype == dace.float64
+    assert "values" in sdfg.arrays and "scale" in sdfg.arrays  # arguments keep their descriptors
+    sdfg.validate()
+    unzip_array(sdfg, "records", ["values_soa", "scale_soa"])
+    assert "records" not in sdfg.arrays  # the record is eliminated before code generation
+    assert [str(s) for s in sdfg.arrays["values_soa"].shape] == ["BZ", "BY", "BX", "Z", "Y", "X"]  # grid + tile
+    assert [str(s) for s in sdfg.arrays["scale_soa"].shape] == ["BZ", "BY", "BX"]  # the grid alone
+    for state in sdfg.states():  # no view of the record, no whole-record tasklet access
+        assert all(node.data != "records" for node in state.data_nodes())
+        for node in state.nodes():
+            if isinstance(node, dace.nodes.Tasklet):
+                assert "records" not in node.code.as_string
+    sdfg.validate()
+    bz, by, bx, z, y, x = 2, 3, 4, 5, 6, 7
+    values = np.arange(bz * by * bx * z * y * x, dtype=np.int32).reshape(bz, by, bx, z, y, x)
+    scale = np.arange(bz * by * bx, dtype=np.float64).reshape(bz, by, bx)  # adjacent blocks differ
+    out = np.zeros((bz, by, bx, z, y, x))
+    sdfg(values=values.copy(), scale=scale.copy(), out=out, BZ=bz, BY=by, BX=bx, Z=z, Y=y, X=x)
+    np.testing.assert_allclose(out, values + scale[..., None, None, None])
+
+
+def flat_pointwise() -> dace.SDFG:
+    """B[i] = A[i] * 0.5 over one flat map of N points: the minimal read-one-array, write-one-array
+    program the composed-lane regressions tile, zip and unzip."""
+    sdfg = dace.SDFG("flat_pointwise")
+    sdfg.add_symbol("N", dace.int64)
+    sdfg.add_array("A", (N,), dace.float64)
+    sdfg.add_array("B", (N,), dace.float64)
+    state = sdfg.add_state("compute")
+    entry, exit_ = state.add_map("points", {"i": "0:N"})
+    tasklet = state.add_tasklet("scale", {"inp"}, {"out"}, "out = inp * 0.5")
+    entry.add_in_connector("IN_A")
+    entry.add_out_connector("OUT_A")
+    exit_.add_in_connector("IN_B")
+    exit_.add_out_connector("OUT_B")
+    state.add_edge(state.add_read("A"), None, entry, "IN_A", dace.Memlet("A[0:N]"))
+    state.add_edge(entry, "OUT_A", tasklet, "inp", dace.Memlet("A[i]"))
+    state.add_edge(tasklet, "out", exit_, "IN_B", dace.Memlet("B[i]"))
+    state.add_edge(exit_, "OUT_B", state.add_write("B"), None, dace.Memlet("B[0:N]"))
+    sdfg.validate()
+    return sdfg
+
+
+def plane_pointwise() -> dace.SDFG:
+    """B[i, j] = A[i, j] * 0.5 over one map of N x M points, each index composing its own block and
+    lane: the rank-2 member of the record the composed-lane regressions split."""
+    sdfg = dace.SDFG("plane_pointwise")
+    sdfg.add_symbol("N", dace.int64)
+    sdfg.add_symbol("M", dace.int64)
+    sdfg.add_array("A", (N, M), dace.float64)
+    sdfg.add_array("B", (N, M), dace.float64)
+    state = sdfg.add_state("compute")
+    entry, exit_ = state.add_map("points", {"i": "0:N", "j": "0:M"})
+    tasklet = state.add_tasklet("scale", {"inp"}, {"out"}, "out = inp * 0.5")
+    entry.add_in_connector("IN_A")
+    entry.add_out_connector("OUT_A")
+    exit_.add_in_connector("IN_B")
+    exit_.add_out_connector("OUT_B")
+    state.add_edge(state.add_read("A"), None, entry, "IN_A", dace.Memlet("A[0:N, 0:M]"))
+    state.add_edge(entry, "OUT_A", tasklet, "inp", dace.Memlet("A[i, j]"))
+    state.add_edge(tasklet, "out", exit_, "IN_B", dace.Memlet("B[i, j]"))
+    state.add_edge(exit_, "OUT_B", state.add_write("B"), None, dace.Memlet("B[0:N, 0:M]"))
+    sdfg.validate()
+    return sdfg
+
+
+def test_a_composed_cmod_lane_zips_and_unzips_into_independent_arrays() -> None:
+    """One record per block over a lane composed of a block index and a lane index, both spelled as
+    calls: the zip takes the block index into the record element and spells the lane CMod(i, 4), one
+    index of the rank-1 values member that holds a comma, into the tasklet's member access, and the
+    unzip splits the record into independent arrays of exactly the common outer shape plus the
+    member's own for the values, the outer shape alone for the scalar. The record is eliminated
+    before code generation; no whole record is read or written."""
+    sdfg = flat_pointwise()
+    for name in ("A", "B"):
+        layout = run(
+            [Block(name, "i0", "4", ("xb", "xi")), Permute(name, ("xb", "xi"))],
+            [ArraySpec(name, 1)],
+            (),
+            "ops",
+        ).layout(name, ["N"])
+        relayout_array(sdfg, name, layout, convert=False)
+    for name in ("A", "B"):
+        sdfg.arrays[name].transient = True
+        sdfg.add_array(f"{name}_scale", ("__int_floor(N + 3, 4)",), dace.float64, transient=True)
+        zip_arrays(sdfg, [name, f"{name}_scale"], f"{name}_record", outer_rank=1)
+    record = sdfg.arrays["A_record"]
+    assert isinstance(record, dace.data.ContainerArray) and isinstance(record.stype, dace.data.Structure)
+    assert [str(s) for s in record.shape] == ["__int_floor(N + 3, 4)"]  # one record per block
+    assert list(record.stype.members) == ["A", "A_scale"]  # one member per source, named after it
+    assert [str(s) for s in record.stype.members["A"].shape] == ["4"]  # the lane, beyond the outer rank
+    assert isinstance(record.stype.members["A_scale"], dace.data.Scalar)
+    for name in ("A", "B"):
+        unzip_array(sdfg, f"{name}_record", [f"{name}_values", f"{name}_scales"])
+    assert "A_record" not in sdfg.arrays and "B_record" not in sdfg.arrays  # eliminated before codegen
+    assert "A" not in sdfg.arrays and "B" not in sdfg.arrays  # the transients were absorbed
+    assert [str(s) for s in sdfg.arrays["A_values"].shape] == ["__int_floor(N + 3, 4)", "4"]  # grid+lane
+    assert [str(s) for s in sdfg.arrays["A_scales"].shape] == ["__int_floor(N + 3, 4)"]  # grid alone
+    assert [str(s) for s in sdfg.arrays["B_values"].shape] == ["__int_floor(N + 3, 4)", "4"]
+    assert [str(s) for s in sdfg.arrays["B_scales"].shape] == ["__int_floor(N + 3, 4)"]
+    state = next(sdfg.states())
+    tasklet = next(n for n in state.nodes() if isinstance(n, dace.nodes.Tasklet))
+    assert tasklet.code.as_string == "inp = inp__z\nout = (inp * 0.5)\nout__z = out"  # no member access
+    spellings = {f"{e.data.data}[{e.data.subset}]" for e in state.edges() if isinstance(e.data, dace.Memlet)}
+    assert spellings == {
+        "A_values[0:__int_floor(N + 3, 4), 0:4]",
+        "A_values[__int_floor(i, 4), CMod(i, 4)]",  # the composed lane: block then lane
+        "B_values[0:__int_floor(N + 3, 4), 0:4]",
+        "B_values[__int_floor(i, 4), CMod(i, 4)]",
+    }
+    sdfg.validate()
+    for desc in sdfg.arrays.values():
+        desc.transient = False  # the split arrays become the program's arguments
+    n, blocks = 9, 3
+    a = np.arange(blocks * 4, dtype=np.float64).reshape(blocks, 4)
+    b = np.zeros_like(a)
+    sdfg(A_values=a.copy(), B_values=b, A_scales=np.ones(blocks), B_scales=np.ones(blocks), N=n)
+    expected = np.zeros_like(a)  # b starts empty; only the i < n cells are written
+    for i in range(n):
+        expected[i // 4, i % 4] = a[i // 4, i % 4] * 0.5
+    np.testing.assert_allclose(b, expected)
+
+
+def test_two_composed_lanes_split_a_rank_2_member() -> None:
+    """One record per block pair over two lanes spelled as calls: each of the two map indices
+    composes its own block index and lane index, the zip takes the block pair into the record
+    element and spells the lane pair CMod(i, 4), CMod(j, 2), two indices of the rank-2 values member
+    that each hold a comma, into the tasklet's member access, and the unzip splits the record into
+    independent arrays of exactly the common outer shape plus the member's own for the values, the
+    outer shape alone for the scalar. The record is eliminated before code generation; no whole
+    record is read or written."""
+    sdfg = plane_pointwise()
+    for name in ("A", "B"):
+        layout = run(
+            [
+                Block(name, "i0", "4", ("ib", "il")),
+                Block(name, "i1", "2", ("jb", "jl")),
+                Permute(name, ("ib", "jb", "il", "jl")),
+            ],
+            [ArraySpec(name, 2)],
+            (),
+            "ops",
+        ).layout(name, ["N", "M"])
+        relayout_array(sdfg, name, layout, convert=False)
+    for name in ("A", "B"):
+        sdfg.arrays[name].transient = True
+        outer = ("__int_floor(N + 3, 4)", "__int_floor(M + 1, 2)")
+        sdfg.add_array(f"{name}_scale", outer, dace.float64, transient=True)
+        zip_arrays(sdfg, [name, f"{name}_scale"], f"{name}_record", outer_rank=2)
+    record = sdfg.arrays["A_record"]
+    assert isinstance(record, dace.data.ContainerArray) and isinstance(record.stype, dace.data.Structure)
+    assert [str(s) for s in record.shape] == ["__int_floor(N + 3, 4)", "__int_floor(M + 1, 2)"]  # blocks
+    assert list(record.stype.members) == ["A", "A_scale"]  # one member per source, named after it
+    assert [str(s) for s in record.stype.members["A"].shape] == ["4", "2"]  # the lane pair, beyond the rank
+    assert isinstance(record.stype.members["A_scale"], dace.data.Scalar)
+    for name in ("A", "B"):
+        unzip_array(sdfg, f"{name}_record", [f"{name}_values", f"{name}_scales"])
+    assert "A_record" not in sdfg.arrays and "B_record" not in sdfg.arrays  # eliminated before codegen
+    assert "A" not in sdfg.arrays and "B" not in sdfg.arrays  # the transients were absorbed
+    assert [str(s) for s in sdfg.arrays["A_values"].shape] == [
+        "__int_floor(N + 3, 4)",
+        "__int_floor(M + 1, 2)",
+        "4",
+        "2",
+    ]  # grid + lane pair
+    assert [str(s) for s in sdfg.arrays["A_scales"].shape] == [
+        "__int_floor(N + 3, 4)",
+        "__int_floor(M + 1, 2)",
+    ]  # the grid alone
+    assert [str(s) for s in sdfg.arrays["B_values"].shape] == [
+        "__int_floor(N + 3, 4)",
+        "__int_floor(M + 1, 2)",
+        "4",
+        "2",
+    ]
+    assert [str(s) for s in sdfg.arrays["B_scales"].shape] == [
+        "__int_floor(N + 3, 4)",
+        "__int_floor(M + 1, 2)",
+    ]
+    state = next(sdfg.states())
+    tasklet = next(n for n in state.nodes() if isinstance(n, dace.nodes.Tasklet))
+    assert tasklet.code.as_string == "inp = inp__z\nout = (inp * 0.5)\nout__z = out"  # no member access
+    spellings = {f"{e.data.data}[{e.data.subset}]" for e in state.edges() if isinstance(e.data, dace.Memlet)}
+    assert spellings == {
+        "A_values[0:__int_floor(N + 3, 4), 0:__int_floor(M + 1, 2), 0:4, 0:2]",
+        "A_values[__int_floor(i, 4), __int_floor(j, 2), CMod(i, 4), CMod(j, 2)]",  # both composed lanes
+        "B_values[0:__int_floor(N + 3, 4), 0:__int_floor(M + 1, 2), 0:4, 0:2]",
+        "B_values[__int_floor(i, 4), __int_floor(j, 2), CMod(i, 4), CMod(j, 2)]",
+    }
+    sdfg.validate()
+    for desc in sdfg.arrays.values():
+        desc.transient = False  # the split arrays become the program's arguments
+    n, m, blocks_i, blocks_j = 5, 7, 2, 4
+    a = np.arange(blocks_i * 4 * blocks_j * 2, dtype=np.float64).reshape(blocks_i, 4, blocks_j, 2)
+    b = np.zeros_like(a)
+    sdfg(
+        A_values=a.copy(),
+        B_values=b,
+        A_scales=np.ones((blocks_i, blocks_j)),
+        B_scales=np.ones((blocks_i, blocks_j)),
+        N=n,
+        M=m,
+    )
+    expected = np.zeros_like(a)  # b starts empty; only the (i, j) < (n, m) cells are written
+    for i in range(n):
+        for j in range(m):
+            expected[i // 4, j // 2, i % 4, j % 2] = a[i // 4, j // 2, i % 4, j % 2] * 0.5
+    np.testing.assert_allclose(b, expected)
+
+
+def test_an_int_floor_lane_zips_and_unzips_into_independent_arrays() -> None:
+    """One record per lane element over a block index spelled as a call: the layout orders the lane
+    before the block, so the zip takes the lane index into the record element and spells the block
+    index __int_floor(i, 4), one index of the rank-1 values member that holds a comma, into the
+    tasklet's member access, and the unzip splits the record into independent arrays of exactly the
+    lane extent plus the member's own for the values, the lane extent alone for the scalar. The
+    record is eliminated before code generation; no whole record is read or written."""
+    sdfg = flat_pointwise()
+    for name in ("A", "B"):
+        layout = run(
+            [Block(name, "i0", "4", ("xb", "xi")), Permute(name, ("xi", "xb"))],
+            [ArraySpec(name, 1)],
+            (),
+            "ops",
+        ).layout(name, ["N"])
+        relayout_array(sdfg, name, layout, convert=False)
+    for name in ("A", "B"):
+        sdfg.arrays[name].transient = True
+        sdfg.add_array(f"{name}_scale", ("4",), dace.float64, transient=True)
+        zip_arrays(sdfg, [name, f"{name}_scale"], f"{name}_record", outer_rank=1)
+    record = sdfg.arrays["A_record"]
+    assert isinstance(record, dace.data.ContainerArray) and isinstance(record.stype, dace.data.Structure)
+    assert [str(s) for s in record.shape] == ["4"]  # one record per lane element
+    assert list(record.stype.members) == ["A", "A_scale"]  # one member per source, named after it
+    assert [str(s) for s in record.stype.members["A"].shape] == [
+        "__int_floor(N + 3, 4)"
+    ]  # the blocks, beyond the outer rank
+    assert isinstance(record.stype.members["A_scale"], dace.data.Scalar)
+    for name in ("A", "B"):
+        unzip_array(sdfg, f"{name}_record", [f"{name}_values", f"{name}_scales"])
+    assert "A_record" not in sdfg.arrays and "B_record" not in sdfg.arrays  # eliminated before codegen
+    assert "A" not in sdfg.arrays and "B" not in sdfg.arrays  # the transients were absorbed
+    assert [str(s) for s in sdfg.arrays["A_values"].shape] == ["4", "__int_floor(N + 3, 4)"]  # lane+blocks
+    assert [str(s) for s in sdfg.arrays["A_scales"].shape] == ["4"]  # the lane extent alone
+    assert [str(s) for s in sdfg.arrays["B_values"].shape] == ["4", "__int_floor(N + 3, 4)"]
+    assert [str(s) for s in sdfg.arrays["B_scales"].shape] == ["4"]
+    state = next(sdfg.states())
+    tasklet = next(n for n in state.nodes() if isinstance(n, dace.nodes.Tasklet))
+    assert tasklet.code.as_string == "inp = inp__z\nout = (inp * 0.5)\nout__z = out"  # no member access
+    spellings = {f"{e.data.data}[{e.data.subset}]" for e in state.edges() if isinstance(e.data, dace.Memlet)}
+    assert spellings == {
+        "A_values[0:4, 0:__int_floor(N + 3, 4)]",
+        "A_values[CMod(i, 4), __int_floor(i, 4)]",  # the composed lane: lane then block
+        "B_values[0:4, 0:__int_floor(N + 3, 4)]",
+        "B_values[CMod(i, 4), __int_floor(i, 4)]",
+    }
+    sdfg.validate()
+    for desc in sdfg.arrays.values():
+        desc.transient = False  # the split arrays become the program's arguments
+    n, blocks = 9, 3
+    a = np.arange(4 * blocks, dtype=np.float64).reshape(4, blocks)
+    b = np.zeros_like(a)
+    sdfg(A_values=a.copy(), B_values=b, A_scales=np.ones(4), B_scales=np.ones(4), N=n)
+    expected = np.zeros_like(a)  # b starts empty; only the i < n cells are written
+    for i in range(n):
+        expected[i % 4, i // 4] = a[i % 4, i // 4] * 0.5
+    np.testing.assert_allclose(b, expected)
+
+
+def one_state_flow() -> dace.SDFG:
+    """values and scale as transients: one producer state fills both (two members of one record
+    element), a consumer reads them back, so both members are stored in one state."""
+    sdfg = dace.SDFG("one_state_flow")
+    sdfg.add_array("src", [BZ, BY, BX, Z, Y, X], dace.int32)
+    sdfg.add_array("out", [BZ, BY, BX, Z, Y, X], dace.float64)
+    sdfg.add_transient("values", [BZ, BY, BX, Z, Y, X], dace.int32)
+    sdfg.add_transient("scale", [BZ, BY, BX], dace.float64)
+    produce = sdfg.add_state("produce")
+    fill, fexit = produce.add_map("p6", {"bz": "0:BZ", "by": "0:BY", "bx": "0:BX", "z": "0:Z", "y": "0:Y", "x": "0:X"})
+    filler = produce.add_tasklet("fill_v", {"__i"}, {"__v"}, "__v = __i")
+    produce.add_memlet_path(
+        produce.add_read("src"), fill, filler, dst_conn="__i", memlet=dace.Memlet("src[bz, by, bx, z, y, x]")
+    )
+    produce.add_memlet_path(
+        filler, fexit, produce.add_write("values"), src_conn="__v", memlet=dace.Memlet("values[bz, by, bx, z, y, x]")
+    )
+    outer, oexit = produce.add_map("p3", {"bz": "0:BZ", "by": "0:BY", "bx": "0:BX"})
+    scaler = produce.add_tasklet("fill_s", {"__i0"}, {"__s"}, "__s = __i0 * 0.5")
+    produce.add_memlet_path(
+        produce.add_read("src"), outer, scaler, dst_conn="__i0", memlet=dace.Memlet("src[bz, by, bx, 0, 0, 0]")
+    )
+    produce.add_memlet_path(
+        scaler, oexit, produce.add_write("scale"), src_conn="__s", memlet=dace.Memlet("scale[bz, by, bx]")
+    )
+    consume = sdfg.add_state_after(produce, "consume")
+    centry, cexit = consume.add_map("c", {"bz": "0:BZ", "by": "0:BY", "bx": "0:BX", "z": "0:Z", "y": "0:Y", "x": "0:X"})
+    user = consume.add_tasklet("use", {"__v", "__s"}, {"__o"}, "__o = __v + __s")
+    consume.add_memlet_path(
+        consume.add_read("values"), centry, user, dst_conn="__v", memlet=dace.Memlet("values[bz, by, bx, z, y, x]")
+    )
+    consume.add_memlet_path(
+        consume.add_read("scale"), centry, user, dst_conn="__s", memlet=dace.Memlet("scale[bz, by, bx]")
+    )
+    consume.add_memlet_path(
+        user, cexit, consume.add_write("out"), src_conn="__o", memlet=dace.Memlet("out[bz, by, bx, z, y, x]")
+    )
+    return sdfg
+
+
+def test_values_and_scale_stored_in_one_state_stay_independent_after_the_split() -> None:
+    """A producer fills values and scale in one state and a consumer reads both back: the record's
+    members are written through one record element but no whole record is read or written, so after the
+    unzip the two stores are independent arrays and cannot race on one record element."""
+    sdfg = one_state_flow()
+    zip_arrays(sdfg, ["values", "scale"], "records", outer_rank=3)
+    assert "values" not in sdfg.arrays and "scale" not in sdfg.arrays  # transients are absorbed into the record
+    sdfg.validate()
+    unzip_array(sdfg, "records", ["values_soa", "scale_soa"])
+    assert "records" not in sdfg.arrays
+    assert [str(s) for s in sdfg.arrays["scale_soa"].shape] == ["BZ", "BY", "BX"]
+    sdfg.validate()
+    bz, by, bx, z, y, x = 2, 3, 4, 5, 6, 7
+    src = np.random.default_rng(3).integers(-50, 50, (bz, by, bx, z, y, x)).astype(np.int32)
+    out = np.zeros((bz, by, bx, z, y, x))
+    sdfg(src=src, out=out, BZ=bz, BY=by, BX=bx, Z=z, Y=y, X=x)
+    np.testing.assert_allclose(out, src + 0.5 * src[:, :, :, 0, 0, 0][..., None, None, None])
+
+
+# Reproducer: GLM 5.3 prospective review (C++ record tasklets compiled with undeclared scalar connectors).
+def test_a_cpp_block_record_round_trip_executes() -> None:
+    """C++ tasklets keep their scalar locals through record zipping and the independent-array split."""
+    sdfg = blocked_add()
+    variant(sdfg, "cpp_record")
+    state = next(sdfg.states())
+    tasklet = next(node for node in state.nodes() if isinstance(node, dace.nodes.Tasklet))
+    tasklet.code = CodeBlock("__o = static_cast<double>(__v) + __s;", dace.Language.CPP)
+    zip_arrays(sdfg, ["values", "scale", "out"], "records", outer_rank=3)
+    unzip_array(sdfg, "records", ["values_soa", "scale_soa", "out_soa"])
+    code = tasklet.code.as_string
+    assert tasklet.language is dace.Language.CPP
+    assert "__v__z.values" not in code and "__s__z.scale" not in code and "__o__z.out" not in code
+    assert "const int __v = __v__z;" in code
+    assert "const double __s = __s__z;" in code
+    assert "double __o;" in code
+    assert code.index("__v = __v__z;") < code.index("__o =")
+    assert code.index("__s = __s__z;") < code.index("__o =")
+    assert code.index("__o =") < code.rindex("__o__z = __o;")
+
+    shape = (2, 3, 4, 1, 2, 3)
+    rng = np.random.default_rng(31)
+    values = rng.integers(-50, 50, shape).astype(np.int32)
+    scale = rng.random(shape[:3])
+    out = np.zeros(shape)
+    sdfg(values=values, scale=scale, out=out, **dict(zip(("BZ", "BY", "BX", "Z", "Y", "X"), shape, strict=True)))
+    np.testing.assert_allclose(out, values + scale[..., None, None, None])
+
+
+def blocked_reduce() -> dace.SDFG:
+    """values, one int32 tile per block, reduced over the tile into scale, one float64 scalar per
+    block (a WCR into one member)."""
+    sdfg = dace.SDFG("blocked_reduce")
+    sdfg.add_array("values", [BZ, BY, BX, Z, Y, X], dace.int32)
+    sdfg.add_array("scale", [BZ, BY, BX], dace.float64)
+    state = sdfg.add_state("reduce")
+    entry, exit_ = state.add_map("r", {"bz": "0:BZ", "by": "0:BY", "bx": "0:BX", "z": "0:Z", "y": "0:Y", "x": "0:X"})
+    tasklet = state.add_tasklet("sum", {"__v"}, {"__s"}, "__s = __v")
+    state.add_memlet_path(
+        state.add_read("values"), entry, tasklet, dst_conn="__v", memlet=dace.Memlet("values[bz, by, bx, z, y, x]")
+    )
+    state.add_memlet_path(
+        tasklet,
+        exit_,
+        state.add_write("scale"),
+        src_conn="__s",
+        memlet=dace.Memlet("scale[bz, by, bx]", wcr="lambda a, b: a + b"),
+    )
+    return sdfg
+
+
+def test_a_reduction_into_one_member_is_refused_without_mutation() -> None:
+    """A WCR into one member of one record element would race on that element: the record's members are
+    written through one record element, so a reduction is refused before anything changes, exactly as
+    the struct path refuses it."""
+    sdfg = blocked_reduce()
+    before = sdfg.to_json()
+    with pytest.raises(LayoutError, match="reduction"):
+        zip_arrays(sdfg, ["values", "scale"], "records", outer_rank=3)
+    assert sdfg.to_json() == before
+
+
+def blocked_copy() -> dace.SDFG:
+    """values and scale of one shape joined by a direct copy of one element, no tasklet in between."""
+    sdfg = dace.SDFG("blocked_copy")
+    sdfg.add_array("values", [BZ, BY, BX, Z, Y, X], dace.int32)
+    sdfg.add_array("scale", [BZ, BY, BX, Z, Y, X], dace.float64)
+    state = sdfg.add_state("copy", is_start_block=True)
+    state.add_edge(
+        state.add_read("values"), None, state.add_write("scale"), None, dace.Memlet("values[0, 0, 0, 0, 0, 0]")
+    )
+    return sdfg
+
+
+def test_a_plain_copy_between_the_sources_is_refused_without_mutation() -> None:
+    """A plain copy between two zipped sources carries no tasklet to hang the member access on: the
+    record path expresses member accesses only at tasklet connectors, and the copy's far side would
+    widen into a whole record, so the copy is refused before anything changes."""
+    sdfg = blocked_copy()
+    before = sdfg.to_json()
+    with pytest.raises(LayoutError, match="no tasklet"):
+        zip_arrays(sdfg, ["values", "scale"], "records", outer_rank=3)
+    assert sdfg.to_json() == before
+
+
+@pytest.mark.parametrize(
+    ("offense", "outer_rank"),
+    [
+        ("a range of values", 3),
+        ("a nested SDFG use", 3),
+        ("an interstate read", 3),
+        ("another subset of values", 3),
+        ("a taken record name", 3),
+        ("an outer rank beyond a source", 7),
+    ],
+)
+# Reproducer: GLM 5.3 prospective review (a record view's other_subset was silently discarded).
+def test_an_unsupported_record_use_is_refused_without_mutation(offense: str, outer_rank: int) -> None:
+    """The refusal families (range, nested, interstate, view, name, outer rank) raise by name and leave the
+    SDFG structurally unchanged: the preflight refuses before anything changes."""
+    sdfg = blocked_add()
+    state = next(sdfg.states())
+    if offense == "a range of values":
+        tasklet = next(n for n in state.nodes() if isinstance(n, dace.nodes.Tasklet))
+        edge = next(e for e in state.in_edges(tasklet) if e.dst_conn == "__v")
+        edge.data.subset = dace.subsets.Range(
+            [(0, "BZ", 1), ("by", "by", 1), ("bx", "bx", 1), ("z", "z", 1), ("y", "y", 1), ("x", "x", 1)]
+        )
+    elif offense == "a nested SDFG use":
+        inner = dace.SDFG("inner")
+        inner.add_array("values", [BZ, BY, BX, Z, Y, X], dace.int32)
+        nested = state.add_nested_sdfg(inner, {"values"}, set())
+        state.add_edge(state.add_read("values"), None, nested, "values", dace.Memlet("values[0, 0, 0, 0, 0, 0]"))
+    elif offense == "an interstate read":
+        second = sdfg.add_state("after")
+        sdfg.add_edge(state, second, dace.InterstateEdge(assignments={"picked": "values[0, 0, 0, 0, 0, 0]"}))
+    elif offense == "another subset of values":
+        tasklet = next(n for n in state.nodes() if isinstance(n, dace.nodes.Tasklet))
+        edge = next(e for e in state.in_edges(tasklet) if e.dst_conn == "__v")
+        edge.data.other_subset = dace.subsets.Range([(0, 0, 1)] * len(edge.data.subset))
+    elif offense == "a taken record name":
+        sdfg.add_array("records", [BZ, BY, BX], dace.int32)
+    else:
+        assert offense == "an outer rank beyond a source"  # the rank alone offends
+    before = sdfg.to_json()
+    with pytest.raises(LayoutError):
+        zip_arrays(sdfg, ["values", "scale"], "records", outer_rank=outer_rank)
+    assert sdfg.to_json() == before
+
+
+def test_an_unsupported_record_split_is_refused_without_mutation() -> None:
+    """A record formed by a legitimate zip, then an unzip that names the wrong number of parts, one part
+    twice, or a part an existing array owns: each is refused by name and the SDFG keeps its record."""
+    sdfg = blocked_add()
+    zip_arrays(sdfg, ["values", "scale"], "records", outer_rank=3)
+    before = sdfg.to_json()
+    for into, pattern in (
+        (["values_soa"], "one array per member"),
+        (["values_soa", "values_soa"], "name one member twice"),
+        (["scale", "out_soa"], "names an existing array"),
+    ):
+        with pytest.raises(LayoutError, match=pattern):
+            unzip_array(sdfg, "records", into)
+    assert sdfg.to_json() == before
+
+
+# Reproducer: GLM 5.3 prospective review (a hand-built interface record had no native interface restoration).
+def test_a_nontransient_record_split_is_refused_without_mutation() -> None:
+    """The record path owns no interface conversions; an outside non-transient record is refused."""
+    sdfg = blocked_add()
+    zip_arrays(sdfg, ["values", "scale"], "records", outer_rank=3)
+    sdfg.arrays["records"].transient = False
+    before = sdfg.to_json()
+    with pytest.raises(LayoutError, match="non-transient record"):
+        unzip_array(sdfg, "records", ["values_soa", "scale_soa"])
+    assert sdfg.to_json() == before
+
+
+def test_a_malformed_member_subscript_is_refused_without_mutation() -> None:
+    """A member subscript that names too few indices (values[z, y] against the rank-3 member), spans
+    a range where the split needs a point (values[0:z, y, x]), spells an index no arithmetic
+    expression knows (values[z, 'y', x]), or never closes (values[z, y in a C++ tasklet's unparsed
+    code) is refused by name and the record keeps its shape: the split needs one point index per
+    member dimension."""
+    sdfg = blocked_add()
+    zip_arrays(sdfg, ["values", "scale"], "records", outer_rank=3)
+    state = next(sdfg.states())
+    tasklet = next(n for n in state.nodes() if isinstance(n, dace.nodes.Tasklet))
+    tail = "__s = __s__z.scale\n__o = __v + __s"
+    for offense, language, pattern in (
+        # too few indices for the rank-3 member
+        (f"__v = __v__z.values[z, y]\n{tail}", dace.dtypes.Language.Python, "has rank 3; 2 indices are given"),
+        # a range where the split needs a point
+        (f"__v = __v__z.values[0:z, y, x]\n{tail}", dace.dtypes.Language.Python, "spans a range"),
+        # an index that spells no symbolic expression
+        (f"__v = __v__z.values[z, 'y', x]\n{tail}", dace.dtypes.Language.Python, "spells no index"),
+        # a subscript that never closes: C++ code no parser gates
+        (f"__v = __v__z.values[z, y\n{tail}", dace.dtypes.Language.CPP, "never closes"),
+    ):
+        tasklet.code = CodeBlock(offense, language)
+        before = sdfg.to_json()
+        with pytest.raises(LayoutError, match=pattern):
+            unzip_array(sdfg, "records", ["values_soa", "scale_soa"])
+        assert sdfg.to_json() == before  # the preflight refuses before anything changes
+
+
+def test_importing_relayout_and_the_changed_modules_needs_no_fp_arena() -> None:
+    """fp_arena hidden, relayout and the changed zip/unzip modules still import (the FP-Arena cast is
+    tactics' now; relayout neither needs nor imports it)."""
+    code = (
+        "import sys; sys.modules['fp_arena'] = None; "
+        "import relayout, relayout.passes.sdfg.apply_requests, relayout.passes.sdfg.unzip_array, "
+        "relayout.passes.sdfg.zip_arrays; "
+        "assert sys.modules['fp_arena'] is None"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, env=os.environ.copy(), check=False
+    )
+    assert done.returncode == 0, done.stderr
+
+
 if __name__ == "__main__":
     test_zipped_fields_are_one_array_in_either_order()
     test_arrays_of_different_element_types_zip_into_a_struct()
-    test_a_cast_before_a_zip_makes_a_struct_of_the_cast_types()
-    test_a_cast_before_an_unzip_splits_the_cast_working_array()
     test_a_reduction_into_zipped_fields_keeps_accumulating()
     test_unzip_splits_an_array_along_a_small_dimension()
     test_a_request_zips_then_lays_out()
     test_a_request_zips_along_a_dimension_and_unzips_back()
     test_a_data_dependent_index_selects_among_the_parts()
     test_a_data_dependent_write_stores_into_the_part_it_names()
+    test_a_block_record_zips_and_unzips_into_independent_arrays()
+    test_values_and_scale_stored_in_one_state_stay_independent_after_the_split()
+    test_a_cpp_block_record_round_trip_executes()
+    test_a_reduction_into_one_member_is_refused_without_mutation()
+    test_a_plain_copy_between_the_sources_is_refused_without_mutation()
+    test_an_unsupported_record_split_is_refused_without_mutation()
+    test_a_nontransient_record_split_is_refused_without_mutation()
+    test_a_composed_cmod_lane_zips_and_unzips_into_independent_arrays()
+    test_two_composed_lanes_split_a_rank_2_member()
+    test_an_int_floor_lane_zips_and_unzips_into_independent_arrays()
+    test_a_malformed_member_subscript_is_refused_without_mutation()
+    test_importing_relayout_and_the_changed_modules_needs_no_fp_arena()

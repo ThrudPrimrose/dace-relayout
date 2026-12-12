@@ -23,7 +23,7 @@ from relayout.passes.sdfg.apply_requests import apply_requests
 
 from relayout.passes.sdfg.relayout_array import relayout_array
 from relayout.layout import IndexMap
-from relayout.ops import ArraySpec, Block, Operation, Pad, Permute, Shuffle, run
+from relayout.ops import ArraySpec, Block, Operation, Pad, Permute, Precision, Shuffle, run
 from relayout.requests import parse_requests
 
 N, M = (dace.symbol(s) for s in "NM")
@@ -220,9 +220,9 @@ def test_what_the_caller_carries_out_is_refused_by_name(request_json: dict[str, 
         apply_requests(sdfg, parse_requests(request_json))
 
 
-def test_a_cast_changes_the_element_type_before_the_layout() -> None:
-    """``cast`` A to fp32 (FP-Arena, the interface stays fp64) and permute the fp32 copy."""
-    pytest.importorskip("fp_arena")
+def test_a_cast_request_without_a_callback_is_refused_before_any_mutation() -> None:
+    """``cast`` needs its callback: the request is refused by name before any operation runs, so the
+    permutation in the same request is left unapplied (the failure is atomic)."""
     request = parse_requests(
         {
             "operations": [
@@ -232,14 +232,42 @@ def test_a_cast_changes_the_element_type_before_the_layout() -> None:
         }
     )
     sdfg = stencil.to_sdfg(simplify=True)
-    variant(sdfg, "cast")
-    working = apply_requests(sdfg, request)
-    assert working == {"A": "A_float32"} and sdfg.arrays["A_float32"].dtype == dace.float32
-    assert [str(s) for s in sdfg.arrays["A_float32"].shape] == ["M", "N"]
-    a = np.random.default_rng(6).standard_normal((3, 8))
-    b = np.zeros((3, 8))
-    sdfg(A=a, B=b, N=3, M=8)
-    np.testing.assert_allclose(b, reference(a.astype(np.float32).astype(np.float64)), rtol=1e-6)
+    variant(sdfg, "no_callback")
+    before = sdfg.to_json()
+    with pytest.raises(LayoutError, match="needs a cast callback"):
+        apply_requests(sdfg, request)
+    assert sdfg.to_json() == before  # the permutation is not applied
+
+
+def test_the_injected_cast_callback_runs_first_and_its_working_name_is_consumed_by_the_layout() -> None:
+    """A small fake callback records its arguments and returns a declared working name; the layout that
+    follows consumes that name (the cast-before-layout composition, without FP-Arena)."""
+    log: list[tuple[str, Precision, bool]] = []
+
+    def cast(sdfg: dace.SDFG, name: str, to: Precision, convert: bool) -> str:
+        log.append((name, to, convert))
+        working = f"{name}_{to.value}"
+        desc = sdfg.arrays[name]
+        sdfg.add_array(working, [str(e) for e in desc.shape], dace.float32, transient=True)
+        return working
+
+    request = parse_requests(
+        {
+            "operations": [
+                {"action": "cast", "array": "A", "to": "fp32"},
+                {"action": "permute", "array": "A", "order": ["i1", "i0"]},
+            ]
+        }
+    )
+    sdfg = stencil.to_sdfg(simplify=True)
+    variant(sdfg, "fake_cast")
+    assert apply_requests(sdfg, request, cast=cast) == {"A": "A_fp32"}
+    assert log == [("A", Precision.FP32, True)]  # called once, in program order, with the working name
+    assert [str(s) for s in sdfg.arrays["A_fp32"].shape] == ["M", "N"]  # the layout consumed the working name
+    a = np.random.default_rng(6).standard_normal((6, 12))
+    b = np.zeros((6, 12))
+    sdfg(A=a, B=b, N=6, M=12)
+    np.testing.assert_allclose(b, reference(a))  # the program still computes
 
 
 def library_sdfg(name: str, node: nodes.LibraryNode, operands: dict[str, tuple[str, tuple[int, ...]]]) -> dace.SDFG:
@@ -375,7 +403,6 @@ if __name__ == "__main__":
     ):
         test_what_the_caller_carries_out_is_refused_by_name(refused)
     test_syrk_symm_and_reduce_absorb_a_transposed_operand()
-    test_a_cast_changes_the_element_type_before_the_layout()
     test_an_argument_written_in_part_keeps_the_cells_the_program_leaves()
     test_laid_out_arguments_and_transients_compute_the_same(
         [Permute("A", ("i1", "i0"))], [Pad("A", "i0", "2")], [Permute("A", ("i1", "i0"))]

@@ -13,7 +13,7 @@
 #   helpers/release_patch.sh --without-green-ci  # release without the CI check (CI down); test locally first
 #   helpers/release_patch.sh --minor    # minor release vX.Y.Z -> vX.(Y+1).0; combines with any flag above
 # Needs gh (authenticated), uv, and for the upload TWINE_USER and TWINE_TOKEN in the environment (never in a file).
-# The same script lives in dace-relayout, dace-alloy, dace-fortran, tactics and fp-arena; keep the copies identical.
+# The same script lives in dace-relayout, dace-alloy, dace-fortran and tactics; keep the copies identical.
 set -euo pipefail
 ulimit -c 0
 die() { echo "release_patch.sh: $*" >&2; exit 1; }
@@ -44,7 +44,7 @@ slug="$(gh repo view --json nameWithOwner -q .nameWithOwner)"
 # dropped, so the package resolves to that PyPI release: our packages pin released versions, never git tags or commits.
 # The bumps (and the relocked uv.lock) go into the release commit itself, pushed to main with the tag; no pull request.
 # When the CI of that commit fails because a dependency's release broke this repository, fix it in the dependency and
-# release that again. Release order (dependencies first): dace-extended, dace-fortran, fp-arena, dace-relayout and
+# release that again. Release order (dependencies first): dace-extended, dace-fortran, dace-relayout and
 # dace-alloy, hpcagent-bench, tactics.
 pin_bumps() { python3 - "$1" <<'EOF'
 import json
@@ -57,7 +57,7 @@ import urllib.error
 import urllib.request
 
 # hpcagent-bench is left out: its pin moves by hand, together with the hpcagent-agent git source it needs.
-OURS = ["dace-extended", "dace-fortran", "fp-arena", "dace-relayout", "dace-alloy", "dace-tactics"]
+OURS = ["dace-extended", "dace-fortran", "dace-relayout", "dace-alloy", "dace-tactics"]
 dry = sys.argv[1] == "1"
 path = pathlib.Path("pyproject.toml")
 text = path.read_text()
