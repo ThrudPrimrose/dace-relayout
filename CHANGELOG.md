@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0 (2026-12-12)
+
+- Type-check the unsupported record subset regression (ad08680)
+- Make record zip and unzip FP-independent (a67d9b8)
+- icon halo stencil: point-to-point docstring wording, drop the unused synchronize return (451800c)
+- release_patch.sh: a capped pin is left alone; hpcagent-bench moves by hand (same script as dace-alloy) (a743a07)
+
 ## Unreleased
 
 - The SDFG cast is injected: `apply_requests` takes an optional keyword-only `cast` callback
