@@ -688,6 +688,7 @@ def test_an_unsupported_record_use_is_refused_without_mutation(offense: str, out
     elif offense == "another subset of values":
         tasklet = next(n for n in state.nodes() if isinstance(n, dace.nodes.Tasklet))
         edge = next(e for e in state.in_edges(tasklet) if e.dst_conn == "__v")
+        assert isinstance(edge.data.subset, dace.subsets.Range)  # the memlet's own subset: a real one, not missing
         edge.data.other_subset = dace.subsets.Range([(0, 0, 1)] * len(edge.data.subset))
     elif offense == "a taken record name":
         sdfg.add_array("records", [BZ, BY, BX], dace.int32)
