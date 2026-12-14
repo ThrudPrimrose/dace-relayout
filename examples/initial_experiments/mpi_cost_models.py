@@ -25,22 +25,26 @@ receives, and ``B`` the bytes on the critical path. The operation-specific deriv
 """
 
 import argparse
-import json
 import math
 import pathlib
 import socket
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from itertools import combinations
+from typing import Literal
 
 import numpy as np
+from records import Frozen, MicrobenchmarkDocument, MicrobenchmarkRecord
 
 __all__ = [
     "MODEL_NAMES",
+    "FitArguments",
+    "FitDocument",
     "Features",
     "Metrics",
     "ModelFit",
+    "SourcedRecord",
     "average_ranks",
     "evaluate",
     "features",
@@ -88,8 +92,7 @@ def features(operation: str, message_bytes: int, ranks: int) -> Features:
     raise ValueError(f"unknown MPI operation {operation!r}")
 
 
-@dataclass(frozen=True, slots=True)
-class Metrics:
+class Metrics(Frozen):
     """Prediction error and ordering fidelity on one set of held-out records."""
 
     observations: int
@@ -101,8 +104,7 @@ class Metrics:
     kendall: float
 
 
-@dataclass(frozen=True, slots=True)
-class ModelFit:
+class ModelFit(Frozen):
     """One model's coefficients and held-out errors, overall and per operation."""
 
     name: str
@@ -110,6 +112,33 @@ class ModelFit:
     overall: Metrics
     by_operation: dict[str, Metrics]
     predictions: dict[str, float]
+
+
+class FitArguments(Frozen):
+    test_ranks: list[int]
+    test_operations: list[str]
+
+
+class FitDocument(Frozen):
+    format: Literal[2]
+    kind: Literal["fitted"]
+    created_utc: datetime
+    host: str
+    ranks: list[int]
+    sources: list[str]
+    arguments: FitArguments
+    models: list[ModelFit]
+
+
+class SourcedRecord(MicrobenchmarkRecord):
+    """A measured record and the file it came from."""
+
+    source: str
+
+    @property
+    def key(self) -> str:
+        """Unique over merged runs, also when their files share a name."""
+        return f"{self.source}:{self.operation}:P{self.ranks}:{self.message_bytes}:{self.role}"
 
 
 def relative_metrics(measured: np.ndarray, predicted: np.ndarray) -> tuple[float, float, float]:
@@ -213,12 +242,12 @@ def nonnegative_fit(design: np.ndarray, times: np.ndarray) -> np.ndarray:
     return best
 
 
-def design_matrix(records: list[dict], model: str) -> np.ndarray:
+def design_matrix(records: list[SourcedRecord], model: str) -> np.ndarray:
     rows = []
     for record in records:
-        count = float(record["message_bytes"])
-        rank_count = int(record["ranks"])
-        feature = features(record["operation"], int(count), rank_count)
+        count = float(record.message_bytes)
+        rank_count = int(record.ranks)
+        feature = features(record.operation, int(count), rank_count)
         if model == "bytes":
             rows.append([feature.bytes])
         elif model == "hockney-global":
@@ -245,11 +274,11 @@ def coefficient_names(model: str) -> tuple[str, ...]:
 
 
 def predicted_times(
-    records: list[dict], model: str, group_fits: dict[str, np.ndarray], global_fit: np.ndarray
+    records: list[SourcedRecord], model: str, group_fits: dict[str, np.ndarray], global_fit: np.ndarray
 ) -> np.ndarray:
     predictions = []
     for record in records:
-        feature = features(record["operation"], int(record["message_bytes"]), int(record["ranks"]))
+        feature = features(record.operation, int(record.message_bytes), int(record.ranks))
         if model == "bytes":
             predictions.append(global_fit[0] * feature.bytes)
         elif model == "hockney-global":
@@ -261,38 +290,35 @@ def predicted_times(
                 global_fit[0] * feature.steps + global_fit[1] * feature.messages + global_fit[2] * feature.bytes
             )
         elif model == "hockney-per-op":
-            coefficients = group_fits[record["operation"]]
+            coefficients = group_fits[record.operation]
             predictions.append(coefficients[0] + coefficients[1] * feature.bytes)
         else:
             raise ValueError(f"unknown model {model!r}")
     return np.maximum(np.asarray(predictions, dtype=float), 0.0)
 
 
-def fit_model(train: list[dict], test: list[dict], model: str) -> ModelFit:
-    times = np.asarray([record["time_seconds"] for record in train], dtype=float)
+def fit_model(train: list[SourcedRecord], test: list[SourcedRecord], model: str) -> ModelFit:
+    times = np.asarray([record.time_seconds for record in train], dtype=float)
     global_fit = np.zeros(len(coefficient_names(model)))
     group_fits: dict[str, np.ndarray] = {}
     if model == "hockney-per-op":
-        for operation in sorted({record["operation"] for record in train}):
-            subset = [record for record in train if record["operation"] == operation]
+        for operation in sorted({record.operation for record in train}):
+            subset = [record for record in train if record.operation == operation]
             group_fits[operation] = nonnegative_fit(
-                design_matrix(subset, model), np.asarray([record["time_seconds"] for record in subset], dtype=float)
+                design_matrix(subset, model), np.asarray([record.time_seconds for record in subset], dtype=float)
             )
-        missing = sorted({record["operation"] for record in test} - set(group_fits))
+        missing = sorted({record.operation for record in test} - set(group_fits))
         if missing:
             raise ValueError(f"test operations {missing} have no training records")
     else:
         global_fit = nonnegative_fit(design_matrix(train, model), times)
 
-    measured = np.asarray([record["time_seconds"] for record in test], dtype=float)
+    measured = np.asarray([record.time_seconds for record in test], dtype=float)
     predicted = predicted_times(test, model, group_fits, global_fit)
-    prediction_keys = {
-        record.get("key", str(index)): float(value)
-        for index, (record, value) in enumerate(zip(test, predicted, strict=True))
-    }
+    prediction_keys = {record.key: float(value) for record, value in zip(test, predicted, strict=True)}
     by_operation: dict[str, Metrics] = {}
-    for operation in sorted({record["operation"] for record in test}):
-        indices = [index for index, record in enumerate(test) if record["operation"] == operation]
+    for operation in sorted({record.operation for record in test}):
+        indices = [index for index, record in enumerate(test) if record.operation == operation]
         by_operation[operation] = metrics(measured[indices], predicted[indices])
 
     if model == "hockney-per-op":
@@ -303,11 +329,17 @@ def fit_model(train: list[dict], test: list[dict], model: str) -> ModelFit:
         }
     else:
         coefficients = {name: float(value) for name, value in zip(coefficient_names(model), global_fit, strict=True)}
-    return ModelFit(model, coefficients, metrics(measured, predicted), by_operation, prediction_keys)
+    return ModelFit(
+        name=model,
+        coefficients=coefficients,
+        overall=metrics(measured, predicted),
+        by_operation=by_operation,
+        predictions=prediction_keys,
+    )
 
 
 def evaluate(
-    records: list[dict], test_ranks: Sequence[int] = (), test_operations: Sequence[str] = ()
+    records: list[SourcedRecord], test_ranks: Sequence[int] = (), test_operations: Sequence[str] = ()
 ) -> list[ModelFit]:
     """Fit every model on ``train`` records and score it on ``test`` records.
 
@@ -315,55 +347,54 @@ def evaluate(
     operation is held out entirely.
     """
     records = select(records, test_ranks, test_operations)
-    train = [record for record in records if record["role"] == "train"]
-    test = [record for record in records if record["role"] == "test"]
+    train = [record for record in records if record.role == "train"]
+    test = [record for record in records if record.role == "test"]
     if not train or not test:
         raise ValueError("evaluate needs both train and test records")
-    if any(record["time_seconds"] <= 0 for record in train + test):
+    if any(record.time_seconds <= 0 for record in train + test):
         raise ValueError("every measured time must be positive")
-    trained = {record["operation"] for record in train}
-    tested = {record["operation"] for record in test}
+    trained = {record.operation for record in train}
+    tested = {record.operation for record in test}
     models = [model for model in MODEL_NAMES if model != "hockney-per-op" or tested <= trained]
     return [fit_model(train, test, model) for model in models]
 
 
-def load_records(paths: Sequence[pathlib.Path]) -> list[dict]:
+def load_records(paths: Sequence[pathlib.Path]) -> list[SourcedRecord]:
     """Merge the measurement documents of several runs, tagging each record by its source."""
-    records = []
-    for path in paths:
-        document = json.loads(path.read_text())
-        for record in document["records"]:
-            record["source"] = str(path)
-            record["key"] = (
-                f"{path}:{record['operation']}:P{record['ranks']}:{record['message_bytes']}:{record['role']}"
-            )
-            records.append(record)
-    return records
+    return [
+        SourcedRecord(**record.model_dump(), source=str(path))
+        for path in paths
+        for record in MicrobenchmarkDocument.model_validate_json(path.read_text()).records
+    ]
 
 
-def select(records: list[dict], test_ranks: Sequence[int] = (), test_operations: Sequence[str] = ()) -> list[dict]:
-    """Copy ``records`` relabelling held-out ranks or operations as test, everything else as train.
+def select(
+    records: list[SourcedRecord], test_ranks: Sequence[int] = (), test_operations: Sequence[str] = ()
+) -> list[SourcedRecord]:
+    """``records`` with held-out ranks or operations relabelled as test, everything else as train.
 
     Ranks and operations keep the roles the benchmark recorded unless a hold-out is requested; a rank
     hold-out then promotes the other ranks' original test sizes into training, which rank
     extrapolation needs.
     """
-    copied = [dict(record) for record in records]
     if not test_ranks and not test_operations:
-        return copied
+        return list(records)
     held_out_ranks, held_out_operations = set(test_ranks), set(test_operations)
-    for record in copied:
-        record["role"] = (
-            "test" if record["ranks"] in held_out_ranks or record["operation"] in held_out_operations else "train"
+    return [
+        record.model_copy(
+            update={
+                "role": "test" if record.ranks in held_out_ranks or record.operation in held_out_operations else "train"
+            }
         )
-    return copied
+        for record in records
+    ]
 
 
-def markdown(fits: list[ModelFit], records: list[dict]) -> str:
+def markdown(fits: list[ModelFit], records: list[SourcedRecord]) -> str:
     """A paper-ready table of held-out error and a per-operation breakdown."""
-    test = [record for record in records if record["role"] == "test"]
-    ranks = sorted({record["ranks"] for record in test})
-    operations = sorted({record["operation"] for record in test})
+    test = [record for record in records if record.role == "test"]
+    ranks = sorted({record.ranks for record in test})
+    operations = sorted({record.operation for record in test})
     lines = [
         f"Held-out prediction on {len(test)} records, ranks {', '.join(map(str, ranks))}.",
         "",
@@ -403,26 +434,17 @@ def main() -> None:
     report = markdown(fits, records)
     print(report)
     if args.out is not None:
-        document = {
-            "format": 2,
-            "kind": "fitted",
-            "created_utc": datetime.now(UTC).isoformat(),
-            "host": socket.gethostname(),
-            "ranks": sorted({record["ranks"] for record in records}),
-            "sources": [str(path) for path in args.measurements],
-            "arguments": {"test_ranks": list(args.test_ranks), "test_operations": list(args.test_operations)},
-            "models": [
-                {
-                    "name": fit.name,
-                    "coefficients": fit.coefficients,
-                    "overall": asdict(fit.overall),
-                    "by_operation": {name: asdict(value) for name, value in fit.by_operation.items()},
-                    "predictions": fit.predictions,
-                }
-                for fit in fits
-            ],
-        }
-        args.out.write_text(json.dumps(document, indent=1) + "\n")
+        document = FitDocument(
+            format=2,
+            kind="fitted",
+            created_utc=datetime.now(UTC),
+            host=socket.gethostname(),
+            ranks=sorted({record.ranks for record in records}),
+            sources=[str(path) for path in args.measurements],
+            arguments=FitArguments(test_ranks=list(args.test_ranks), test_operations=list(args.test_operations)),
+            models=fits,
+        )
+        args.out.write_text(document.model_dump_json(indent=1) + "\n")
 
 
 if __name__ == "__main__":

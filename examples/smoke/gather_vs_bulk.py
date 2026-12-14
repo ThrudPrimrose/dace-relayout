@@ -22,12 +22,23 @@ missing. The script prints one CSV row per variant and phase and a JSON line wit
 """
 
 import argparse
-import json
 import statistics
 import time
 
 import numpy
 from mpi4py import MPI
+from pydantic import BaseModel, ConfigDict
+
+
+class Summary(BaseModel):
+    """The medians line: immutable, no unknown keys."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    cells: int
+    levels: int
+    halo: int
+    medians: dict[str, dict[str, float]]
 
 
 def parse_args() -> argparse.Namespace:
@@ -128,7 +139,7 @@ def main() -> None:
                 seconds = statistics.median(samples[(variant, phase)])
                 medians[variant][phase] = seconds
                 print(f"{variant},{phase},{payload},{seconds:.9f},{payload / seconds / 1e9:.3f}")
-        print("JSON " + json.dumps({"cells": cells, "levels": levels, "halo": int(width), "medians": medians}))
+        print("JSON " + Summary(cells=cells, levels=levels, halo=int(width), medians=medians).model_dump_json())
 
 
 if __name__ == "__main__":

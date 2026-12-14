@@ -19,7 +19,12 @@ from relayout.ops import Block, LinearShuffle, Operation, Pad, Permute, Shuffle,
 
 
 def load_example(path: Path, name: str) -> ModuleType:
-    """Import an examples/ script as a module: examples/ is not an importable package."""
+    """Import an examples/ script as a module: examples/ is not an importable package.
+
+    Its directory is importable, as it is when the script runs, so scripts can import their siblings.
+    """
+    if str(path.parent) not in sys.path:
+        sys.path.insert(0, str(path.parent))
     spec = importlib.util.spec_from_file_location(name, path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)

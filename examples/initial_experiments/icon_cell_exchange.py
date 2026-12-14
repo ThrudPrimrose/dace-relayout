@@ -18,13 +18,13 @@ fixture; replaying an ICON grid requires replacing its connectivity, not changin
 from __future__ import annotations
 
 import argparse
-import json
 import pathlib
 import time
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
+from records import Frozen
 
 if TYPE_CHECKING:
     from mpi4py import MPI
@@ -328,12 +328,49 @@ def check_steps(comm: MPI.Comm, mesh: Mesh, layout: Layout, levels: int, steps: 
         owned = result
 
 
+class CellRecord(Frozen):
+    """One layout's timings on one rank."""
+
+    kind: Literal["measured"]
+    pattern: str
+    layout: str
+    physical_axis_order: tuple[str, str, str]
+    lane_padding: int
+    levels: int
+    repetitions: int
+    owned_cells: int
+    halo_cells: int
+    peers: list[int]
+    send_entries_by_peer: dict[str, int]
+    receive_entries_by_peer: dict[str, int]
+    send_bytes: int
+    receive_bytes: int
+    conversion_seconds: list[float]
+    prepacked_transport_seconds: list[float]
+    phases_seconds: dict[str, list[float]]
+
+
+class CellDocument(Frozen):
+    format: Literal[1]
+    kind: Literal["measured"]
+    pattern: str
+    scope: str
+    source_revision: str
+    ranks: int
+    cells: int
+    levels: int
+    nproma: int
+    correctness_steps: int
+    reverse_neighbors: bool
+    records: list[CellRecord]
+
+
 def make_span(comm: MPI.Comm, started: float) -> float:
     """Elapsed seconds on the slowest rank."""
     return max(comm.allgather(time.perf_counter() - started))
 
 
-def measure(comm: MPI.Comm, mesh: Mesh, layout: Layout, levels: int, repeats: int) -> dict[str, object]:
+def measure(comm: MPI.Comm, mesh: Mesh, layout: Layout, levels: int, repeats: int) -> CellRecord:
     """Time pack, transport, unpack, stencil, and total; time identical prepacked transport separately."""
     if repeats < 2:
         raise ValueError("measurement needs at least two repetitions")
@@ -374,25 +411,25 @@ def measure(comm: MPI.Comm, mesh: Mesh, layout: Layout, levels: int, repeats: in
         )
         records.append(np.max(np.asarray(times), axis=0))
     names = ("pack", "communication", "unpack", "stencil", "total")
-    return {
-        "kind": "measured",
-        "pattern": "ICON-inspired",
-        "layout": layout.name,
-        "physical_axis_order": layout.order,
-        "lane_padding": layout.lane_padding,
-        "levels": levels,
-        "repetitions": repeats,
-        "owned_cells": plan.owned.size,
-        "halo_cells": plan.halo.size,
-        "peers": sorted(plan.packets),
-        "send_entries_by_peer": {str(peer): packet.send_cells.size for peer, packet in plan.packets.items()},
-        "receive_entries_by_peer": {str(peer): packet.receive_cells.size for peer, packet in plan.packets.items()},
-        "send_bytes": sum(packet.send_bytes(levels) for packet in plan.packets.values()),
-        "receive_bytes": sum(packet.receive_bytes(levels) for packet in plan.packets.values()),
-        "conversion_seconds": conversion,
-        "prepacked_transport_seconds": transport,
-        "phases_seconds": {name: [record[index] for record in records] for index, name in enumerate(names)},
-    }
+    return CellRecord(
+        kind="measured",
+        pattern="ICON-inspired",
+        layout=layout.name,
+        physical_axis_order=layout.order,
+        lane_padding=layout.lane_padding,
+        levels=levels,
+        repetitions=repeats,
+        owned_cells=plan.owned.size,
+        halo_cells=plan.halo.size,
+        peers=sorted(plan.packets),
+        send_entries_by_peer={str(peer): packet.send_cells.size for peer, packet in plan.packets.items()},
+        receive_entries_by_peer={str(peer): packet.receive_cells.size for peer, packet in plan.packets.items()},
+        send_bytes=sum(packet.send_bytes(levels) for packet in plan.packets.values()),
+        receive_bytes=sum(packet.receive_bytes(levels) for packet in plan.packets.values()),
+        conversion_seconds=conversion,
+        prepacked_transport_seconds=transport,
+        phases_seconds={name: [record[index] for record in records] for index, name in enumerate(names)},
+    )
 
 
 def main() -> None:
@@ -413,21 +450,21 @@ def main() -> None:
         check_steps(comm, mesh, layout, args.levels, args.steps)
     records = [measure(comm, mesh, layout, args.levels, args.repeats) for layout in LAYOUTS.values()]
     if comm.Get_rank() == 0:
-        document = {
-            "format": 1,
-            "kind": "measured",
-            "pattern": "ICON-inspired",
-            "scope": "synthetic degree-three cell-neighbor exchange and consuming stencil; not full ICON",
-            "source_revision": "7de853356c97db40d9f57105c58e72c3bf822cb0",
-            "ranks": comm.Get_size(),
-            "cells": args.cells,
-            "levels": args.levels,
-            "nproma": args.nproma,
-            "correctness_steps": args.steps,
-            "reverse_neighbors": args.reverse_neighbors,
-            "records": records,
-        }
-        args.out.write_text(json.dumps(document, indent=1) + "\n")
+        document = CellDocument(
+            format=1,
+            kind="measured",
+            pattern="ICON-inspired",
+            scope="synthetic degree-three cell-neighbor exchange and consuming stencil; not full ICON",
+            source_revision="7de853356c97db40d9f57105c58e72c3bf822cb0",
+            ranks=comm.Get_size(),
+            cells=args.cells,
+            levels=args.levels,
+            nproma=args.nproma,
+            correctness_steps=args.steps,
+            reverse_neighbors=args.reverse_neighbors,
+            records=records,
+        )
+        args.out.write_text(document.model_dump_json(indent=1) + "\n")
         print(f"wrote {args.out}")
 
 

@@ -16,14 +16,14 @@ Run, for example:
 from __future__ import annotations
 
 import argparse
-import json
 import pathlib
 import time
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 import numpy.typing as npt
+from pydantic import BaseModel, ConfigDict
 
 from relayout.convert import placement, to_layout
 from relayout.corpus.icon_halo_stencil import (
@@ -261,12 +261,62 @@ def check_steps(comm: MPI.Comm, problem: LocalProblem, kinds: list[str], steps: 
             }
 
 
+class Frozen(BaseModel):
+    """Base of every record: immutable, no unknown keys."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+class EntityStats(Frozen):
+    owned: int
+    ghosts: int
+    logical_send_bytes: int
+    send_entries_by_peer: tuple[int, ...]
+    receive_entries_by_peer: tuple[int, ...]
+
+
+class HaloRecord(Frozen):
+    """One layout's timings on one rank."""
+
+    kind: Literal["measured"]
+    pattern: str
+    layout: str
+    core: str
+    rank: int
+    repetitions: int
+    levels: int
+    entities: dict[str, EntityStats]
+    conversion_seconds: tuple[float, ...]
+    prepacked_transport_seconds: tuple[float, ...]
+    phases_seconds: dict[str, tuple[float, ...]]
+
+
+class Verification(Frozen):
+    independent_global_reference: bool
+    exact_owned_values: bool
+    steps: int
+
+
+class HaloDocument(Frozen):
+    format: Literal[1]
+    kind: Literal["measured"]
+    pattern: str
+    scope: str
+    verification: Verification
+    ranks: int
+    cells: int
+    levels: int
+    nproma: int
+    reverse_neighbors: bool
+    records_by_layout: dict[str, list[HaloRecord]]
+
+
 def make_span(comm: MPI.Comm, started: float) -> float:
     """Elapsed seconds on the slowest rank, including rank skew already present at ``started``."""
     return max(comm.allgather(time.perf_counter() - started))
 
 
-def measure(comm: MPI.Comm, problem: LocalProblem, kind: str, repeats: int) -> dict[str, object]:
+def measure(comm: MPI.Comm, problem: LocalProblem, kind: str, repeats: int) -> HaloRecord:
     """Record conversion, packed transport, and the complete pack/exchange/unpack/stencil path."""
     if repeats < 2:
         raise ValueError("measurement needs at least two repetitions")
@@ -313,28 +363,28 @@ def measure(comm: MPI.Comm, problem: LocalProblem, kind: str, repeats: int) -> d
         )
         phases.append(np.max(np.asarray(samples), axis=0))
     names = ("pack", "communication", "unpack", "stencil", "total")
-    return {
-        "kind": "measured",
-        "pattern": "ICON-inspired",
-        "layout": kind,
-        "core": "numpy",
-        "rank": comm.Get_rank(),
-        "repetitions": repeats,
-        "levels": problem.mesh.levels,
-        "entities": {
-            name: {
-                "owned": len(part.owned),
-                "ghosts": len(part.extended) - len(part.owned),
-                "logical_send_bytes": part.logical_bytes(problem.mesh.levels),
-                "send_entries_by_peer": part.send_counts.tolist(),
-                "receive_entries_by_peer": part.receive_counts.tolist(),
-            }
+    return HaloRecord(
+        kind="measured",
+        pattern="ICON-inspired",
+        layout=kind,
+        core="numpy",
+        rank=comm.Get_rank(),
+        repetitions=repeats,
+        levels=problem.mesh.levels,
+        entities={
+            name: EntityStats(
+                owned=len(part.owned),
+                ghosts=len(part.extended) - len(part.owned),
+                logical_send_bytes=part.logical_bytes(problem.mesh.levels),
+                send_entries_by_peer=part.send_counts.tolist(),
+                receive_entries_by_peer=part.receive_counts.tolist(),
+            )
             for name, part in (("cell", problem.cells), ("edge", problem.edges), ("vertex", problem.vertices))
         },
-        "conversion_seconds": conversion,
-        "prepacked_transport_seconds": transport,
-        "phases_seconds": {name: [record[index] for record in phases] for index, name in enumerate(names)},
-    }
+        conversion_seconds=conversion,
+        prepacked_transport_seconds=transport,
+        phases_seconds={name: [record[index] for record in phases] for index, name in enumerate(names)},
+    )
 
 
 def main() -> None:
@@ -362,20 +412,20 @@ def main() -> None:
     records = [measure(comm, problem, kind, args.repeats) for kind in kinds]
     gathered = [comm.gather(record, root=0) for record in records]
     if comm.Get_rank() == 0:
-        document = {
-            "format": 1,
-            "kind": "measured",
-            "pattern": "ICON-inspired",
-            "scope": "synthetic typed cell/edge/vertex halo exchange and consuming stencil; not full ICON",
-            "verification": {"independent_global_reference": True, "exact_owned_values": True, "steps": args.steps},
-            "ranks": comm.Get_size(),
-            "cells": args.cells,
-            "levels": args.levels,
-            "nproma": args.nproma,
-            "reverse_neighbors": args.reverse_neighbors,
-            "records_by_layout": {kind: ranks for kind, ranks in zip(kinds, gathered, strict=True)},
-        }
-        args.out.write_text(json.dumps(document, indent=1) + "\n")
+        document = HaloDocument(
+            format=1,
+            kind="measured",
+            pattern="ICON-inspired",
+            scope="synthetic typed cell/edge/vertex halo exchange and consuming stencil; not full ICON",
+            verification=Verification(independent_global_reference=True, exact_owned_values=True, steps=args.steps),
+            ranks=comm.Get_size(),
+            cells=args.cells,
+            levels=args.levels,
+            nproma=args.nproma,
+            reverse_neighbors=args.reverse_neighbors,
+            records_by_layout={kind: ranks for kind, ranks in zip(kinds, gathered, strict=True)},
+        )
+        args.out.write_text(document.model_dump_json(indent=1) + "\n")
         print(f"wrote {args.out}")
 
 

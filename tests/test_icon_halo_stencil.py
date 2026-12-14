@@ -173,11 +173,11 @@ def test_one_rank_correctness_and_repeatable_phase_records() -> None:
     problem = build_local(make_mesh(cells=19, levels=3, nproma=4), 1, 0)
     bench.check_steps(OneRank(), problem, list(KINDS), steps=2)
     records = [bench.measure(OneRank(), problem, kind, repeats=2) for kind in KINDS]
-    assert all(record["entities"] == records[0]["entities"] for record in records)
+    assert all(record.entities == records[0].entities for record in records)
     for record in records:
-        assert set(record["phases_seconds"]) == {"pack", "communication", "unpack", "stencil", "total"}
-        assert all(len(samples) == 2 for samples in record["phases_seconds"].values())
-        assert all(value >= 0 for samples in record["phases_seconds"].values() for value in samples)
+        assert set(record.phases_seconds) == {"pack", "communication", "unpack", "stencil", "total"}
+        assert all(len(samples) == 2 for samples in record.phases_seconds.values())
+        assert all(value >= 0 for samples in record.phases_seconds.values() for value in samples)
 
 
 def test_each_layout_correctness_run_starts_from_the_same_initial_state(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -213,7 +213,7 @@ def test_real_mpi_typed_exchange_reference_and_timings() -> None:
     bench.check_steps(comm, problem, list(KINDS), steps=2)
     records = [bench.measure(comm, problem, kind, repeats=2) for kind in KINDS]
     for kind in KINDS:
-        markers = [record for record in records if record["layout"] == kind]
+        markers = [record for record in records if record.layout == kind]
         assert len(markers) == 1
-    logical_bytes = [record["entities"] for record in records]
+    logical_bytes = [record.entities for record in records]
     assert all(entry == logical_bytes[0] for entry in logical_bytes)

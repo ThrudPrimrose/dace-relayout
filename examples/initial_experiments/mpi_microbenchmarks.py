@@ -18,7 +18,6 @@ cannot be rescued by kernel details.
 """
 
 import argparse
-import json
 import math
 import os
 import pathlib
@@ -27,10 +26,12 @@ import socket
 import sys
 from collections.abc import Sequence
 from datetime import UTC, datetime
+from typing import Literal
 
 import numpy as np
 from mpi4py import MPI
 
+from records import Environment, MicrobenchmarkArguments, MicrobenchmarkDocument, MicrobenchmarkRecord
 from relayout.search.measure import Timing
 
 __all__ = ["OPERATIONS", "benchmark"]
@@ -131,12 +132,13 @@ def sample_time(comm: MPI.Comm, calls: int, run) -> float:
 def measure_operation(
     operation: str,
     message_bytes: int,
+    role: Literal["train", "test"],
     comm: MPI.Comm,
     repeats: int,
     warmup: int,
     sample_seconds: float,
     max_calls: int,
-) -> dict:
+) -> MicrobenchmarkRecord:
     """Time one operation at one payload; the median make-span per call is the record's time."""
     rank, ranks = comm.Get_rank(), comm.Get_size()
     send, receive = operation_buffers(operation, message_bytes, ranks, rank)
@@ -160,16 +162,17 @@ def measure_operation(
     # Below the timer resolution the true time is unknowable; report the resolution itself so no
     # zero sample reaches the analysis (which requires positive times).
     median = max(timing.median, MPI.Wtick())
-    return {
-        "operation": operation,
-        "message_bytes": message_bytes,
-        "ranks": ranks,
-        "time_seconds": median,
-        "samples_seconds": list(timing.samples),
-        "calls_per_sample": calls,
-        "repeats": repeats,
-        "contended": timing.contended,
-    }
+    return MicrobenchmarkRecord(
+        operation=operation,
+        message_bytes=message_bytes,
+        ranks=ranks,
+        time_seconds=median,
+        samples_seconds=list(timing.samples),
+        calls_per_sample=calls,
+        repeats=repeats,
+        contended=timing.contended,
+        role=role,
+    )
 
 
 def benchmark(
@@ -181,7 +184,7 @@ def benchmark(
     sample_seconds: float,
     max_calls: int,
     seed: int,
-) -> list[dict]:
+) -> list[MicrobenchmarkRecord]:
     """Measure every operation at both size sets, in one seeded interleaving of train and test."""
     if not MPI.Is_initialized():
         # The documented run prefix sets MPI4PY_RC_INITIALIZE=0; initialize explicitly then.
@@ -207,7 +210,7 @@ def benchmark(
         for message_bytes in (*train_sizes, *test_sizes):
             operation_buffers(operation, message_bytes, ranks, 0)
 
-    configurations = [
+    configurations: list[tuple[Literal["train", "test"], str, int]] = [
         (role, operation, message_bytes)
         for role, sizes in (("train", train_sizes), ("test", test_sizes))
         for message_bytes in sizes
@@ -217,14 +220,13 @@ def benchmark(
 
     records = []
     for role, operation, message_bytes in configurations:
-        record = measure_operation(operation, message_bytes, comm, repeats, warmup, sample_seconds, max_calls)
-        record["role"] = role
+        record = measure_operation(operation, message_bytes, role, comm, repeats, warmup, sample_seconds, max_calls)
         if comm.Get_rank() == 0:
             records.append(record)
-            ratio = record["time_seconds"] / message_bytes
+            ratio = record.time_seconds / message_bytes
             print(
                 f"{role:5s} {operation:9s} {message_bytes:>10d} B "
-                f"{record['time_seconds'] * 1e6:10.2f} us  {ratio * 1e9:8.2f} ns/B",
+                f"{record.time_seconds * 1e6:10.2f} us  {ratio * 1e9:8.2f} ns/B",
                 flush=True,
             )
     return records
@@ -256,31 +258,31 @@ def main() -> None:
     if MPI.COMM_WORLD.Get_rank() != 0:
         MPI.COMM_WORLD.Barrier()
         return
-    document = {
-        "format": 2,
-        "kind": "measured",
-        "created_utc": datetime.now(UTC).isoformat(),
-        "host": socket.gethostname(),
-        "mpi": MPI.Get_library_version().splitlines()[0],
-        "wtick_seconds": MPI.Wtick(),
-        "wtime_is_global": bool(MPI.WTIME_IS_GLOBAL),
-        "processor": MPI.Get_processor_name(),
-        "ranks": MPI.COMM_WORLD.Get_size(),
-        "arguments": {
-            "operations": sorted({record["operation"] for record in records}),
-            "requested_operations": args.operations,
-            "train_sizes": args.train_sizes,
-            "test_sizes": args.test_sizes,
-            "repeats": args.repeats,
-            "warmup": args.warmup,
-            "sample_us": args.sample_us,
-            "max_calls": args.max_calls,
-            "seed": args.seed,
-        },
-        "environment": {"OMPI_MCA_pml": os.environ.get("OMPI_MCA_pml", ""), "python": sys.version.split()[0]},
-        "records": records,
-    }
-    args.out.write_text(json.dumps(document, indent=1) + "\n")
+    document = MicrobenchmarkDocument(
+        format=2,
+        kind="measured",
+        created_utc=datetime.now(UTC),
+        host=socket.gethostname(),
+        mpi=MPI.Get_library_version().splitlines()[0],
+        wtick_seconds=MPI.Wtick(),
+        wtime_is_global=bool(MPI.WTIME_IS_GLOBAL),
+        processor=MPI.Get_processor_name(),
+        ranks=MPI.COMM_WORLD.Get_size(),
+        arguments=MicrobenchmarkArguments(
+            operations=sorted({record.operation for record in records}),
+            requested_operations=args.operations,
+            train_sizes=args.train_sizes,
+            test_sizes=args.test_sizes,
+            repeats=args.repeats,
+            warmup=args.warmup,
+            sample_us=args.sample_us,
+            max_calls=args.max_calls,
+            seed=args.seed,
+        ),
+        environment=Environment(OMPI_MCA_pml=os.environ.get("OMPI_MCA_pml", ""), python=sys.version.split()[0]),
+        records=records,
+    )
+    args.out.write_text(document.model_dump_json(indent=1) + "\n")
     print(f"wrote {args.out}")
     MPI.COMM_WORLD.Barrier()
 

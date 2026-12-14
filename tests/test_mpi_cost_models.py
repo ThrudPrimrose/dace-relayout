@@ -2,21 +2,81 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The pure cost-model arithmetic and error metrics, without an MPI launch."""
 
-import json
 import pathlib
 from types import ModuleType
+from typing import Any
 
 import numpy as np
 import pytest
 
 from tests.conftest import load_example
 
-MODELS = pathlib.Path(__file__).parents[1] / "examples" / "initial_experiments" / "mpi_cost_models.py"
+EXPERIMENTS = pathlib.Path(__file__).parents[1] / "examples" / "initial_experiments"
+MODELS = EXPERIMENTS / "mpi_cost_models.py"
 
 
 def cost_models() -> ModuleType:
     """The analysis script as a module: examples/ is not an importable package."""
     return load_example(MODELS, "mpi_cost_models")
+
+
+def microbenchmark_document(seconds: float) -> str:
+    """The JSON ``mpi_microbenchmarks.py`` writes, built through its shared model."""
+    shared = load_example(EXPERIMENTS / "records.py", "records")
+    document = shared.MicrobenchmarkDocument(
+        format=2,
+        kind="measured",
+        created_utc="2026-12-14T00:00:00+00:00",
+        host="host",
+        mpi="Open MPI",
+        wtick_seconds=1e-9,
+        wtime_is_global=False,
+        processor="host",
+        ranks=2,
+        arguments={
+            "operations": ["bcast"],
+            "requested_operations": ["bcast"],
+            "train_sizes": [8],
+            "test_sizes": [32],
+            "repeats": 1,
+            "warmup": 0,
+            "sample_us": 50.0,
+            "max_calls": 1000,
+            "seed": 0,
+        },
+        environment={"OMPI_MCA_pml": "", "python": "3.12.0"},
+        records=[
+            {
+                "operation": "bcast",
+                "message_bytes": 8,
+                "ranks": 2,
+                "time_seconds": seconds,
+                "samples_seconds": [seconds],
+                "calls_per_sample": 1,
+                "repeats": 1,
+                "contended": False,
+                "role": "train",
+            }
+        ],
+    )
+    return str(document.model_dump_json(indent=1))
+
+
+def sourced(
+    models: ModuleType, operation: str, ranks: int, size: int, role: str, seconds: float, source: str = "run.json"
+) -> Any:  # a SourcedRecord
+    return models.SourcedRecord(
+        operation=operation,
+        ranks=ranks,
+        message_bytes=size,
+        role=role,
+        time_seconds=seconds,
+        samples_seconds=[seconds],
+        calls_per_sample=1,
+        repeats=1,
+        contended=False,
+        source=source,
+    )
 
 
 def test_each_operation_has_the_documented_critical_path_features() -> None:
@@ -63,15 +123,7 @@ def test_a_hockney_sized_delay_is_recovered_on_held_out_sizes() -> None:
         for role, sizes in (("train", (8, 128, 2048)), ("test", (32, 512))):
             for size in [s for s in sizes if s % 4 == 0]:
                 nbytes = models.features(operation, size, 4).bytes
-                records.append(
-                    {
-                        "operation": operation,
-                        "ranks": 4,
-                        "message_bytes": size,
-                        "role": role,
-                        "time_seconds": delay + bandwidth * nbytes,
-                    }
-                )
+                records.append(sourced(models, operation, 4, size, role, delay + bandwidth * nbytes))
     fits = {fit.name: fit for fit in models.evaluate(records)}
     assert fits["hockney-per-op"].overall.mape < 1e-3
     assert all(np.isfinite(fit.overall.mape) for fit in fits.values())
@@ -87,37 +139,21 @@ def test_a_zero_prediction_is_an_infinite_worst_ratio() -> None:
 
 def test_merged_runs_with_one_name_keep_distinct_keys(tmp_path: pathlib.Path) -> None:
     models = cost_models()
-    first = tmp_path / "run" / "measurements.json"
-    second = tmp_path / "other" / "measurements.json"
-    first.parent.mkdir(parents=True)
-    second.parent.mkdir(parents=True)
-    for path in (first, second):
-        path.write_text(json.dumps({"records": []}) + "\n")
-    first.write_text(
-        json.dumps(
-            {"records": [{"operation": "bcast", "ranks": 2, "message_bytes": 8, "role": "train", "time_seconds": 1e-6}]}
-        )
-        + "\n"
-    )
-    second.write_text(
-        json.dumps(
-            {"records": [{"operation": "bcast", "ranks": 2, "message_bytes": 8, "role": "train", "time_seconds": 2e-6}]}
-        )
-        + "\n"
-    )
-    records = models.load_records([first, second])
-    assert len({record["key"] for record in records}) == 2
+    paths = [tmp_path / "run" / "measurements.json", tmp_path / "other" / "measurements.json"]
+    for path, seconds in zip(paths, (1e-6, 2e-6), strict=True):
+        path.parent.mkdir(parents=True)
+        path.write_text(microbenchmark_document(seconds) + "\n")
+    records = models.load_records(paths)
+    assert len({record.key for record in records}) == 2
+    assert [record.time_seconds for record in records] == [1e-6, 2e-6]
 
 
-def test_select_copies_instead_of_mutating_the_caller() -> None:
+def test_select_relabels_without_touching_the_caller() -> None:
     models = cost_models()
-    records = [
-        {"operation": "bcast", "ranks": 2, "message_bytes": 8, "role": "test", "time_seconds": 1e-6},
-        {"operation": "bcast", "ranks": 4, "message_bytes": 8, "role": "test", "time_seconds": 1e-6},
-    ]
+    records = [sourced(models, "bcast", 2, 8, "test", 1e-6), sourced(models, "bcast", 4, 8, "test", 1e-6)]
     relabelled = models.select(records, test_ranks=(4,))
-    assert [record["role"] for record in relabelled] == ["train", "test"]
-    assert [record["role"] for record in records] == ["test", "test"]
+    assert [record.role for record in relabelled] == ["train", "test"]
+    assert [record.role for record in records] == ["test", "test"]
 
 
 def test_a_held_out_operation_drops_only_the_per_operation_fit() -> None:
@@ -126,15 +162,9 @@ def test_a_held_out_operation_drops_only_the_per_operation_fit() -> None:
     for operation in ("bcast", "reduce"):
         for role, size in (("train", 8), ("test", 32)):
             records.append(
-                {
-                    "operation": operation,
-                    "ranks": 2,
-                    "message_bytes": size,
-                    "role": role,
-                    "time_seconds": 1e-6 + 2e-9 * models.features(operation, size, 2).bytes,
-                }
+                sourced(models, operation, 2, size, role, 1e-6 + 2e-9 * models.features(operation, size, 2).bytes)
             )
-    records = [record for record in records if not (record["operation"] == "reduce" and record["role"] == "train")]
+    records = [record for record in records if not (record.operation == "reduce" and record.role == "train")]
     fits = models.evaluate(records, test_operations=("reduce",))
     names = {fit.name for fit in fits}
     assert "hockney-per-op" not in names

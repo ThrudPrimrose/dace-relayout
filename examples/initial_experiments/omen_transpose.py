@@ -24,7 +24,6 @@ the make-span over the ranks of one whole call; the configuration order is shuff
 """
 
 import argparse
-import json
 import pathlib
 import random
 import socket
@@ -35,6 +34,8 @@ import dace
 import numpy as np
 from dace.sdfg.utils import distributed_compile
 from mpi4py import MPI
+from pydantic import JsonValue
+from records import Frozen, RunHeader
 
 from relayout.corpus import omen_sse
 from relayout.corpus.omen_sse.sse_mpi import sse_mpi
@@ -42,7 +43,37 @@ from relayout.passes.sdfg.apply_requests import apply_requests
 from relayout.requests import parse_requests
 from relayout.search.measure import Timing
 
-__all__ = ["CONFIGS", "measure"]
+__all__ = ["CONFIGS", "OmenArguments", "OmenDocument", "OmenRecord", "measure"]
+
+
+class OmenRecord(Frozen):
+    """One configuration: whether Sigma matched the reference, and its median make-span."""
+
+    correct: bool
+    max_error: float
+    samples_seconds: list[float]
+    time_seconds: float
+    contended: bool
+
+
+class OmenArguments(Frozen):
+    size: str
+    nkz: int | None
+    ne: int | None
+    scale: int
+    requested_configs: list[str]
+    repeats: int
+    warmup: int
+    seed: int
+
+
+class OmenDocument(RunHeader):
+    size: dict[str, int]
+    payload_bytes_per_rank: int
+    configs: dict[str, dict[str, JsonValue]]
+    arguments: OmenArguments
+    records: dict[str, OmenRecord]
+
 
 #: The three layouts. ``phase2`` makes each atom's global energy window contiguous in ``Gk``;
 #: ``precomm`` pays the corresponding transpose in the pack, before the Alltoall, and unpacks
@@ -137,21 +168,23 @@ def measure(
     repeats: int,
     warmup: int,
     seed: int,
-) -> dict:
+) -> dict[str, OmenRecord]:
     """Check then time every configuration, interleaving repetitions to expose drift."""
-    output = {name: {"correct": False, "samples_seconds": []} for name in functions}
+    checks: dict[str, tuple[bool, float]] = {}
     for name, function in functions.items():
         Sigmal = np.zeros_like(expected)
         function(**args, Sigmal=Sigmal, NE=ne, **symbols)
-        error = float(np.max(np.abs(Sigmal - expected)))
-        output[name]["correct"] = bool(np.allclose(Sigmal, expected, rtol=1e-12, atol=0.0))
-        output[name]["max_error"] = error
+        checks[name] = (
+            bool(np.allclose(Sigmal, expected, rtol=1e-12, atol=0.0)),
+            float(np.max(np.abs(Sigmal - expected))),
+        )
     # Agree before raising or timing: a rank-partition-dependent mismatch must abort every rank
     # together, never strand the healthy ranks in the barriers below.
-    if not comm.allreduce(all(record["correct"] for record in output.values()), MPI.LAND):
-        bad = {name: record["max_error"] for name, record in output.items() if not record["correct"]}
+    if not comm.allreduce(all(correct for correct, _ in checks.values()), MPI.LAND):
+        bad = {name: error for name, (correct, error) in checks.items() if not correct}
         raise RuntimeError(f"wrong Sigma in {bad}")
 
+    samples: dict[str, list[float]] = {name: [] for name in functions}
     generator = random.Random(seed)
     for _ in range(warmup):
         for function in functions.values():
@@ -168,11 +201,18 @@ def measure(
             started = MPI.Wtime()
             functions[name](**args, Sigmal=Sigmal, NE=ne, **symbols)
             elapsed = MPI.Wtime() - started
-            output[name]["samples_seconds"].append(max(comm.allgather(elapsed)))
+            samples[name].append(max(comm.allgather(elapsed)))
+    output = {}
     for name in functions:
-        timing = Timing(tuple(output[name]["samples_seconds"]))
-        output[name]["time_seconds"] = timing.median
-        output[name]["contended"] = timing.contended
+        timing = Timing(tuple(samples[name]))
+        correct, error = checks[name]
+        output[name] = OmenRecord(
+            correct=correct,
+            max_error=error,
+            samples_seconds=samples[name],
+            time_seconds=timing.median,
+            contended=timing.contended,
+        )
     return output
 
 
@@ -182,10 +222,10 @@ def payload_bytes(symbols: dict) -> int:
     return int(chunk * 16)
 
 
-def markdown(records: dict, ranks: int, symbols: dict) -> str:
+def markdown(records: dict[str, OmenRecord], ranks: int, symbols: dict) -> str:
     """A small table: time, speedup over the default layout, and whether the result was checked."""
     baseline = "identity" if "identity" in records else next(iter(records))
-    baseline_time = records[baseline]["time_seconds"]
+    baseline_time = records[baseline].time_seconds
     lines = [
         f"OMEN SSE on {ranks} ranks; one Alltoall sends {payload_bytes(symbols) / 1e6:.1f} MB per rank.",
         "",
@@ -193,10 +233,10 @@ def markdown(records: dict, ranks: int, symbols: dict) -> str:
         "|---|---:|---:|---:|---|",
     ]
     for name, record in records.items():
-        speedup = baseline_time / record["time_seconds"] if record["time_seconds"] else float("nan")
+        speedup = baseline_time / record.time_seconds if record.time_seconds else float("nan")
         lines.append(
-            f"| {name} | {record['time_seconds']:.6f} | {speedup:.2f}x | "
-            f"{record['max_error']:.2e} | {'yes' if record['correct'] else 'no'} |"
+            f"| {name} | {record.time_seconds:.6f} | {speedup:.2f}x | "
+            f"{record.max_error:.2e} | {'yes' if record.correct else 'no'} |"
         )
     lines += [
         "",
@@ -235,32 +275,32 @@ def main() -> None:
     if comm.Get_rank() != 0:
         comm.Barrier()
         return
-    document = {
-        "format": 2,
-        "kind": "measured",
-        "created_utc": datetime.now(UTC).isoformat(),
-        "host": socket.gethostname(),
-        "mpi": MPI.Get_library_version().splitlines()[0],
-        "wtick_seconds": MPI.Wtick(),
-        "wtime_is_global": bool(MPI.WTIME_IS_GLOBAL),
-        "processor": MPI.Get_processor_name(),
-        "ranks": comm.Get_size(),
-        "size": size,
-        "payload_bytes_per_rank": payload_bytes(symbols),
-        "configs": CONFIGS,
-        "arguments": {
-            "size": args.size,
-            "nkz": args.nkz,
-            "ne": args.ne,
-            "scale": args.scale,
-            "requested_configs": args.configs,
-            "repeats": args.repeats,
-            "warmup": args.warmup,
-            "seed": args.seed,
-        },
-        "records": records,
-    }
-    args.out.write_text(json.dumps(document, indent=1) + "\n")
+    document = OmenDocument(
+        format=2,
+        kind="measured",
+        created_utc=datetime.now(UTC),
+        host=socket.gethostname(),
+        mpi=MPI.Get_library_version().splitlines()[0],
+        wtick_seconds=MPI.Wtick(),
+        wtime_is_global=bool(MPI.WTIME_IS_GLOBAL),
+        processor=MPI.Get_processor_name(),
+        ranks=comm.Get_size(),
+        size=size,
+        payload_bytes_per_rank=payload_bytes(symbols),
+        configs=CONFIGS,
+        arguments=OmenArguments(
+            size=args.size,
+            nkz=args.nkz,
+            ne=args.ne,
+            scale=args.scale,
+            requested_configs=args.configs,
+            repeats=args.repeats,
+            warmup=args.warmup,
+            seed=args.seed,
+        ),
+        records=records,
+    )
+    args.out.write_text(document.model_dump_json(indent=1) + "\n")
     print(markdown(records, comm.Get_size(), symbols))
     print(f"wrote {args.out}")
     comm.Barrier()

@@ -120,14 +120,14 @@ def test_real_mpi_equal_payload_prepacked_transport_and_complete_path_measuremen
     comm = mpi_or_skip().COMM_WORLD
     mesh = icon.make_mesh(cells=2 * (3 * comm.Get_size() + 2), ranks=comm.Get_size(), nproma=5)
     records = [icon.measure(comm, mesh, layout, levels=3, repeats=2) for layout in icon.LAYOUTS.values()]
-    send_entries = [record["send_entries_by_peer"] for record in records]
-    receive_entries = [record["receive_entries_by_peer"] for record in records]
+    send_entries = [record.send_entries_by_peer for record in records]
+    receive_entries = [record.receive_entries_by_peer for record in records]
     assert all(entries == send_entries[0] for entries in send_entries)
     assert all(entries == receive_entries[0] for entries in receive_entries)
-    assert len({record["send_bytes"] for record in records}) == 1
-    assert len({record["receive_bytes"] for record in records}) == 1
+    assert len({record.send_bytes for record in records}) == 1
+    assert len({record.receive_bytes for record in records}) == 1
     for record in records:
-        assert len(record["prepacked_transport_seconds"]) == 2
-        assert len(record["conversion_seconds"]) == 2
-        assert set(record["phases_seconds"]) == {"pack", "communication", "unpack", "stencil", "total"}
-        assert all(len(samples) == 2 for samples in record["phases_seconds"].values())
+        assert len(record.prepacked_transport_seconds) == 2
+        assert len(record.conversion_seconds) == 2
+        assert set(record.phases_seconds) == {"pack", "communication", "unpack", "stencil", "total"}
+        assert all(len(samples) == 2 for samples in record.phases_seconds.values())
