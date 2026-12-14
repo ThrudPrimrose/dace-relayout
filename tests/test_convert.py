@@ -56,7 +56,7 @@ def probes(source: np.dtype) -> np.ndarray:
     rng = np.random.default_rng(7)
     values = rng.standard_normal(4000) * np.exp2(rng.integers(-30, 20, 4000))
     edges = [0.0, -0.0, np.inf, -np.inf, np.nan, 448.0, 449.0, 464.0, 65504.0, 65519.9, 65520.0, 57344.0, 61440.0]
-    edges += [-0.0026474]  # a bfloat16 near-tie ml_dtypes rounds through float32
+    edges += [-0.0026474]  # a bfloat16 near-tie: rounding through float32 first would give the other neighbour
     for fmt in NARROW.values():
         info = ml_dtypes.finfo(fmt)  # type: ignore[no-untyped-call]  # ml_dtypes ships no annotations for finfo
         grid = np.array([info.tiny, info.smallest_subnormal, float(info.max)], dtype=np.float64)
@@ -88,9 +88,10 @@ def test_every_narrow_format_rounds_like_numpy(source: str, tmp_path: pathlib.Pa
         np.testing.assert_array_equal(back, expected.astype(np.dtype(source)))
 
 
-def test_a_cast_to_bool_is_not_zero_and_from_int_rounds_like_ml_dtypes(tmp_path: pathlib.Path) -> None:
+def test_a_cast_to_bool_is_not_zero_and_from_int_rounds_once_like_ml_dtypes(tmp_path: pathlib.Path) -> None:
     """A bool is the byte 1 for every value but zero (0.5, 256 and NaN included), as numpy casts; an int64
-    narrows to bfloat16 through float, as ml_dtypes does (2**24 + 2**16 + 1 rounds twice to 2**24)."""
+    narrows to bfloat16 in one rounding, as ml_dtypes >= 0.7 does (2**24 + 2**16 + 1 rounds up, where
+    rounding through float first would tie down to 2**24)."""
     flat = IndexMap.identity(["n"])
     sources = {
         "float64": np.array([0.0, -0.0, 0.5, -0.25, np.nan, np.inf, 2.0, 1e-300]),
@@ -293,6 +294,16 @@ def test_the_device_kernels_match_the_host(tmp_path: pathlib.Path) -> None:
     stored = cp.zeros(expected.shape, dtype=cp.uint16)
     module.get_function("relayout_in_A")((32,), (128,), (cp.asarray(logical), stored, np.int64(10), np.int64(5)))
     np.testing.assert_array_equal(cp.asnumpy(stored), expected)
+    # a GPU widens every float NaN to one canonical NaN; the kernels keep sign and payload as the host does
+    nans = np.array([np.nan, -np.nan, 1.5, -np.inf], dtype=np.float32)
+    flat = IndexMap.identity(["n"])
+    for target in ("float64", *NARROW):
+        dtype = np.dtype(np.float64) if target == "float64" else NARROW[target]
+        bits = np.dtype(f"uint{8 * dtype.itemsize}")
+        module = cp.RawModule(code=device_source([Conversion(f"nan_{target}", flat, "float32", target)]))
+        out = cp.zeros(nans.size, dtype=bits)
+        module.get_function(f"relayout_in_nan_{target}")((1,), (32,), (cp.asarray(nans), out, np.int64(nans.size)))
+        np.testing.assert_array_equal(cp.asnumpy(out), nans.astype(dtype).view(bits), err_msg=target)
 
 
 if __name__ == "__main__":
@@ -304,7 +315,7 @@ if __name__ == "__main__":
             test_every_narrow_format_rounds_like_numpy(source, pathlib.Path(tmp))
     test_the_numpy_form_folds_a_root_over_the_grid()
     with tempfile.TemporaryDirectory() as tmp:
-        test_a_cast_to_bool_is_not_zero_and_from_int_rounds_like_ml_dtypes(pathlib.Path(tmp))
+        test_a_cast_to_bool_is_not_zero_and_from_int_rounds_once_like_ml_dtypes(pathlib.Path(tmp))
     with tempfile.TemporaryDirectory() as tmp:
         test_a_layout_and_a_cast_are_one_pass_both_ways(pathlib.Path(tmp))
     with tempfile.TemporaryDirectory() as tmp:

@@ -44,15 +44,13 @@ __all__ = [
 @dataclass(frozen=True, slots=True)
 class Element:
     """An element type by its numpy name: its C storage type, and for a format stored as bits its
-    ``(exponent bits, mantissa bits, finite-only)``; ``component`` names a complex type's part.
-    ``via_float`` rounds a double to float before the format, as ml_dtypes converts (numpy's float16
-    rounds a double once)."""
+    ``(exponent bits, mantissa bits, finite-only)``; ``component`` names a complex type's part. Every
+    format rounds a double once, as numpy (float16) and ml_dtypes >= 0.7 (bfloat16, fp8) convert."""
 
     name: str
     c_type: str
     bits: tuple[int, int, bool] | None = None
     component: str | None = None
-    via_float: bool = False
 
 
 ELEMENTS = {
@@ -61,9 +59,9 @@ ELEMENTS = {
         Element("float64", "double"),
         Element("float32", "float"),
         Element("float16", "uint16_t", (5, 10, False)),
-        Element("bfloat16", "uint16_t", (8, 7, False), via_float=True),
-        Element("float8_e4m3fn", "uint8_t", (4, 3, True), via_float=True),
-        Element("float8_e5m2", "uint8_t", (5, 2, False), via_float=True),
+        Element("bfloat16", "uint16_t", (8, 7, False)),
+        Element("float8_e4m3fn", "uint8_t", (4, 3, True)),
+        Element("float8_e5m2", "uint8_t", (5, 2, False)),
         Element("complex128", "relayout_c128", component="float64"),
         Element("complex64", "relayout_c64", component="float32"),
         Element("int64", "int64_t"),
@@ -81,6 +79,8 @@ def fp_header() -> str:
 
 
 def as_double(element: Element, value: str) -> str:
+    if element.name == "float32":
+        return f"relayout_widen_float({value})"
     if element.bits is None:
         return f"(double)({value})"
     ebits, mbits, finite = element.bits
@@ -104,11 +104,8 @@ def cast(source: Element, target: Element, value: str) -> str:
     if target.bits is not None:
         ebits, mbits, finite = target.bits
         wide = as_double(source, value)
-        if target.via_float and source.bits is None and source.name != "float32":
-            # ml_dtypes converts a double and an integer through float, so an int64 above 2**24 rounds twice
-            wide = f"(double)(float)({wide})"
         return f"({target.c_type})relayout_narrow({wide}, {ebits}, {mbits}, {int(finite)})"
-    if source.bits is not None:
+    if source.bits is not None or target.name == "float64":
         return f"({target.c_type})({as_double(source, value)})"
     return f"({target.c_type})({value})"
 

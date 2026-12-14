@@ -21,7 +21,7 @@ dependencies = [
     "numpy>=2.5.5",
     "ordered-set>=4.1.0",
     "pydantic>=2.14.4",
-    "sympy",
+    "sympy>=1.14.0",
 ]
 
 [project.urls]
@@ -31,13 +31,13 @@ Changelog = "https://github.com/ThrudPrimrose/dace-relayout/blob/main/CHANGELOG.
 [project.optional-dependencies]
 main = ["dace>=2.0.0b2"]
 extended = ["dace-extended>=1.1.7"]
-mpi = ["mpi4py"]
+mpi = ["mpi4py>=4.1.2"]
 
 # Checkout-only: dace-fortran is not on PyPI, so naming it in the published metadata (an extra) would let whoever
 # registers the name there run code on `pip install dace-relayout[...]`. Groups are never published.
 [dependency-groups]
 # scipy: the rank correlations of examples/initial_experiments/mpi_cost_models.py.
-dev = ["pytest", "pytest-timeout", "ruff", "pre-commit", "ml-dtypes", "mypy", "pyright[nodejs]", "scipy"]
+dev = ["pytest", "pytest-timeout", "ruff", "pre-commit", "ml-dtypes>=0.7.0", "mypy", "pyright[nodejs]", "scipy"]
 # The Fortran kernels: dace-fortran builds its nanobind bridge on first use but lists nanobind only in its
 # testing group.
 fortran = ["dace-fortran", "nanobind"]
