@@ -307,6 +307,7 @@ def plane_pointwise() -> dace.SDFG:
     return sdfg
 
 
+@pytest.mark.extended
 def test_a_composed_cmod_lane_zips_and_unzips_into_independent_arrays() -> None:
     """One record per block over a lane composed of a block index and a lane index, both spelled as
     calls: the zip takes the block index into the record element and spells the lane CMod(i, 4), one
@@ -364,6 +365,7 @@ def test_a_composed_cmod_lane_zips_and_unzips_into_independent_arrays() -> None:
     np.testing.assert_allclose(b, expected)
 
 
+@pytest.mark.extended
 def test_two_composed_lanes_split_a_rank_2_member() -> None:
     """One record per block pair over two lanes spelled as calls: each of the two map indices
     composes its own block index and lane index, the zip takes the block pair into the record
@@ -451,6 +453,7 @@ def test_two_composed_lanes_split_a_rank_2_member() -> None:
     np.testing.assert_allclose(b, expected)
 
 
+@pytest.mark.extended
 def test_an_int_floor_lane_zips_and_unzips_into_independent_arrays() -> None:
     """One record per lane element over a block index spelled as a call: the layout orders the lane
     before the block, so the zip takes the lane index into the record element and spells the block

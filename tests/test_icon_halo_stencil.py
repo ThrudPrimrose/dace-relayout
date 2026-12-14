@@ -145,6 +145,7 @@ def test_four_rank_replay_refreshes_ghosts_and_matches_explicit_reference_for_tw
         expected["vertex"] = field_values(mesh.cells, mesh.levels, 2) - (step + 1) / 1000
 
 
+@pytest.mark.extended
 def test_sdfg_consuming_stencil_matches_the_independent_reference() -> None:
     mesh = make_mesh(cells=19, levels=4, nproma=5)
     problem = build_local(mesh, 1, 0)

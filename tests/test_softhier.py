@@ -8,6 +8,8 @@ from dace import placement
 from relayout.layout import IndexMap
 from relayout.softhier import block_cyclic, placement_for
 
+pytestmark = pytest.mark.extended
+
 
 def node_at(place: placement.Placement, index: tuple[int, ...]) -> int:
     params = place.index_map.params

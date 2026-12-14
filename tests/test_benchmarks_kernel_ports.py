@@ -16,6 +16,7 @@ candidate set (k02: 7, k13: 25) a representative SUBSET is swept so the test sta
 kernel's candidates (``tests/layout_candidates.py``) still enumerates the full family for a real (timed) sweep. Correctness is
 the invariant; timing is not asserted."""
 
+import pytest
 from collections.abc import Mapping, Sequence
 
 from dace.frontend.python.parser import DaceProgram
@@ -67,6 +68,8 @@ from tests.layout_candidates import (
     k17_knn_bruteforce_candidates,
     k18_scattering_self_energies_candidates,
 )
+
+pytestmark = pytest.mark.extended
 
 
 def check(

@@ -15,7 +15,28 @@ from typing import Any
 
 import pytest
 
+from relayout.flavour import EXTENDED
 from relayout.ops import Block, LinearShuffle, Operation, Pad, Permute, Shuffle, Split, Unblock, Unpad, Unsplit
+
+
+def pytest_ignore_collect(collection_path: Path) -> bool:
+    """On spcl's dace, do not import a test module marked ``extended`` as a whole: it imports modules only
+    dace-extended has at its top, so collecting it would fail."""
+    return (
+        not EXTENDED
+        and collection_path.suffix == ".py"
+        and "\npytestmark = pytest.mark.extended\n" in collection_path.read_text()
+    )
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """Skip the tests marked ``extended`` on spcl's dace: a feature gate, the tests run on dace-extended."""
+    if EXTENDED:
+        return
+    skip = pytest.mark.skip(reason="needs dace-extended (extra 'extended')")
+    for item in items:
+        if "extended" in item.keywords:
+            item.add_marker(skip)
 
 
 def load_example(path: Path, name: str) -> ModuleType:

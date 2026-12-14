@@ -7,18 +7,21 @@ for it (a numpy / mpi4py program or an SDFG) and generates the kernels that conv
 
 ## Install
 
-From PyPI (the distribution is `dace-relayout`; the import stays `relayout`):
+From PyPI (the distribution is `dace-relayout`; the import stays `relayout`). relayout installs no DaCe by
+itself: pick exactly one extra, and `import relayout` raises an `ImportError` naming both while neither is installed.
 
 ```
-pip install dace-relayout                      # add [mpi] for the distributed passes
-pip install "dace @ git+https://github.com/spcl/dace.git@extended"   # relayout follows dace's extended branch
+pip install "dace-relayout[main]"       # spcl's dace (PyPI): the layout passes, a subset of the features
+pip install "dace-relayout[extended]"   # dace-extended: every feature
 ```
 
-PyPI's `dace` is not the `extended` branch, so install it from GitHub as above (hpcagent-bench users: its
-`hpcagent-bench setup` installs the commit the benchmark pins). From a checkout:
+The two extras install the same `dace` package and exclude each other. A feature built on a module only
+dace-extended has (the schedule cleanup and `prepare`, untiling blocked loops, the search over layouts, the
+SoftHier placement) raises an `ImportError` naming `dace-relayout[extended]` when it is used on spcl's dace.
+Add `[mpi]` for the distributed passes (`"dace-relayout[extended,mpi]"`). From a checkout:
 
 ```
-uv sync --extra mpi --group dev        # add --group fortran for the Fortran kernels (needs LLVM flang)
+uv sync --extra extended --extra mpi --group dev   # or --extra main; add --group fortran for the Fortran kernels (needs LLVM flang)
 ```
 
 The Fortran kernels need a checkout (`uv sync --group fortran`): dace-fortran is not on PyPI. An SDFG

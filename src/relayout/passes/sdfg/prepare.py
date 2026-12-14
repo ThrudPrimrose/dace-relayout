@@ -1,7 +1,12 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """The SDFG in the form the layout passes read best: tiled loops over blocked arrays untiled, canonicalized,
 nested SDFGs receiving whole arrays, no views but those a library node reads, implicit copies explicit.
 """
+
+from relayout.flavour import extended_only
+
+extended_only("relayout.passes.sdfg.prepare")
 
 import dace
 from dace import data

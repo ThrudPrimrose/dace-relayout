@@ -21,8 +21,11 @@ __all__ = [
     "LAID",
     "LayoutError",
     "Symbolic",
+    "SymbolicLike",
     "always_runs",
     "array_desc",
+    "as_basic",
+    "as_expr",
     "as_range",
     "constant",
     "copy_through_tasklets",
@@ -36,6 +39,7 @@ __all__ = [
     "packed_strides",
     "product",
     "remove_path_edge",
+    "simplified",
 ]
 
 
@@ -46,6 +50,34 @@ CONVERSION = "relayout_conversion_"
 
 #: A dace symbolic value: a sympy expression or a plain int.
 type Symbolic = sympy.Expr | int
+
+
+#: Anything a subset bound, loop bound or parsed expression can be (``sympy.Basic`` also covers sympy's own stubs,
+#: which declare ``Basic`` where an ``Expr`` is returned).
+type SymbolicLike = sympy.Basic | symbolic.SymExpr | int | float | str
+
+
+def as_basic(value: SymbolicLike) -> sympy.Basic:
+    """``value`` as a sympy ``Basic`` (relationals and booleans stay); a ``SymExpr`` contributes its main expression."""
+    inner = value.expr if isinstance(value, symbolic.SymExpr) else value
+    if isinstance(inner, (int, float, str)):
+        inner = symbolic.pystr_to_symbolic(inner)
+    if not isinstance(inner, sympy.Basic):
+        raise TypeError(f"{inner!r} is not a sympy object")
+    return inner
+
+
+def as_expr(value: SymbolicLike) -> sympy.Expr:
+    """``value`` as a sympy ``Expr``; a relational or boolean is refused."""
+    inner = as_basic(value)
+    if not isinstance(inner, sympy.Expr):
+        raise TypeError(f"{inner!r} is not a sympy expression")
+    return inner
+
+
+def simplified(value: SymbolicLike) -> sympy.Expr:
+    """``symbolic.simplify`` of ``value``, narrowed to ``sympy.Expr``."""
+    return as_expr(symbolic.simplify(as_expr(value)))
 
 
 def expr(text: str) -> sympy.Expr:

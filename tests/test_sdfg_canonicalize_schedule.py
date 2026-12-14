@@ -4,6 +4,7 @@
 ``%``, a tiled map over a flat array is merged back, and a map nest is ordered by stride; every result
 computes what the program computed."""
 
+import pytest
 from collections.abc import Sequence
 
 import numpy as np
@@ -16,6 +17,8 @@ from relayout.passes.sdfg.prepare import prepare
 from relayout.passes.sdfg.relayout_array import relayout_array
 from relayout.layout import IndexMap
 from relayout.ops import ArraySpec, Block, Operation, Permute, run
+
+pytestmark = pytest.mark.extended
 
 N, M, K = (dace.symbol(s) for s in "NMK")
 

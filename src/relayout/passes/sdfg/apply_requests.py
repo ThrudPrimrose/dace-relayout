@@ -14,11 +14,10 @@ from collections.abc import Callable
 import dace
 import numpy as np
 from dace import data, nodes
-from dace.ordered import OrderedSet
 from dace.sdfg import propagation
 
 from relayout.ops import ArraySpec, Cast, DigitOperation, Precision, Requests, Unzip, Zip
-from relayout.passes.sdfg.canonicalize_schedule import canonicalize_schedule
+from relayout.ordered import OrderedSet
 from relayout.passes.sdfg.pack_mpi_buffers import MpiBuffer, pack_mpi_buffers
 from relayout.passes.sdfg.relayout_array import relayout_array
 from relayout.passes.sdfg.unzip_array import unzip_array
@@ -127,5 +126,7 @@ def apply_requests(
     pack_mpi_buffers(pending)
     propagation.propagate_memlets_sdfg(sdfg)
     if requests.schedule_cleanup:
+        from relayout.passes.sdfg.canonicalize_schedule import canonicalize_schedule  # extended only
+
         canonicalize_schedule(sdfg, {working[name] for name in laid_out})
     return working

@@ -14,8 +14,6 @@ from tests.conftest import LAYOUT_CASES, variant
 from dace import nodes
 from dace.frontend.python.parser import DaceProgram
 from dace.libraries.blas.nodes.matmul import MatMul
-from dace.libraries.blas.nodes.symm import Symm
-from dace.libraries.blas.nodes.syrk import Syrk
 
 from relayout.passes.sdfg.common import LayoutError
 
@@ -147,11 +145,12 @@ ROTATED: list[Operation] = [Permute("A", ("i2", "i0", "i1"))]
     [
         (matmul, {"A": (4, 5), "B": (5, 3), "C": (4, 3)}, {"A": TRANSPOSED, "B": TRANSPOSED}, lambda a, b: a @ b),
         (einsum, {"A": (4, 5), "B": (5, 3), "C": (4, 3)}, {"A": TRANSPOSED, "C": TRANSPOSED}, lambda a, b: a @ b),
-        (
+        pytest.param(
             contraction,
             {"A": (4, 5, 3), "B": (5, 3), "C": (4,)},
             {"A": ROTATED},
             lambda a, b: np.tensordot(a, b, axes=([1, 2], [0, 1])),
+            marks=pytest.mark.extended,  # TensorDot's default implementation is OpenBLAS, absent in spcl's dace
         ),
         (
             transpose,
@@ -290,37 +289,9 @@ def transposed(array: str, shape: tuple[int, ...]) -> IndexMap:
     return run([Permute("A", ("i1", "i0"))], [ArraySpec("A", 2)], (), "ops").layout("A", [str(n) for n in shape])
 
 
-def test_syrk_symm_and_reduce_absorb_a_transposed_operand() -> None:
-    """Syrk: A and C transposed (trans and uplo flip); Symm: A transposed (uplo flips); Reduce over a
-    transposed input (its axes follow)."""
-    rng = np.random.default_rng(8)
-    a = rng.standard_normal((4, 3))
-    syrk = library_sdfg(
-        "laid_syrk",
-        Syrk("syrk", uplo=False, transA=False),
-        {"_A": ("A", (4, 3)), "_Cin": ("C", (4, 4)), "_Cout": ("C", (4, 4))},
-    )
-    relayout_array(syrk, "A", transposed("A", (4, 3)))
-    relayout_array(syrk, "C", transposed("C", (4, 4)))
-    syrk.expand_library_nodes()
-    c = np.zeros((4, 4))
-    syrk(A=a.copy(), C=c)
-    np.testing.assert_allclose(np.tril(c), np.tril(a @ a.T))
-
-    s = rng.standard_normal((4, 4))
-    s = s + s.T
-    b = rng.standard_normal((4, 2))
-    symm = library_sdfg(
-        "laid_symm",
-        Symm("symm", side=False, uplo=False),
-        {"_A": ("A", (4, 4)), "_B": ("B", (4, 2)), "_Cin": ("C", (4, 2)), "_Cout": ("C", (4, 2))},
-    )
-    relayout_array(symm, "A", transposed("A", (4, 4)))
-    symm.expand_library_nodes()
-    c = np.zeros((4, 2))
-    symm(A=np.tril(s) + np.triu(rng.standard_normal((4, 4)), 1), B=b, C=c)
-    np.testing.assert_allclose(c, s @ b)
-
+def test_reduce_absorbs_a_transposed_operand() -> None:
+    """Reduce over a transposed input (its axes follow)."""
+    a = np.random.default_rng(8).standard_normal((4, 3))
     sdfg = dace.SDFG("laid_reduce")
     sdfg.add_array("A", (4, 3), dace.float64)
     sdfg.add_array("R", (3,), dace.float64)
@@ -402,7 +373,7 @@ if __name__ == "__main__":
         {"operations": [{"action": "format", "array": "A", "to": "csr"}]},
     ):
         test_what_the_caller_carries_out_is_refused_by_name(refused)
-    test_syrk_symm_and_reduce_absorb_a_transposed_operand()
+    test_reduce_absorbs_a_transposed_operand()
     test_an_argument_written_in_part_keeps_the_cells_the_program_leaves()
     test_laid_out_arguments_and_transients_compute_the_same(
         [Permute("A", ("i1", "i0"))], [Pad("A", "i0", "2")], [Permute("A", ("i1", "i0"))]

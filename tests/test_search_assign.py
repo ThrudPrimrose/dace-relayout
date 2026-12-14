@@ -27,6 +27,8 @@ from relayout.search.cost import LogGP
 from relayout.search.layouts import IDENTITY, Layout, blockings, permutations
 from relayout.search.program import Kernel, kernel_per_state, line_graph, locked_transitions
 
+pytestmark = pytest.mark.extended
+
 N = dace.symbol("N")
 
 CPU = LogGP(L=100e-9, o=0.0, g=5e-9, G=1e-11, line_bytes=64, sector_bytes=64, bw_saturated=1e11, bw_core=2e10)

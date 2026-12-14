@@ -1,4 +1,5 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """A program as the layout search sees it: a line of kernels, one map nest per state.
 
 :func:`kernel_per_state` splits states until each holds one top-level map nest; :func:`line_graph`
@@ -17,11 +18,12 @@ import dace
 import numpy
 import sympy
 from dace import nodes, symbolic
-from dace.ordered import OrderedSet
 from dace.sdfg.analysis.cutout import SDFGCutout
 from dace.sdfg.state import ControlFlowRegion, LoopRegion, SDFGState
 from dace.sdfg.utils import dfs_topological_sort
 from dace.transformation.helpers import state_fission
+
+from relayout.ordered import OrderedSet
 
 __all__ = [
     "IndirectAccess",

@@ -8,6 +8,7 @@ orientation is the layout decision), and the sweep compiles/runs/verifies every 
 the numpy oracle. The invariant asserted here is CORRECTNESS: every transparent candidate reproduces
 the oracle and ``best()`` returns a correct one. Timing is not asserted (noisy on a shared host)."""
 
+import pytest
 from relayout.search.candidates import build
 from relayout.corpus import k04_mvt, k11_thomas, k12_dlt_stencil, k15_colstore
 from relayout.search.measure import best, compute_timer, sweep, time_call
@@ -17,6 +18,8 @@ from tests.layout_candidates import (
     k12_dlt_stencil_candidates,
     k15_colstore_candidates,
 )
+
+pytestmark = pytest.mark.extended
 
 
 def test_k04_mvt_layout_sweep_all_verify() -> None:

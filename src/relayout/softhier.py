@@ -14,9 +14,12 @@ block boundary. The placement is a pure description: it does not move data or re
 
 from collections.abc import Callable, Sequence
 
-from dace import placement
-
 from relayout.expr import eval_index
+from relayout.flavour import extended_only
+
+extended_only("relayout.softhier")
+
+from dace import placement
 from relayout.layout import IndexMap
 
 __all__ = ["block_cyclic", "placement_for"]

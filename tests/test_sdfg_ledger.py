@@ -36,6 +36,7 @@ def test_collective_message_and_wire_formulas() -> None:
         comm_messages("Frobnicate", 4)
 
 
+@pytest.mark.extended
 def test_omen_redistribution_wire_bytes_exclude_the_self_chunk() -> None:
     sdfg = sse_mpi.to_sdfg(simplify=True)
     symbols = {"P": 2, "Nkzl": 2, "NEl": 2, "NE": 4, "Nqz": 2, "Nw": 2, "N3D": 2, "NA": 6, "NB": 2, "Norb": 3}
@@ -53,6 +54,7 @@ def test_omen_redistribution_wire_bytes_exclude_the_self_chunk() -> None:
     assert moved >= calls[0].bytes_moved
 
 
+@pytest.mark.extended
 def test_local_kernel_has_no_communication() -> None:
     # The inner Norb reduction is a scalar loop the ledger refuses to price; the outer map still counts.
     sdfg = k19_omen_batched_gemm.batched_gemm.to_sdfg(simplify=True)
@@ -68,6 +70,7 @@ def test_local_kernel_has_no_communication() -> None:
         ledger.totals()
 
 
+@pytest.mark.extended
 def test_indirect_access_raises_in_strict_mode() -> None:
     sdfg = e6_indirect_stencil.indirect_stencil.to_sdfg(simplify=True)
     symbols = {"NC": 8, "NV": 8, "NE": 12, "NL": 4}
@@ -102,6 +105,7 @@ def test_unpriced_communication_is_unmodeled() -> None:
         sdfg_ledger(sdfg, {}, ranks=2)
 
 
+@pytest.mark.extended
 def test_network_time_does_not_charge_latency_twice() -> None:
     sdfg = sse_mpi.to_sdfg(simplify=True)
     symbols = {"P": 2, "Nkzl": 1, "NEl": 1, "NE": 2, "Nqz": 1, "Nw": 1, "N3D": 1, "NA": 2, "NB": 1, "Norb": 1}

@@ -23,10 +23,13 @@ maps (a tiling revisits only the maps it created or changed), the loops are tile
 
 from collections.abc import Collection, Iterable, Iterator
 
+from relayout.flavour import extended_only
+
+extended_only("relayout.passes.sdfg.canonicalize_schedule")
+
 import dace
 import sympy
 from dace import nodes, subsets, symbolic
-from dace.ordered import OrderedSet
 from dace.sdfg.graph import Edge
 from dace.properties import CodeBlock
 from dace.sdfg.narrowing import as_expr, as_range
@@ -36,6 +39,8 @@ from dace.transformation.dataflow.map_dim_shuffle import MapDimShuffle
 from dace.transformation.dataflow.strip_mining import StripMining
 from dace.transformation.passes.analysis import loop_analysis
 from dace.transformation.passes.minimize_access_strides import MinimizeAccessStrides
+
+from relayout.ordered import OrderedSet
 
 __all__ = ["block_widths", "canonicalize_schedule", "loop_width", "tile_by_block", "tile_loop"]
 

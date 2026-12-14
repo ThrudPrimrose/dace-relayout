@@ -3,21 +3,25 @@
 """The schedule cleanup after a layout: a sequential loop over a blocked array is tiled like a map, the worklist
 visits each map a bounded number of times, and ``schedule_cleanup`` runs it at the end of ``apply_requests``."""
 
+import pytest
 from unittest import mock
 
 import numpy as np
 
 import dace
-from dace.ordered import OrderedSet
+
 from dace.sdfg.state import LoopRegion
 from relayout.layout import IndexMap
 from relayout.ops import ArraySpec, Block, Requests, run
+from relayout.ordered import OrderedSet
 from relayout.passes.sdfg import canonicalize_schedule as module
 from relayout.passes.sdfg.apply_requests import apply_requests
 from relayout.passes.sdfg.canonicalize_schedule import canonicalize_schedule
 from relayout.passes.sdfg.prepare import prepare
 from relayout.passes.sdfg.relayout_array import relayout_array
 from tests.conftest import variant
+
+pytestmark = pytest.mark.extended
 
 K, N, M = (dace.symbol(s) for s in "KNM")
 

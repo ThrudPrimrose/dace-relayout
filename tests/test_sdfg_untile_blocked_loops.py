@@ -3,11 +3,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """UntileBlockedLoops: a tile nest reading an array blocked to the tile collapses, the array unblocked."""
 
+import pytest
 import dace
 import numpy as np
 from dace.sdfg.state import LoopRegion
 
 from relayout.passes.sdfg.untile_blocked_loops import UntileBlockedLoops
+
+pytestmark = pytest.mark.extended
 
 N = dace.symbol("N")
 

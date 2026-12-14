@@ -22,9 +22,10 @@ import dace
 import numpy
 import sympy
 from dace import data, nodes, subsets, symbolic
-from dace.sdfg.narrowing import SymbolicLike, as_expr
 from dace.sdfg.state import SDFGState
 
+from relayout.flavour import extended_only
+from relayout.passes.sdfg.common import SymbolicLike, as_expr
 from relayout.search.program import symbol_values
 
 __all__ = [
@@ -260,6 +261,7 @@ def count_nest(
 ) -> NestCounts:
     """The traffic of the nest at ``entry``. An array behind a data-dependent (dynamic) access has no
     static count: pass its per-iteration ``(messages, sectors)`` in ``replayed`` (:func:`replayed_blocks`)."""
+    extended_only("the SDFG facts of search.cost.count_nest")  # SDFG.facts exists in dace-extended only
     sdfg = state.sdfg
     loops = [(p, rng) for m in nest_maps(state, entry) for p, rng in zip(m.map.params, m.map.range, strict=True)]
     facts = sdfg.facts()

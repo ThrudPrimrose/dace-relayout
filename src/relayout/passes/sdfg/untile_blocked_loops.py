@@ -18,6 +18,10 @@ expression as it parses (``0.5 * (A + B)`` prints as ``0.5*A + 0.5*B``); that is
 
 from typing import Any
 
+from relayout.flavour import extended_only
+
+extended_only("relayout.passes.sdfg.untile_blocked_loops")
+
 import dace
 import sympy
 from dace import SDFG, symbolic

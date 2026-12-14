@@ -42,6 +42,7 @@ def test_a_fit_recovers_its_line_and_validates_against_the_parameters() -> None:
     assert len(validate(CPU, fit, peak_bytes_per_s=5e10, knee=40.0)) == 2
 
 
+@pytest.mark.extended
 def test_a_transposed_read_touches_a_line_per_element_and_a_write_moves_twice() -> None:
     rows, columns = counts(copy_rows), counts(copy_columns)
     elements = 64 * 64

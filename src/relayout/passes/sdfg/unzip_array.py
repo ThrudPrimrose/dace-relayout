@@ -13,7 +13,6 @@ import dace
 from dace import data, nodes, subsets, symbolic
 from dace.properties import CodeBlock
 from dace.sdfg import propagation
-from dace.sdfg.narrowing import as_expr
 from dace.sdfg.graph import MultiConnectorEdge
 from dace.sdfg.state import LoopRegion, SDFGState
 from dace.transformation.dataflow.map_unroll import MapUnroll
@@ -23,6 +22,7 @@ from dace.transformation.passes.analysis import loop_analysis
 from relayout.passes.sdfg.common import (
     LayoutError,
     array_desc,
+    as_expr,
     as_range,
     constant,
     copy_through_tasklets,

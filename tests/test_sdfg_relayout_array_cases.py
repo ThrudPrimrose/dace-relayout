@@ -20,6 +20,8 @@ from relayout.convert import from_layout, to_layout
 from relayout.layout import IndexMap
 from relayout.ops import ArraySpec, Block, Operation, Pad, Permute, Shuffle, run
 
+pytestmark = pytest.mark.extended
+
 NI, NJ, NK = (dace.symbol(s) for s in ("NI", "NJ", "NK"))
 
 

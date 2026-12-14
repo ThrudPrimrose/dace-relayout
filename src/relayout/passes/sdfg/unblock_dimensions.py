@@ -13,10 +13,9 @@ from typing import Any
 import dace
 import sympy
 from dace import symbolic
-from dace.sdfg.narrowing import SymbolicLike, as_basic, as_expr, simplified
 from dace.transformation import pass_pipeline as ppl
 
-from relayout.passes.sdfg.common import as_range
+from relayout.passes.sdfg.common import SymbolicLike, as_basic, as_expr, as_range, simplified
 
 __all__ = ["UnblockDimensions", "rewrite_expression", "rewrite_subscript_indices"]
 

@@ -13,11 +13,11 @@ requires-python = ">=3.12"
 license = "GPL-3.0-or-later"
 license-files = ["LICENSE"]
 authors = [{ name = "Yakup Budanaz", email = "budanaz.yakup@gmail.com" }]
-# relayout.ops (the op schema and its lowering) imports only pydantic past the standard library; the SDFG passes
-# and kernels need DaCe extended, published as dace-extended (import dace). hpcagent-bench depends on relayout, so
-# relayout never depends on it.
+# DaCe comes through one of two extras, never both and never neither (each installs the `dace` package): `main`
+# (spcl's dace, a subset: the features built on modules only dace-extended has raise an error naming `extended`)
+# or `extended` (dace-extended, every feature). Importing relayout with neither raises an ImportError saying so.
+# hpcagent-bench depends on relayout, so relayout never depends on it.
 dependencies = [
-    "dace-extended>=1.1.5",
     "numpy>=2.5.5",
     "pydantic>=2.14.4",
     "sympy",
@@ -28,6 +28,8 @@ Repository = "https://github.com/ThrudPrimrose/dace-relayout"
 Changelog = "https://github.com/ThrudPrimrose/dace-relayout/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
+main = ["dace>=2.0.0b2"]
+extended = ["dace-extended>=1.1.5"]
 mpi = ["mpi4py"]
 
 # Checkout-only: dace-fortran is not on PyPI, so naming it in the published metadata (an extra) would let whoever
@@ -43,9 +45,14 @@ fortran = ["dace-fortran", "nanobind"]
 # dace-extended resolves from PyPI, the release pip installs; dace-fortran has no release.
 
 [tool.uv]
-# dace-fortran names plain `dace`, which would install upstream DaCe into the same dace/ folder as dace-extended:
-# never install it.
-override-dependencies = ["dace ; sys_platform == 'never'"]
+# `main` and `extended` both install the `dace` package: never both.
+conflicts = [[{ extra = "main" }, { extra = "extended" }]]
+# dace-fortran names plain `dace`, which would install upstream DaCe into the same dace/ folder as dace-extended.
+# Its metadata is restated without `dace` (the flavour extra brings one), unlike an override, which would also
+# drop the `main` extra's `dace`. Keep the version equal to the one in uv.lock.
+dependency-metadata = [
+    { name = "dace-fortran", version = "1.5.0", requires-dist = ["fparser", "nanobind", "networkx", "numpy"] },
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/relayout"]
@@ -60,6 +67,7 @@ testpaths = ["tests"]
 addopts = "--maxfail=10 -ra"
 timeout = 1800
 markers = [
+    "extended: needs dace-extended (skipped on spcl's dace)",
     "mpi: needs mpirun -n >= 2",
     "fortran: needs an LLVM flang (dace_fortran.llvm_toolchain.find_flang)",
 ]
@@ -69,6 +77,9 @@ line-length = 120
 target-version = "py312"
 
 [tool.ruff.lint.per-file-ignores]
+# extended_only(...) runs before the imports of modules only dace-extended has.
+"src/relayout/passes/sdfg/{canonicalize_schedule,untile_blocked_loops,prepare}.py" = ["E402"]
+"src/relayout/softhier.py" = ["E402"]
 # Copied verbatim from dace@extended tests/transformations/layout/kernels.
 "corpus/k*.py" = ["E731"]
 # An explicit dace tasklet binds its connectors (a << A[...]) by name, which pyflakes cannot see.

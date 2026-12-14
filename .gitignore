@@ -7,3 +7,5 @@ _dacegraphs/
 build/
 .mypy_cache/
 .ruff_cache/
+.dc-*/
+.venv-*/
