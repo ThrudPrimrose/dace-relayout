@@ -9,9 +9,8 @@ A layout rewrites accesses, not loops: a map over ``j`` reading an array blocked
 ``4*j_o + j`` (an unblocked array) merges its two parameters back into one; then dace's
 ``MinimizeAccessStrides`` orders every perfect map and loop nest by stride. A sequential loop (a
 ``LoopRegion`` from 0 by 1) whose body reads its variable ``v`` as ``v // 4``, ``v % 4`` or plainly is
-strip-mined the same way, into a loop over ``v_o`` around a loop over ``v`` in ``[0, 4)``. dace's ``LoopTiling``
-keeps ``v`` absolute (``v`` from ``tile`` to ``tile + 4``), which leaves ``v // 4`` opaque, so the loop is
-strip-mined here. Padding moves no index, so it needs nothing here.
+strip-mined the same way, into a loop over ``v_o`` around a loop over ``v`` in ``[0, 4)``: dace's ``LoopTiling``
+with both loops normalized, so ``v // 4`` reads ``v_o``. Padding moves no index, so it needs nothing here.
 
 Before the stride ordering, a map that accesses a laid-out array (``laid_out``) gets the parameter that walks that
 array's new unit-stride (last) axis as its innermost parameter: the layout was chosen for that axis, so where
@@ -34,7 +33,10 @@ from dace.sdfg.state import ControlFlowRegion, LoopRegion, SDFGState
 from dace.transformation.dataflow.map_collapse import MapCollapse
 from dace.transformation.dataflow.map_dim_shuffle import MapDimShuffle
 from dace.transformation.dataflow.strip_mining import StripMining
+from dace.transformation.interstate.loop_tiling import LoopTiling
 from dace.transformation.passes.analysis import loop_analysis
+from dace.transformation.passes.canonicalize.normalization.normalize_loops_and_maps import NormalizeLoopsAndMaps
+from dace.transformation.passes.canonicalize.normalization.substitute_iterator import replace_iterator
 from dace.transformation.passes.minimize_access_strides import MinimizeAccessStrides
 
 __all__ = ["block_widths", "canonicalize_schedule", "loop_width", "tile_by_block", "tile_loop"]
@@ -336,16 +338,26 @@ def loop_width(loop: LoopRegion) -> int | None:
 
 
 def tile_loop(loop: LoopRegion, width: int) -> None:
-    """Tile ``loop`` over ``v`` from 0 by 1 by ``width``: a loop over ``v_o`` (the block index) around ``loop``
-    over ``v`` (the position in the block), so ``v // width`` is ``v_o`` and ``v % width`` is ``v``."""
+    """Tile ``loop`` over ``v`` from 0 by 1 by ``width``: dace's ``LoopTiling``, its tile loop renamed to ``v_o`` and
+    normalized to step 1 (the block index), the inner loop rebased to 0 (the position in the block), so
+    ``v // width`` reads ``v_o`` and ``v % width`` reads ``v``."""
     var = loop.loop_variable
     block = f"{var}_o"
     end = loop_analysis.get_loop_end(loop)
     if end is None:
         raise ValueError(f"{loop.label}: no end to tile; loop_width admits loops with one")
     extent = as_expr(end) + 1
+    LoopTiling.apply_to(loop.sdfg, options={"tile_size": width}, loop=loop)
+    tiles = loop.parent_graph
+    if not isinstance(tiles, LoopRegion):
+        raise ValueError(f"{loop.label}: LoopTiling left no tile loop around it")
+    tiles.replace_dict({tiles.loop_variable: block})
+    if not NormalizeLoopsAndMaps().normalize_loop(tiles):
+        raise ValueError(f"{loop.label}: the tile loop over {block} did not normalize")
     outer, inner = symbolic.symbol(block), symbolic.symbol(var)
-    loop.replace_dict({var: f"{var} + {width}*{block}"}, replace_keys=False)
+    replace_iterator(loop, None, var, inner + width * outer)
+    loop.init_statement = CodeBlock(f"{var} = 0")
+    loop.loop_condition = CodeBlock(f"{var} < min({width}, {symbolic.symstr(extent)} - {width}*{block})")
     for state in loop.states():
         for edge in state.edges():
             if not edge.data.is_empty():
@@ -361,26 +373,6 @@ def tile_loop(loop: LoopRegion, width: int) -> None:
                     simplify_blocks(symbolic.pystr_to_symbolic(edge.data.condition.as_string), outer, inner, width)
                 )
             )
-    loop.init_statement = CodeBlock(f"{var} = 0")
-    loop.loop_condition = CodeBlock(f"{var} < min({width}, {symbolic.symstr(extent)} - {width}*{block})")
-    loop.update_statement = CodeBlock(f"{var} = {var} + 1")
-    tiles = LoopRegion(
-        f"{loop.label}_tiles",
-        f"{block} < {symbolic.symstr(symbolic.int_ceil(extent, width))}",
-        block,
-        f"{block} = 0",
-        f"{block} = {block} + 1",
-    )
-    parent = loop.parent_graph
-    parent.add_node(tiles, is_start_block=parent.start_block is loop)
-    for edge in list(parent.in_edges(loop)):
-        parent.add_edge(edge.src, tiles, edge.data)
-        parent.remove_edge(edge)
-    for edge in list(parent.out_edges(loop)):
-        parent.add_edge(tiles, edge.dst, edge.data)
-        parent.remove_edge(edge)
-    parent.remove_node(loop)
-    tiles.add_node(loop, is_start_block=True)
 
 
 def canonicalize_schedule(sdfg: dace.SDFG, laid_out: set[str] | None = None) -> int:
