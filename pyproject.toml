@@ -13,13 +13,13 @@ requires-python = ">=3.12"
 license = "GPL-3.0-or-later"
 license-files = ["LICENSE"]
 authors = [{ name = "Yakup Budanaz", email = "budanaz.yakup@gmail.com" }]
-# relayout.ops (the op schema and its lowering) imports nothing past the standard library; the SDFG passes
+# relayout.ops (the op schema and its lowering) imports only pydantic past the standard library; the SDFG passes
 # and kernels need DaCe extended, published as dace-extended (import dace). hpcagent-bench depends on relayout, so
 # relayout never depends on it.
 dependencies = [
     "dace-extended>=1.1.5",
-    "numpy>=2.3.2",
-    "pydantic>=2",
+    "numpy>=2.5.5",
+    "pydantic>=2.14.4",
     "sympy",
 ]
 
