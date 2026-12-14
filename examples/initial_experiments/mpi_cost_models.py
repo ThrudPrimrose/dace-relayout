@@ -31,12 +31,11 @@ import socket
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from itertools import combinations
 from typing import Literal
 
 import numpy as np
 from records import Frozen, MicrobenchmarkDocument, MicrobenchmarkRecord
-from scipy import stats
+from scipy import optimize, stats
 
 __all__ = [
     "MODEL_NAMES",
@@ -184,32 +183,11 @@ def metrics(measured: np.ndarray, predicted: np.ndarray) -> Metrics:
     )
 
 
-def weighted_least_squares(design: np.ndarray, times: np.ndarray) -> np.ndarray:
-    weights = 1.0 / times if RELATIVE_WEIGHTS else np.ones_like(times)
-    weighted = design * weights[:, None]
-    target = times * weights
-    coefficients, *_ = np.linalg.lstsq(weighted, target, rcond=None)
-    return coefficients
-
-
 def nonnegative_fit(design: np.ndarray, times: np.ndarray) -> np.ndarray:
-    """Least squares with nonnegative coefficients, by enumerating the active feature subsets."""
-    best_loss = math.inf
-    best = np.zeros(design.shape[1])
-    for size in range(design.shape[1] + 1):
-        for active in combinations(range(design.shape[1]), size):
-            coefficients = np.zeros(design.shape[1])
-            if active:
-                candidate = weighted_least_squares(design[:, active], times)
-                if np.any(candidate < -1e-12):
-                    continue
-                coefficients[list(active)] = np.maximum(candidate, 0.0)
-            predicted = design @ coefficients
-            relative_error = (predicted - times) / times
-            loss = float(relative_error @ relative_error)
-            if loss < best_loss:
-                best_loss, best = loss, coefficients
-    return best
+    """Least squares with nonnegative coefficients."""
+    weights = 1.0 / times if RELATIVE_WEIGHTS else np.ones_like(times)
+    coefficients, _ = optimize.nnls(design * weights[:, None], times * weights)
+    return coefficients
 
 
 def design_matrix(records: list[SourcedRecord], model: str) -> np.ndarray:
