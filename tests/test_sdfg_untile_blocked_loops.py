@@ -33,7 +33,7 @@ def blocked_tiles(a: dace.float64[N], b: dace.float64[N]) -> None:
 def test_an_array_blocked_to_the_tile_is_unblocked_and_both_nests_untile() -> None:
     """``blk[i // 4, ii]`` is written by one tile nest and read (through the scalar the frontend copies it into)
     by another: ``UntileBlockedLoops`` flattens ``blk`` to ``blk[i + ii]`` and collapses both nests, the second
-    reading ``4*int_floor(i, 4) + ii`` once ``blk`` is flat, which is ``i + ii`` for tiles starting at 0."""
+    reading ``4*py_floor(i, 4) + ii`` once ``blk`` is flat, which is ``i + ii`` for tiles starting at 0."""
     sdfg = blocked_tiles.to_sdfg(simplify=True)
     assert len(loops(sdfg)) == 4
     assert UntileBlockedLoops().apply_pass(sdfg, {}) == 2

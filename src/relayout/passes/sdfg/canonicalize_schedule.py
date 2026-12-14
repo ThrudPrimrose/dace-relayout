@@ -58,8 +58,9 @@ def leaf_edges(state: SDFGState, entry: nodes.MapEntry) -> list[Edge[dace.Memlet
 #: A memlet's ``%``: dace's ``CMod`` (C's, the dividend's sign), or sympy's ``Mod``. A block offset is never negative,
 #: so the two agree on every index this pass rewrites.
 MODULOS = (symbolic.CMod, sympy.Mod)
-#: dace's floor divisions, by the name their functions print.
-FLOORS = ("__int_floor", "int_floor")
+#: dace's integer divisions, by the name their functions print: ``py_floor`` (Python's ``//``) and ``int_floor`` (C's
+#: truncating ``/``). A block offset is never negative, so they agree on every index this pass rewrites.
+FLOORS = ("py_floor", "__int_floor", "int_floor")
 
 
 def widths_of(expressions: Iterable[sympy.Basic], names: Collection[str]) -> dict[str, int]:

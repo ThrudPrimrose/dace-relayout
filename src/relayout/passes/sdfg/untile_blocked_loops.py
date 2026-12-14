@@ -4,7 +4,7 @@
 r"""Untile a tiled loop nest whose body reads an array blocked to match the tile, unblocking the array.
 
 :class:`UntileBlockedLoops` is dace's :class:`~dace.transformation.passes.canonicalize.untile_loops.UntileLoops`
-that also admits a case-A body reading ``A[..., int_floor(i, K), ii]`` (last extent ``K``): before the
+that also admits a case-A body reading ``A[..., py_floor(i, K), ii]`` (last extent ``K``): before the
 substitution it flattens that array with :class:`UnblockDimensions`, the inverse of blocking, which merges each
 blocked (outer, inner) dimension pair back into one, ``outer*factor + inner``. It assumes a packed blocked
 array and single-tile outer accesses; multi-tile outer accesses raise. :func:`relayout.passes.sdfg.prepare.prepare`
@@ -56,7 +56,7 @@ def is_unit_point(rng: tuple[SymbolicLike, SymbolicLike, SymbolicLike], target: 
 def match_block_memlet(
     sdfg: SDFG, memlet: dace.Memlet, outer_var: str, inner_var: str, K_expr: symbolic.SymbolicType, K_const: int
 ) -> tuple[list[bool], list[int]] | None:
-    """``(masks, factors)`` unblocking ``memlet``'s array if it reads ``A[..., int_floor(i, K), ii]`` with the last
+    """``(masks, factors)`` unblocking ``memlet``'s array if it reads ``A[..., py_floor(i, K), ii]`` with the last
     extent ``K`` and no leading axis naming ``i`` or ``ii``; else ``None``."""
     arr = sdfg.arrays.get(memlet.data)
     ranges = as_range(memlet.subset).ranges
@@ -68,7 +68,7 @@ def match_block_memlet(
         as_expr(arr.shape[rank - 1]), sympy.Integer(K_const)
     ):
         return None
-    block_index = symbolic.pystr_to_symbolic(f"int_floor({outer_var}, {symbolic.symstr(K_expr)})")
+    block_index = symbolic.pystr_to_symbolic(f"py_floor({outer_var}, {symbolic.symstr(K_expr)})")
     if not is_unit_point(ranges[rank - 2], block_index):
         return None
     for rng in ranges[: rank - 2]:
@@ -90,7 +90,7 @@ def blocked_arrays_of(
     aligned: bool,
 ) -> BlockedArrays | None:
     """:func:`_audit_combined_access` that also admits a case-A read of an array blocked to match the tile, and
-    (tiles starting at multiples of ``K``: ``aligned``) one unblocked already, ``K*int_floor(i, K) + ii``.
+    (tiles starting at multiples of ``K``: ``aligned``) one unblocked already, ``K*py_floor(i, K) + ii``.
 
     :returns: ``None`` to refuse, else the arrays to unblock before the substitution.
     """
@@ -117,9 +117,9 @@ def blocked_arrays_of(
 
 
 def fold_tile_origin(text: str, outer_var: str, K_expr: symbolic.SymbolicType) -> str:
-    """``text`` with ``int_floor(i, K)`` as ``i / K``: exact for a tile origin ``i`` that is a multiple of ``K``, so
-    ``K*int_floor(i, K)`` reads as ``i`` and a lone block index stays fractional (and is refused)."""
-    block_index = symbolic.pystr_to_symbolic(f"int_floor({outer_var}, {symbolic.symstr(K_expr)})")
+    """``text`` with ``py_floor(i, K)`` as ``i / K``: exact for a tile origin ``i`` that is a multiple of ``K``, so
+    ``K*py_floor(i, K)`` reads as ``i`` and a lone block index stays fractional (and is refused)."""
+    block_index = symbolic.pystr_to_symbolic(f"py_floor({outer_var}, {symbolic.symstr(K_expr)})")
     origin = symbolic.pystr_to_symbolic(outer_var)
     return str(
         symbolic.symstr(
@@ -164,7 +164,7 @@ def unblock_is_safe(sdfg: SDFG, blocked_arrays: BlockedArrays) -> bool:
 def unblock_before_untile(
     sdfg: SDFG, outer_start: symbolic.SymbolicType, K_expr: symbolic.SymbolicType, blocked_arrays: BlockedArrays
 ) -> bool:
-    """Unblock ``blocked_arrays`` so the case-A substitution folds ``int_floor(i, K)*K + ii`` to ``k``.
+    """Unblock ``blocked_arrays`` so the case-A substitution folds ``py_floor(i, K)*K + ii`` to ``k``.
 
     :returns: ``False``, with the SDFG untouched, when that fold would move elements.
     """
@@ -179,7 +179,7 @@ def unblock_before_untile(
 
 class UntileBlockedLoops(UntileLoops):
     """:class:`UntileLoops` that also untiles a case-A nest whose body reads an array blocked to match the tile
-    (``A[..., int_floor(i, K), ii]`` with extent ``K``), unblocking that array in the same rewrite. Needs a
+    (``A[..., py_floor(i, K), ii]`` with extent ``K``), unblocking that array in the same rewrite. Needs a
     concrete ``K``; refuses clamped nests. Takes the Map round trip only when forced: the layout preparation
     canonicalizes right after, and canonicalize takes the trip there."""
 
