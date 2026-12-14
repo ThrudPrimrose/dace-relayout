@@ -1372,12 +1372,15 @@ class Requests:
 
     ``resident`` names the laid-out arguments the caller already holds laid out (no conversion, the signature
     changes), and ``keep_layout`` the nested SDFGs and library nodes whose inside keeps the original layout
-    (:mod:`relayout.passes.sdfg.apply_requests`)."""
+    (:mod:`relayout.passes.sdfg.apply_requests`). ``schedule_cleanup`` asks for the loops and maps to be re-tiled
+    to the layout's blocks and ordered by stride once every array is laid out
+    (:func:`~relayout.passes.sdfg.canonicalize_schedule.canonicalize_schedule`)."""
 
     startup: Startup = field(default_factory=Startup)
     operations: tuple[Operation, ...] = ()
     resident: tuple[str, ...] = ()
     keep_layout: tuple[str, ...] = ()
+    schedule_cleanup: bool = False
 
     @property
     def distributed(self) -> bool:

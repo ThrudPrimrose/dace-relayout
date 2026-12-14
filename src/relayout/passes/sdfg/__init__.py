@@ -6,7 +6,7 @@
 - :mod:`.zip_arrays` / :mod:`.unzip_array`: arrays regrouped along a dimension or into structs;
 - :mod:`.pack_mpi_buffers`: MPI buffers of laid-out arrays packed where their cells are no contiguous run;
 - :mod:`.unblock_dimensions` / :mod:`.untile_blocked_loops`: hand-blocked arrays and tiled loops flattened;
-- :mod:`.canonicalize_schedule`: maps re-tiled to the layout's blocks and ordered by stride;
+- :mod:`.canonicalize_schedule`: maps and loops re-tiled to the layout's blocks and ordered by stride;
 - :mod:`.apply_requests`: a request's operations, in order (an SDFG cast arrives as its injected callback).
 
 Shared by them: :mod:`.common`, :mod:`.placement`, :mod:`.rewrite_accesses`, :mod:`.library_rules`.

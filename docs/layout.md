@@ -24,7 +24,7 @@ its submission envelope and hands it to relayout.
 
 | JSON | Python (`relayout.ops`) |
 | --- | --- |
-| the request | `Requests(startup, operations, resident, keep_layout)`; `relayout.requests.parse_requests` / `requests_json` |
+| the request | `Requests(startup, operations, resident, keep_layout, schedule_cleanup)`; `relayout.requests.parse_requests` / `requests_json` |
 | `startup` | `Startup(load, grid)` |
 | `{"action": "block", "array": ..., ...}` | `Block(array, digit, factor, into)`: the class registered under `Action.BLOCK`, same field names |
 | a field's JSON value | its type, an `Annotated` pydantic type in `relayout.ops` (`Dim`, `Expr`, `DigitPair`, ...) |
@@ -158,6 +158,9 @@ SDFG passes only).
   transient. The conversion copies the whole array. The node must touch the array through an access node of its
   state that nothing else in the state writes (input) or reads (output), else the layout is refused by name. A
   name matching no node is refused. Library nodes not listed keep their rule or the refusal.
+- `schedule_cleanup` (default false): after every array is laid out, `canonicalize_schedule` tiles the maps and
+  sequential loops that read blocked arrays, puts each laid-out array's unit-stride axis innermost and orders
+  the nests by stride. Off, the loops and maps keep the schedule the program had. Single-node SDFG requests only.
 
 ## Order of the conversions
 

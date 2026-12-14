@@ -34,6 +34,8 @@ def apply_requests(
         raise LayoutError(refusal)
     if requests.resident or requests.keep_layout:
         raise LayoutError("resident and keep_layout are SDFG requests (nested SDFGs and library nodes): drop them")
+    if requests.schedule_cleanup:
+        raise LayoutError("schedule_cleanup is an SDFG request: call canonicalize_schedule on the tree instead")
     known = dict(arrays)
     state = requests.run([ArraySpec(name, len(a.shape), element=a.element) for name, a in known.items()])
     working: dict[str, str] = {}

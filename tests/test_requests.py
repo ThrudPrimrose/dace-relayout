@@ -65,6 +65,7 @@ def test_a_request_is_its_operation_classes() -> None:
     assert requests.operations[6] == Distribute("W", 0, dim=0, scheme=Scheme.BLOCK)
     assert requests_json(requests) == REQUEST
     assert requests_json(Requests()) == {}
+    assert requests_json(parse_requests({"schedule_cleanup": True})) == {"schedule_cleanup": True}
 
 
 def test_every_registered_action_round_trips_through_json() -> None:

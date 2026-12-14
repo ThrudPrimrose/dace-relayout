@@ -1,32 +1,43 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The schedule after a layout: maps re-tiled to the blocks their arrays are cut into, untiled where a
+"""The schedule after a layout: maps and loops re-tiled to the blocks their arrays are cut into, untiled where a
 layout merged the blocks back, and reordered so the innermost parameter walks the unit-stride axis.
 
 A layout rewrites accesses, not loops: a map over ``j`` reading an array blocked by 4 reads
 ``A[j // 4, j % 4]``. :func:`canonicalize_schedule` tiles such a map by 4 (``j = 4*j_o + j``, the inner
 ``j`` in ``[0, 4)``) so the access is ``A[j_o, j]``; a tiled map whose accesses read only
 ``4*j_o + j`` (an unblocked array) merges its two parameters back into one; then dace's
-``MinimizeAccessStrides`` orders every perfect map nest by stride. Padding moves no index, so it
-needs nothing here.
+``MinimizeAccessStrides`` orders every perfect map and loop nest by stride. A sequential loop (a
+``LoopRegion`` from 0 by 1) whose body reads its variable ``v`` as ``v // 4``, ``v % 4`` or plainly is
+strip-mined the same way, into a loop over ``v_o`` around a loop over ``v`` in ``[0, 4)``. dace's ``LoopTiling``
+keeps ``v`` absolute (``v`` from ``tile`` to ``tile + 4``), which leaves ``v // 4`` opaque, so the loop is
+strip-mined here. Padding moves no index, so it needs nothing here.
 
 Before the stride ordering, a map that accesses a laid-out array (``laid_out``) gets the parameter that walks that
 array's new unit-stride (last) axis as its innermost parameter: the layout was chosen for that axis, so where
 the stride ordering sees a tie (another array unit-stride along another parameter) the layout decides.
+
+:func:`canonicalize_schedule` is the one entry point: tiling and the unit-stride ordering run in one worklist over the
+maps (a tiling revisits only the maps it created or changed), the loops are tiled in one sweep before it.
 """
+
+from collections.abc import Collection, Iterable, Iterator
 
 import dace
 import sympy
 from dace import nodes, subsets, symbolic
+from dace.ordered import OrderedSet
 from dace.sdfg.graph import Edge
+from dace.properties import CodeBlock
 from dace.sdfg.narrowing import as_expr, as_range
-from dace.sdfg.state import SDFGState
+from dace.sdfg.state import ControlFlowRegion, LoopRegion, SDFGState
 from dace.transformation.dataflow.map_collapse import MapCollapse
 from dace.transformation.dataflow.map_dim_shuffle import MapDimShuffle
 from dace.transformation.dataflow.strip_mining import StripMining
+from dace.transformation.passes.analysis import loop_analysis
 from dace.transformation.passes.minimize_access_strides import MinimizeAccessStrides
 
-__all__ = ["block_widths", "canonicalize_schedule", "laid_out_unit_stride_innermost", "tile_by_block"]
+__all__ = ["block_widths", "canonicalize_schedule", "loop_width", "tile_by_block", "tile_loop"]
 
 
 def leaf_edges(state: SDFGState, entry: nodes.MapEntry) -> list[Edge[dace.Memlet]]:
@@ -46,26 +57,31 @@ MODULOS = (symbolic.CMod, sympy.Mod)
 FLOORS = ("__int_floor", "int_floor")
 
 
+def widths_of(expressions: Iterable[sympy.Basic], names: Collection[str]) -> dict[str, int]:
+    """Each name in ``names`` that some expression reads as ``name // b`` or ``name % b``, with one constant ``b``
+    across all of them."""
+    widths = {name: OrderedSet[int]() for name in names}
+    for expression in expressions:
+        for atom in expression.atoms(sympy.Function, sympy.Mod):
+            if (isinstance(atom, MODULOS) or type(atom).__name__ in FLOORS) and len(atom.args) == 2:
+                base, width = atom.args
+                if str(base) in widths and isinstance(width, sympy.Integer):
+                    widths[str(base)].add(int(width))
+    return {name: next(iter(ws)) for name, ws in widths.items() if len(ws) == 1}
+
+
 def block_widths(state: SDFGState, entry: nodes.MapEntry) -> dict[str, int]:
     """Each parameter of ``entry`` that :func:`tile_by_block` can tile (from 0 by 1) and some access reads
     as ``p // b`` or ``p % b``, with one constant ``b`` across them (a plain use of ``p`` becomes ``b*p_o + p``
     when tiled and is no obstacle)."""
-    params = {
-        p: symbolic.symbol(p)
-        for p, (begin, _, step) in zip(entry.map.params, entry.map.range, strict=True)
-        if begin == 0 and step == 1
-    }
-    widths: dict[str, set[int]] = {p: set() for p in params}
-    for edge in leaf_edges(state, entry):
-        for bounds in as_range(edge.data.subset).ranges:
-            for atom in sympy.sympify(bounds[0]).atoms(sympy.Function, sympy.Mod):
-                if (isinstance(atom, MODULOS) or type(atom).__name__ in FLOORS) and len(atom.args) == 2:
-                    base, width = atom.args
-                    for p, symbol in params.items():
-                        if base == symbol and isinstance(width, sympy.Integer):
-                            widths[p].add(int(width))
+    params = [
+        p for p, (begin, _, step) in zip(entry.map.params, entry.map.range, strict=True) if begin == 0 and step == 1
+    ]
+    expressions = (
+        sympy.sympify(bounds[0]) for edge in leaf_edges(state, entry) for bounds in as_range(edge.data.subset).ranges
+    )
     inside = enclosing_params(state, entry)
-    return {p: next(iter(ws)) for p, ws in widths.items() if len(ws) == 1 and f"{p}_o" not in inside}
+    return {p: w for p, w in widths_of(expressions, params).items() if f"{p}_o" not in inside}
 
 
 def enclosing_params(state: SDFGState, entry: nodes.MapEntry) -> set[str]:
@@ -113,10 +129,17 @@ def simplify_blocks(expression: sympy.Basic, outer: sympy.Symbol, inner: sympy.S
     return expression.xreplace(replacements)
 
 
-def tile_by_block(sdfg: dace.SDFG, state: SDFGState, entry: nodes.MapEntry, param: str, width: int) -> None:
+def simplified(subset: subsets.Subset | None, outer: sympy.Symbol, inner: sympy.Symbol, width: int) -> subsets.Range:
+    """``subset`` with its blocks read off (:func:`simplify_blocks`)."""
+    return subsets.Range(
+        [tuple(simplify_blocks(sympy.sympify(v), outer, inner, width) for v in r) for r in as_range(subset).ranges]
+    )
+
+
+def tile_by_block(sdfg: dace.SDFG, state: SDFGState, entry: nodes.MapEntry, param: str, width: int) -> nodes.MapEntry:
     """Tile ``entry``'s ``param`` by ``width``: an outer map over ``param_o`` (the block index) around an
     inner one over ``param`` (the position in the block), so ``param // width`` is ``param_o`` and
-    ``param % width`` is ``param``."""
+    ``param % width`` is ``param``. Returns the outer map's entry."""
     begin, _, step = entry.map.range[entry.map.params.index(param)]
     if begin != 0 or step != 1:
         raise ValueError(f"{entry.map.label}: {param!r} runs from {begin} by {step}; a tile starts at 0 by 1")
@@ -126,7 +149,9 @@ def tile_by_block(sdfg: dace.SDFG, state: SDFGState, entry: nodes.MapEntry, para
         map_entry=entry,
     )
     tile = f"tile_{param}"
-    outer_entry = next(n for n in state.nodes() if isinstance(n, nodes.MapEntry) and tile in n.map.params)
+    outer_entry = state.entry_node(entry)
+    if not isinstance(outer_entry, nodes.MapEntry) or tile not in outer_entry.map.params:
+        raise ValueError(f"{entry.map.label}: StripMining left no tile map around it")
     k = outer_entry.map.params.index(tile)
     _, end, _ = outer_entry.map.range[k]
     block = f"{param}_o"
@@ -137,12 +162,8 @@ def tile_by_block(sdfg: dace.SDFG, state: SDFGState, entry: nodes.MapEntry, para
     state.replace(tile, f"{width}*{block}")
     outer, inner = symbolic.symbol(block), symbolic.symbol(param)
     for edge in leaf_edges(state, outer_entry):
-        edge.data.subset = dace.subsets.Range(
-            [
-                tuple(simplify_blocks(sympy.sympify(v), outer, inner, width) for v in r)
-                for r in as_range(edge.data.subset).ranges
-            ]
-        )
+        edge.data.subset = simplified(edge.data.subset, outer, inner, width)
+    return outer_entry
 
 
 def tile_pairs(state: SDFGState, entry: nodes.MapEntry) -> list[tuple[sympy.Symbol, sympy.Symbol, int]]:
@@ -164,12 +185,7 @@ def simplify_tiles(sdfg: dace.SDFG) -> None:
         for entry in [n for n in state.nodes() if isinstance(n, nodes.MapEntry)]:
             for outer, inner, width in tile_pairs(state, entry):
                 for edge in leaf_edges(state, entry):
-                    edge.data.subset = dace.subsets.Range(
-                        [
-                            tuple(simplify_blocks(sympy.sympify(v), outer, inner, width) for v in r)
-                            for r in as_range(edge.data.subset).ranges
-                        ]
-                    )
+                    edge.data.subset = simplified(edge.data.subset, outer, inner, width)
 
 
 def untile(sdfg: dace.SDFG) -> int:
@@ -264,48 +280,138 @@ def unit_stride_params(state: SDFGState, entry: nodes.MapEntry, laid_out: set[st
     return found
 
 
-def laid_out_unit_stride_innermost(sdfg: dace.SDFG, laid_out: set[str]) -> int:
-    """Make the parameter that walks a laid-out array's unit-stride axis the innermost one of every map accessing
-    it, when exactly one parameter of the map does; returns the number of maps reordered."""
-    reordered = 0
-    for state in sdfg.states():
-        for entry in [n for n in state.nodes() if isinstance(n, nodes.MapEntry)]:
-            found = unit_stride_params(state, entry, laid_out)
-            if len(found) != 1:
-                continue
-            (param,) = found
-            if entry.map.params[-1] == param:
-                continue
-            order = [p for p in entry.map.params if p != param] + [param]
-            MapDimShuffle.apply_to(sdfg, map_entry=entry, options={"parameters": order}, verify=False)
-            reordered += 1
-    return reordered
+def shuffle_unit_stride(state: SDFGState, entry: nodes.MapEntry, laid_out: set[str]) -> bool:
+    """Make the parameter that walks a laid-out array's unit-stride axis the innermost one of ``entry``, when
+    exactly one parameter of the map does; returns whether the map was reordered."""
+    found = unit_stride_params(state, entry, laid_out)
+    if len(found) != 1:
+        return False
+    (param,) = found
+    if entry.map.params[-1] == param:
+        return False
+    order = [p for p in entry.map.params if p != param] + [param]
+    MapDimShuffle.apply_to(state.sdfg, map_entry=entry, options={"parameters": order}, verify=False)
+    return True
+
+
+def loop_expressions(loop: LoopRegion) -> Iterator[sympy.Basic]:
+    """What ``loop``'s body reads its variable through: the memlet bounds of its states and the interstate
+    assignments and conditions that name it."""
+    var = loop.loop_variable
+    for state in loop.states():
+        for edge in state.edges():
+            if not edge.data.is_empty():
+                for bounds in as_range(edge.data.subset).ranges:
+                    yield sympy.sympify(bounds[0])
+    for edge in loop.all_interstate_edges(recursive=True):
+        for text in [*edge.data.assignments.values(), edge.data.condition.as_string]:
+            if var in text:
+                yield symbolic.pystr_to_symbolic(text)
+
+
+def enclosing_loop_variables(loop: LoopRegion) -> OrderedSet[str]:
+    """The variables of the loops around ``loop``."""
+    out = OrderedSet[str]()
+    outer = loop.parent_graph
+    while isinstance(outer, ControlFlowRegion):
+        if isinstance(outer, LoopRegion):
+            out.add(outer.loop_variable)
+        outer = outer.parent_graph
+    return out
+
+
+def loop_width(loop: LoopRegion) -> int | None:
+    """The block width :func:`tile_loop` can tile ``loop`` by: it runs from 0 by 1 and its body reads its variable
+    as ``v // b`` or ``v % b`` with one constant ``b``; ``None`` otherwise."""
+    var = loop.loop_variable
+    if not var or loop.inverted:
+        return None
+    stride, end = loop_analysis.get_loop_stride(loop), loop_analysis.get_loop_end(loop)
+    if loop_analysis.get_init_assignment(loop) != 0 or stride != 1 or end is None:
+        return None
+    block = f"{var}_o"
+    if block in loop.sdfg.symbols or block in loop.sdfg.arrays or block in enclosing_loop_variables(loop):
+        return None
+    return widths_of(loop_expressions(loop), [var]).get(var)
+
+
+def tile_loop(loop: LoopRegion, width: int) -> None:
+    """Tile ``loop`` over ``v`` from 0 by 1 by ``width``: a loop over ``v_o`` (the block index) around ``loop``
+    over ``v`` (the position in the block), so ``v // width`` is ``v_o`` and ``v % width`` is ``v``."""
+    var = loop.loop_variable
+    block = f"{var}_o"
+    end = loop_analysis.get_loop_end(loop)
+    if end is None:
+        raise ValueError(f"{loop.label}: no end to tile; loop_width admits loops with one")
+    extent = as_expr(end) + 1
+    outer, inner = symbolic.symbol(block), symbolic.symbol(var)
+    loop.replace_dict({var: f"{var} + {width}*{block}"}, replace_keys=False)
+    for state in loop.states():
+        for edge in state.edges():
+            if not edge.data.is_empty():
+                edge.data.subset = simplified(edge.data.subset, outer, inner, width)
+    for edge in loop.all_interstate_edges(recursive=True):
+        edge.data.assignments = {
+            k: symbolic.symstr(simplify_blocks(symbolic.pystr_to_symbolic(v), outer, inner, width)) if var in v else v
+            for k, v in edge.data.assignments.items()
+        }
+        if var in edge.data.condition.as_string:
+            edge.data.condition = CodeBlock(
+                symbolic.symstr(
+                    simplify_blocks(symbolic.pystr_to_symbolic(edge.data.condition.as_string), outer, inner, width)
+                )
+            )
+    loop.init_statement = CodeBlock(f"{var} = 0")
+    loop.loop_condition = CodeBlock(f"{var} < min({width}, {symbolic.symstr(extent)} - {width}*{block})")
+    loop.update_statement = CodeBlock(f"{var} = {var} + 1")
+    tiles = LoopRegion(
+        f"{loop.label}_tiles",
+        f"{block} < {symbolic.symstr(symbolic.int_ceil(extent, width))}",
+        block,
+        f"{block} = 0",
+        f"{block} = {block} + 1",
+    )
+    parent = loop.parent_graph
+    parent.add_node(tiles, is_start_block=parent.start_block is loop)
+    for edge in list(parent.in_edges(loop)):
+        parent.add_edge(edge.src, tiles, edge.data)
+        parent.remove_edge(edge)
+    for edge in list(parent.out_edges(loop)):
+        parent.add_edge(tiles, edge.dst, edge.data)
+        parent.remove_edge(edge)
+    parent.remove_node(loop)
+    tiles.add_node(loop, is_start_block=True)
 
 
 def canonicalize_schedule(sdfg: dace.SDFG, laid_out: set[str] | None = None) -> int:
-    """Tile every map to the blocks its accesses read, put the unit-stride parameter of the ``laid_out`` arrays
-    innermost, then order every perfect map nest by stride; returns the number of maps tiled."""
+    """Tile every map and loop to the blocks its accesses read, put the unit-stride parameter of the ``laid_out``
+    arrays innermost in every map accessing them, then order every perfect map and loop nest by stride; returns
+    the number of maps and loops tiled."""
     while untile(sdfg):
         pass
     simplify_tiles(sdfg)
     tiled = 0
-    while True:
-        target = None
-        for state in sdfg.states():
-            for entry in [n for n in state.nodes() if isinstance(n, nodes.MapEntry)]:
-                widths = block_widths(state, entry)
-                if widths:
-                    param, width = next(iter(widths.items()))
-                    target = (state, entry, param, width)
-                    break
-            if target:
-                break
-        if target is None:
-            break
-        state, entry, param, width = target
-        tile_by_block(state.sdfg, state, entry, param, width)
-        tiled += 1
-    if laid_out:
-        laid_out_unit_stride_innermost(sdfg, laid_out)
+    loops = [
+        (loop, width)
+        for loop in sdfg.all_control_flow_regions(recursive=True)
+        if isinstance(loop, LoopRegion) and (width := loop_width(loop)) is not None
+    ]
+    for loop, width in loops:
+        tile_loop(loop, width)
+    if loops:
+        sdfg.reset_cfg_list()  # the tile loops are new regions
+        tiled += len(loops)
+    todo = [(state, n) for state in sdfg.states() for n in state.nodes() if isinstance(n, nodes.MapEntry)]
+    todo.reverse()
+    while todo:
+        state, entry = todo.pop()
+        widths = block_widths(state, entry)
+        if widths:
+            param, width = next(iter(widths.items()))
+            outer = tile_by_block(state.sdfg, state, entry, param, width)
+            tiled += 1
+            todo += [(state, outer), (state, entry)]
+        elif laid_out:
+            shuffle_unit_stride(state, entry, laid_out)
     MinimizeAccessStrides().apply_pass(sdfg, {})
     return tiled

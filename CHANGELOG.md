@@ -9,6 +9,7 @@
 
 ## Unreleased
 
+- `canonicalize_schedule` tiles sequential loops (`LoopRegion`) like maps, tiles and orders the maps in one worklist (no rescan per tiling), and a request's `schedule_cleanup` runs it after the layout (default off); `apply_requests` propagates memlets once, not once per laid-out array (7x faster at 20 arrays)
 - The SDFG cast is injected: `apply_requests` takes an optional keyword-only `cast` callback
   (`SdfgCast = Callable[[dace.SDFG, str, Precision, bool], str]`) instead of calling FP-Arena itself; a
   request containing `cast` without a callback is refused before any request operation mutates the SDFG.

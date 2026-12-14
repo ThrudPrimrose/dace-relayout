@@ -5,7 +5,7 @@
 ``{"startup": {"load": [...], "grid": [...]}, "operations": [{"action": ..., ...}, ...]}`` is a
 :class:`~relayout.ops.Requests`: ``startup`` is its :class:`~relayout.ops.Startup`, and each operation
 object is the operation class registered under its ``action``, with the same field names. The optional name
-lists ``resident`` and ``keep_layout`` are the same-named fields of :class:`~relayout.ops.Requests`. Every
+lists ``resident`` and ``keep_layout`` and the flag ``schedule_cleanup`` are the same-named fields of :class:`~relayout.ops.Requests`. Every
 field type validates itself (:mod:`relayout.ops`), so parsing, writing back and the JSON Schema
 (:func:`requests_schema`) all come from the pydantic models. A malformed request is a ``ValueError`` naming the entry.
 """
@@ -41,6 +41,7 @@ class RequestFile:
     operations: tuple[dict[str, Any], ...] = ()
     resident: tuple[str, ...] = ()
     keep_layout: tuple[str, ...] = ()
+    schedule_cleanup: bool = False
 
 
 FILE = TypeAdapter(RequestFile)
@@ -85,7 +86,11 @@ def parse_requests(raw: object) -> Requests:
     except ValidationError as exc:
         raise refusal("requests", exc) from None
     return Requests(
-        request.startup, parse_operations(request.operations, "operations"), request.resident, request.keep_layout
+        request.startup,
+        parse_operations(request.operations, "operations"),
+        request.resident,
+        request.keep_layout,
+        request.schedule_cleanup,
     )
 
 
@@ -107,6 +112,8 @@ def requests_json(requests: Requests) -> dict[str, object]:
         out["resident"] = list(requests.resident)
     if requests.keep_layout:
         out["keep_layout"] = list(requests.keep_layout)
+    if requests.schedule_cleanup:
+        out["schedule_cleanup"] = True
     return out
 
 
@@ -149,6 +156,7 @@ def requests_schema() -> dict[str, object]:
             "operations": operations_schema(definitions),
             "resident": {"type": "array", "items": {"type": "string"}},
             "keep_layout": {"type": "array", "items": {"type": "string"}},
+            "schedule_cleanup": {"type": "boolean"},
         },
         "additionalProperties": False,
         "$defs": definitions,

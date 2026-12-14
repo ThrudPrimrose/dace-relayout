@@ -53,8 +53,9 @@ def relayout_array(
     """Lay ``sdfg``'s array ``name`` out by ``layout`` (see the module docstring); returns the name the
     program now works on (``name`` for a transient or, without ``convert``, an argument; ``laid_<name>``
     for a converted argument). Its MPI buffers are packed at once (:func:`pack_mpi_buffers`), or recorded
-    in ``pending`` for the caller to pack once every array is laid out. The nested SDFGs and library nodes in
-    ``keep`` keep the array's original layout (see the module docstring)."""
+    in ``pending`` for the caller to pack once every array is laid out (a propagation walks the whole SDFG, so
+    with ``pending`` the caller also propagates the memlets once, after the last array). The nested SDFGs and
+    library nodes in ``keep`` keep the array's original layout (see the module docstring)."""
     desc = array_desc(sdfg, name)
     if layout.is_identity():
         return name
@@ -70,5 +71,5 @@ def relayout_array(
     move_array(sdfg, name, laid, Laid(layout), own, convert=convert, rank=len(desc.shape), keep=keep, original=desc)
     if pending is None:
         pack_mpi_buffers(own)
-    propagation.propagate_memlets_sdfg(sdfg)
+        propagation.propagate_memlets_sdfg(sdfg)
     return laid

@@ -5,7 +5,8 @@ every array a digit operation touched laid out (:func:`~relayout.passes.sdfg.rel
 and the MPI buffers packed once all are. ``convert`` says whether the program converts its arguments in and out
 (default) or the caller passes them laid out; ``requests.resident`` names the arguments that are passed laid out
 whatever ``convert`` says, and ``requests.keep_layout`` the nested SDFGs and library nodes that keep the
-original layout inside (:func:`~relayout.passes.sdfg.rewrite_accesses.bridge`).
+original layout inside (:func:`~relayout.passes.sdfg.rewrite_accesses.bridge`). With ``requests.schedule_cleanup``
+the schedule is then cleaned up (:func:`~relayout.passes.sdfg.canonicalize_schedule.canonicalize_schedule`).
 """
 
 from collections.abc import Callable
@@ -17,6 +18,7 @@ from dace.ordered import OrderedSet
 from dace.sdfg import propagation
 
 from relayout.ops import ArraySpec, Cast, DigitOperation, Precision, Requests, Unzip, Zip
+from relayout.passes.sdfg.canonicalize_schedule import canonicalize_schedule
 from relayout.passes.sdfg.pack_mpi_buffers import MpiBuffer, pack_mpi_buffers
 from relayout.passes.sdfg.relayout_array import relayout_array
 from relayout.passes.sdfg.unzip_array import unzip_array
@@ -44,8 +46,10 @@ def apply_requests(
     (:func:`relayout_array`; without ``convert`` the caller passes every laid-out argument laid out,
     and the program converts none, and an argument in ``requests.resident`` is passed laid out whatever
     ``convert`` says). The nested SDFGs and library nodes in ``requests.keep_layout`` keep the original
-    layout inside, converted around them. Returns the name each requested array is now worked on. A
-    request the caller must carry out in part is refused (:func:`~relayout.passes.single_node.unapplied`).
+    layout inside, converted around them. With ``requests.schedule_cleanup``, the maps and loops are then tiled to
+    the layout's blocks and ordered by stride, the laid-out arrays' unit-stride axes innermost. Returns the name
+    each requested array is now worked on. A request the caller must carry out in part is refused
+    (:func:`~relayout.passes.single_node.unapplied`).
 
     A ``resident`` name that no digit operation lays out, and a ``keep_layout`` name that is no nested SDFG or
     library node of ``sdfg``, are refused before any operation mutates it.
@@ -122,4 +126,6 @@ def apply_requests(
         )
     pack_mpi_buffers(pending)
     propagation.propagate_memlets_sdfg(sdfg)
+    if requests.schedule_cleanup:
+        canonicalize_schedule(sdfg, {working[name] for name in laid_out})
     return working
