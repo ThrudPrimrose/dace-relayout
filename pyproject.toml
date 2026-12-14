@@ -20,8 +20,7 @@ dependencies = [
     "dace-extended>=1.1.4",
     "numpy>=2.3.2",
     "pydantic>=2",
-    "islpy",
-    "z3-solver",
+    "sympy",
 ]
 
 [project.urls]
@@ -85,7 +84,7 @@ explicit_package_bases = true
 
 [[tool.mypy.overrides]]
 # untyped dependencies: their names are Any, so code that uses them is checked only at its own annotations
-module = ["dace.*", "sympy.*", "dace_fortran.*", "islpy.*", "z3.*", "mpi4py.*", "cupy.*", "hpcagent_bench.*"]
+module = ["dace.*", "sympy.*", "dace_fortran.*", "mpi4py.*", "cupy.*", "hpcagent_bench.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

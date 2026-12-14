@@ -227,10 +227,9 @@ version = "0.3.0"
 source = { editable = "." }
 dependencies = [
     { name = "dace-extended" },
-    { name = "islpy" },
     { name = "numpy" },
     { name = "pydantic" },
-    { name = "z3-solver" },
+    { name = "sympy" },
 ]
 
 [package.optional-dependencies]
@@ -257,11 +256,10 @@ fortran = [
 [package.metadata]
 requires-dist = [
     { name = "dace-extended", specifier = ">=1.1.4" },
-    { name = "islpy" },
     { name = "mpi4py", marker = "extra == 'mpi'" },
     { name = "numpy", specifier = ">=2.3.2" },
     { name = "pydantic", specifier = ">=2" },
-    { name = "z3-solver" },
+    { name = "sympy" },
 ]
 provides-extras = ["mpi"]
 

@@ -17,6 +17,7 @@ import dace
 import numpy
 import sympy
 from dace import nodes, symbolic
+from dace.ordered import OrderedSet
 from dace.sdfg.analysis.cutout import SDFGCutout
 from dace.sdfg.state import ControlFlowRegion, LoopRegion, SDFGState
 from dace.sdfg.utils import dfs_topological_sort
@@ -248,7 +249,7 @@ def index_source(text: str, loop_variable: str, sdfg: dace.SDFG) -> str | None:
 def indirect_accesses(sdfg: dace.SDFG) -> list[IndirectAccess]:
     """Each indirect access of a loop in ``sdfg`` (a symbol assigned ``index[f(i)]`` on the loop's edges
     subscripting ``data``), once, in program order."""
-    found: dict[IndirectAccess, None] = {}
+    found: OrderedSet[IndirectAccess] = OrderedSet()
     for inner in sdfg.all_sdfgs_recursive():
         for region in inner.all_control_flow_regions():
             if not isinstance(region, LoopRegion) or not region.loop_variable:
@@ -266,5 +267,5 @@ def indirect_accesses(sdfg: dace.SDFG) -> list[IndirectAccess]:
                         for symbol in edge.data.subset.free_symbols if edge.data.subset is not None else ():
                             index = bound.get(str(symbol))
                             if index is not None and index != node.data:
-                                found[IndirectAccess(index, node.data, written)] = None
+                                found.add(IndirectAccess(index, node.data, written))
     return list(found)
