@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Cost models: what exists, what the DOCX proposals are worth, what to do
 
-**Status:** 10 December 2026. Scope: `docs/related_work.md` (claim boundaries),
+**Status:** 10 December 2026. Scope:
 `docs/initial_experiments.md` (measurement protocol), `src/relayout/search/cost.py`
 (the implemented model).
 
@@ -58,8 +58,8 @@ but that is a feasibility rule, not a cost model. The model has no reuse term be
 static neighbourhood count, no concurrency, and no protocol transition. The “0%
 calibration” claim applies to the datasheet granularity, not to `lambda` or to achieved
 bandwidth. The rank-correlation numbers in the DOCX come from a handful of synthetic
-or same-design points, so they are hypotheses, not validation (`related_work.md` R4,
-R9, R10).
+or same-design points, so they are hypotheses, not validation (too few
+independent points, no held-out cases, and datasheet granularity presented as validation).
 
 ### 2.2 “Hierarchical 3-Parameter Model”
 
