@@ -11,9 +11,17 @@ from relayout.flavour import EXTENDED, ExtendedOnlyError, extended_only
 
 
 def test_importing_relayout_without_dace_names_both_extras() -> None:
-    # a None entry in sys.modules makes `import dace` fail as if it were not installed
+    # the flavour is read from the installed distributions: report neither dace nor dace-extended as installed
+    hide = (
+        "from importlib import metadata; real = metadata.distribution\n"
+        "def distribution(name):\n"
+        "    if name in ('dace', 'dace-extended'): raise metadata.PackageNotFoundError(name)\n"
+        "    return real(name)\n"
+        "metadata.distribution = distribution\n"
+        "import relayout"
+    )
     result = subprocess.run(
-        [sys.executable, "-c", "import sys; sys.modules['dace'] = None; import relayout"],
+        [sys.executable, "-c", hide],
         capture_output=True,
         text=True,
         check=False,
