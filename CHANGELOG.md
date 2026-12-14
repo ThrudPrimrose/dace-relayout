@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.4.0 (2026-12-14)
+
+- Build empty OrderedSets from an empty list (727e8cc)
+- Lock dace-extended 1.1.7 (046bf67)
+- Drop the last dace.sdfg.narrowing imports, require dace-extended 1.1.7 (48da989)
+- Tile sequential loops with dace's LoopTiling instead of a hand-built tile loop (4134df4)
+- Use ordered_set.OrderedSet directly and drop the local copy (e3a3380)
+- Hide the DaCe distributions, not the dace module, in the no-DaCe import test (32ce844)
+- Spell the tile block index py_floor, following dace-extended 1.1.6 (366b63a)
+- Detect the DaCe flavour by distribution and keep cost.py importable on spcl's dace (286b7f1)
+- Ship two exclusive DaCe flavours: extras main and extended, no default (5ef27ea)
+- Run the schedule cleanup as one optional pass after the layout (e4ec5b2)
+- Raise dependency floors to the latest releases and fix a stale comment (727f2af)
+- Require dace-extended 1.1.5 (6c77b28)
+- Per-array residency and keep-layout boundaries for SDFG requests (f77b0a5)
+- Fit the nonnegative cost model with scipy.optimize.nnls (6f10498)
+- Declare sympy, drop unused islpy and z3-solver, OrderedSet for indirect accesses (a13fdca)
+- Compute the cost models' rank correlations with scipy.stats (0782584)
+- Port the example scripts' JSON documents to pydantic models (db52e8c)
+- Follow dace-extended 1.1.4: MinimizeAccessStrides and diff_is_zero (e633a4a)
+- Move the SC27 paper plans out of the package docs (17ab02f)
+
 ## 0.3.0 (2026-12-12)
 
 - Type-check the unsupported record subset regression (ad08680)
