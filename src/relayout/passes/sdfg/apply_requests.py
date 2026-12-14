@@ -74,7 +74,7 @@ def apply_requests(
     unlaid = [name for name in requests.resident if name not in laid_out]
     if unlaid:
         raise LayoutError(f"resident {unlaid} are no laid-out arrays of the request (laid out: {sorted(laid_out)})")
-    present = OrderedSet[str]()
+    present = OrderedSet[str]([])
     for node, _ in sdfg.all_nodes_recursive():
         if isinstance(node, nodes.NestedSDFG):
             present.add(node.sdfg.name)

@@ -68,7 +68,7 @@ FLOORS = ("py_floor", "__int_floor", "int_floor")
 def widths_of(expressions: Iterable[sympy.Basic], names: Collection[str]) -> dict[str, int]:
     """Each name in ``names`` that some expression reads as ``name // b`` or ``name % b``, with one constant ``b``
     across all of them."""
-    widths = {name: OrderedSet[int]() for name in names}
+    widths = {name: OrderedSet[int]([]) for name in names}
     for expression in expressions:
         for atom in expression.atoms(sympy.Function, sympy.Mod):
             if (isinstance(atom, MODULOS) or type(atom).__name__ in FLOORS) and len(atom.args) == 2:
@@ -319,7 +319,7 @@ def loop_expressions(loop: LoopRegion) -> Iterator[sympy.Basic]:
 
 def enclosing_loop_variables(loop: LoopRegion) -> OrderedSet[str]:
     """The variables of the loops around ``loop``."""
-    out = OrderedSet[str]()
+    out = OrderedSet[str]([])
     outer = loop.parent_graph
     while isinstance(outer, ControlFlowRegion):
         if isinstance(outer, LoopRegion):

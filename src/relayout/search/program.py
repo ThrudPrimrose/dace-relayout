@@ -251,7 +251,7 @@ def index_source(text: str, loop_variable: str, sdfg: dace.SDFG) -> str | None:
 def indirect_accesses(sdfg: dace.SDFG) -> list[IndirectAccess]:
     """Each indirect access of a loop in ``sdfg`` (a symbol assigned ``index[f(i)]`` on the loop's edges
     subscripting ``data``), once, in program order."""
-    found: OrderedSet[IndirectAccess] = OrderedSet()
+    found: OrderedSet[IndirectAccess] = OrderedSet([])
     for inner in sdfg.all_sdfgs_recursive():
         for region in inner.all_control_flow_regions():
             if not isinstance(region, LoopRegion) or not region.loop_variable:
