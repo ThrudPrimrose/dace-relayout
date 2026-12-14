@@ -13,6 +13,8 @@ The parameters come from a microbenchmark: :func:`fit_message_size` fits ``T(n) 
 over message sizes and :func:`validate` cross-checks the fit against the measured parameters.
 """
 
+from __future__ import annotations  # symbolic.Facts is extended-only: keep annotations unevaluated on main
+
 import copy
 import math
 from collections.abc import Mapping, Sequence

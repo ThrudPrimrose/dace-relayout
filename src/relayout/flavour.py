@@ -5,18 +5,26 @@
 :func:`extended_only` first, so spcl's ``dace`` gets one error that names the extra.
 """
 
-import importlib.util
+from importlib import metadata
 
 __all__ = ["EXTENDED", "ExtendedOnlyError", "extended_only"]
 
-if importlib.util.find_spec("dace") is None:
+
+def installed(distribution: str) -> bool:
+    try:
+        metadata.distribution(distribution)
+    except metadata.PackageNotFoundError:
+        return False
+    return True
+
+
+#: Whether the installed DaCe is the ``dace-extended`` distribution.
+EXTENDED = installed("dace-extended")
+if not EXTENDED and not installed("dace"):
     raise ImportError(
         "relayout needs DaCe and installs none by itself: install `dace-relayout[main]` (spcl's dace) or "
         "`dace-relayout[extended]` (dace-extended)"
     )
-
-#: Whether the installed DaCe is dace-extended (``dace.ordered`` is one of the modules only it has).
-EXTENDED = importlib.util.find_spec("dace.ordered") is not None
 
 
 class ExtendedOnlyError(ImportError):
