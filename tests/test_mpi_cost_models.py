@@ -101,9 +101,18 @@ def test_an_unknown_operation_is_refused() -> None:
         models.features("neighborhood_collective", 8, 2)
 
 
-def test_average_ranks_share_the_tied_rank() -> None:
+def test_tied_values_share_their_rank_so_equal_orders_correlate_fully() -> None:
     models = cost_models()
-    np.testing.assert_allclose(models.average_ranks(np.array([3.0, 1.0, 3.0, 2.0])), [3.5, 1.0, 3.5, 2.0])
+    measured, predicted = np.array([3.0, 1.0, 3.0, 2.0]), np.array([4.0, 1.0, 4.0, 2.0])
+    assert models.spearman(measured, predicted) == pytest.approx(1.0)
+    assert models.kendall_tau_b(measured, predicted) == pytest.approx(1.0)
+
+
+def test_a_constant_side_has_no_rank_correlation() -> None:
+    models = cost_models()
+    values = np.array([1.0, 2.0, 3.0])
+    assert np.isnan(models.spearman(values, np.ones(3)))
+    assert np.isnan(models.kendall_tau_b(np.ones(3), values))
 
 
 def test_perfect_ordering_has_unit_correlation_and_reversed_has_minus_one() -> None:

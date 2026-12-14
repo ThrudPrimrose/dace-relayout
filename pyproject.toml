@@ -34,7 +34,8 @@ mpi = ["mpi4py"]
 # Checkout-only: dace-fortran is not on PyPI, so naming it in the published metadata (an extra) would let whoever
 # registers the name there run code on `pip install dace-relayout[...]`. Groups are never published.
 [dependency-groups]
-dev = ["pytest", "pytest-timeout", "ruff", "pre-commit", "ml-dtypes", "mypy", "pyright[nodejs]"]
+# scipy: the rank correlations of examples/initial_experiments/mpi_cost_models.py.
+dev = ["pytest", "pytest-timeout", "ruff", "pre-commit", "ml-dtypes", "mypy", "pyright[nodejs]", "scipy"]
 # The Fortran kernels: dace-fortran builds its nanobind bridge on first use but lists nanobind only in its
 # testing group.
 fortran = ["dace-fortran", "nanobind"]

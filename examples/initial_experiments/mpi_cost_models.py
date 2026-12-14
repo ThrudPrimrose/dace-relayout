@@ -36,16 +36,16 @@ from typing import Literal
 
 import numpy as np
 from records import Frozen, MicrobenchmarkDocument, MicrobenchmarkRecord
+from scipy import stats
 
 __all__ = [
     "MODEL_NAMES",
+    "Features",
     "FitArguments",
     "FitDocument",
-    "Features",
     "Metrics",
     "ModelFit",
     "SourcedRecord",
-    "average_ranks",
     "evaluate",
     "features",
     "kendall_tau_b",
@@ -150,51 +150,21 @@ def relative_metrics(measured: np.ndarray, predicted: np.ndarray) -> tuple[float
     return float(relative.mean()), float(np.median(relative)), float(np.sqrt(np.mean(log_error**2)))
 
 
-def average_ranks(values: np.ndarray) -> np.ndarray:
-    """Ranks with ties receiving their average rank (the definition Spearman's rho needs)."""
-    order = np.argsort(values, kind="stable")
-    ranks = np.empty(values.size, dtype=float)
-    start = 0
-    while start < values.size:
-        end = start + 1
-        while end < values.size and values[order[end]] == values[order[start]]:
-            end += 1
-        ranks[order[start:end]] = (start + end - 1) / 2 + 1
-        start = end
-    return ranks
-
-
-def correlation(left: np.ndarray, right: np.ndarray) -> float:
-    if left.size < 2 or np.ptp(left) == 0 or np.ptp(right) == 0:
-        return math.nan
-    return float(np.corrcoef(left, right)[0, 1])
+def constant_or_short(left: np.ndarray, right: np.ndarray) -> bool:
+    """Whether a rank correlation of ``left`` and ``right`` is undefined: fewer than two points, or a constant side."""
+    return left.size < 2 or np.ptp(left) == 0 or np.ptp(right) == 0
 
 
 def spearman(measured: np.ndarray, predicted: np.ndarray) -> float:
-    """Spearman rank correlation, with average ranks for ties."""
-    return correlation(average_ranks(measured), average_ranks(predicted))
+    """Spearman rank correlation, with average ranks for ties; NaN where undefined."""
+    return math.nan if constant_or_short(measured, predicted) else float(stats.spearmanr(measured, predicted).statistic)
 
 
 def kendall_tau_b(measured: np.ndarray, predicted: np.ndarray) -> float:
-    """Kendall's tau-b, including the tie corrections that the naive tau omits."""
-    n = measured.size
-    concordant = discordant = ties_measured = ties_predicted = 0
-    for i, j in combinations(range(n), 2):
-        dm = measured[i] - measured[j]
-        dp = predicted[i] - predicted[j]
-        if dm == 0 and dp == 0:
-            ties_measured += 1
-            ties_predicted += 1
-        elif dm == 0:
-            ties_measured += 1
-        elif dp == 0:
-            ties_predicted += 1
-        elif dm * dp > 0:
-            concordant += 1
-        else:
-            discordant += 1
-    denominator = math.sqrt((concordant + discordant + ties_measured) * (concordant + discordant + ties_predicted))
-    return (concordant - discordant) / denominator if denominator else math.nan
+    """Kendall's tau-b, with the tie corrections the naive tau omits; NaN where undefined."""
+    if constant_or_short(measured, predicted):
+        return math.nan
+    return float(stats.kendalltau(measured, predicted, variant="b").statistic)
 
 
 def metrics(measured: np.ndarray, predicted: np.ndarray) -> Metrics:
