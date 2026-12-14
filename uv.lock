@@ -185,32 +185,31 @@ sdist = { url = "https://files.pythonhosted.org/packages/6d/39/c0f134464d714b06d
 
 [[package]]
 name = "dace-extended"
-version = "1.1.5"
+version = "1.1.7"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "astunparse" },
-    { name = "click" },
     { name = "cmake" },
     { name = "dill" },
-    { name = "fparser" },
     { name = "islpy" },
     { name = "ml-dtypes" },
     { name = "networkx" },
     { name = "ninja" },
     { name = "numpy" },
+    { name = "opt-einsum" },
     { name = "ordered-set" },
     { name = "packaging" },
     { name = "ply" },
     { name = "pyreadline", marker = "sys_platform == 'win32'" },
     { name = "pyyaml" },
-    { name = "scikit-build" },
+    { name = "scipy" },
     { name = "sympy" },
     { name = "typing-extensions" },
     { name = "z3-solver" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/ac/f1/5423f91332f1f9d4392c487653ca0d5409d25483daea52f839dba1e3733e/dace_extended-1.1.5.tar.gz", hash = "sha256:9a05e01f13feab7a94043c76f41918d72f1c109f4fb7b71f6696d6253d20a8a7", size = 5480898, upload-time = "2026-12-14T14:22:38.876Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/bf/4a/b88414259592ea3ba15e7ac987f04fa97469a3e31f373c8082f6c9211b5b/dace_extended-1.1.7.tar.gz", hash = "sha256:b0d17fa7ebf39d7e7c92be16ab043feed19aa212c9bc786dceea958be2516e30", size = 9726121, upload-time = "2026-12-14T22:45:01.74Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/06/6c/594e13d00cec92e99f361ff263aab8bab45ed6e575cfc57c2d620fd32695/dace_extended-1.1.5-py3-none-any.whl", hash = "sha256:7a4ed620d1f6812282ce1935c5bb2e94824203dfb67fb22cd7668e4ab668b0c7", size = 6332743, upload-time = "2026-12-14T14:22:36.909Z" },
+    { url = "https://files.pythonhosted.org/packages/ff/91/c9fb2a6e1e6b2f5f9560066d5ab1bc14b031cb9f880221d0fe6c94d21493/dace_extended-1.1.7-py3-none-any.whl", hash = "sha256:581fccb8f98b7362e7baa1fba33f49f0d85fe4207b7ff1eb22b46e09a94ea4df", size = 10652817, upload-time = "2026-12-14T22:44:59.157Z" },
 ]
 
 [[package]]
@@ -234,6 +233,7 @@ version = "0.3.0"
 source = { editable = "." }
 dependencies = [
     { name = "numpy" },
+    { name = "ordered-set" },
     { name = "pydantic" },
     { name = "sympy" },
 ]
@@ -268,9 +268,10 @@ fortran = [
 [package.metadata]
 requires-dist = [
     { name = "dace", marker = "extra == 'main'", specifier = ">=2.0.0b2" },
-    { name = "dace-extended", marker = "extra == 'extended'", specifier = ">=1.1.5" },
+    { name = "dace-extended", marker = "extra == 'extended'", specifier = ">=1.1.7" },
     { name = "mpi4py", marker = "extra == 'mpi'" },
     { name = "numpy", specifier = ">=2.5.5" },
+    { name = "ordered-set", specifier = ">=4.1.0" },
     { name = "pydantic", specifier = ">=2.14.4" },
     { name = "sympy" },
 ]
@@ -775,6 +776,15 @@ wheels = [
 ]
 
 [[package]]
+name = "opt-einsum"
+version = "3.4.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/8c/b9/2ac072041e899a52f20cf9510850ff58295003aa75525e58343591b0cbfb/opt_einsum-3.4.0.tar.gz", hash = "sha256:96ca72f1b886d148241348783498194c577fa30a8faac108586b14f1ba4473ac", size = 63004, upload-time = "2024-09-26T14:33:24.483Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/23/cd/066e86230ae37ed0be70aae89aabf03ca8d9f39c8aea0dec8029455b5540/opt_einsum-3.4.0-py3-none-any.whl", hash = "sha256:69bb92469f86a1565195ece4ac0323943e83477171b91d24c35afe028a90d7cd", size = 71932, upload-time = "2024-09-26T14:33:23.039Z" },
+]
+
+[[package]]
 name = "ordered-set"
 version = "4.1.0"
 source = { registry = "https://pypi.org/simple" }
@@ -1135,7 +1145,7 @@ name = "scikit-build"
 version = "1.0.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "scikit-build-core", extra = ["setuptools"], marker = "extra == 'extra-13-dace-relayout-extended' or extra == 'extra-13-dace-relayout-main'" },
+    { name = "scikit-build-core", extra = ["setuptools"], marker = "extra == 'extra-13-dace-relayout-main'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/95/36/63d7238c20958fea29914d6b53f3b78cee56051ec5a4afbdba1924e9af41/scikit_build-1.0.0.tar.gz", hash = "sha256:4fdcd2be79c341394ac8a947b21bccf580a714dc4112abecd438baba90290342", size = 227441, upload-time = "2026-12-02T22:12:37.966Z" }
 wheels = [
