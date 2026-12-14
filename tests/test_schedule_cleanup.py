@@ -13,7 +13,7 @@ import dace
 from dace.sdfg.state import LoopRegion
 from relayout.layout import IndexMap
 from relayout.ops import ArraySpec, Block, Requests, run
-from relayout.ordered import OrderedSet
+from ordered_set import OrderedSet
 from relayout.passes.sdfg import canonicalize_schedule as module
 from relayout.passes.sdfg.apply_requests import apply_requests
 from relayout.passes.sdfg.canonicalize_schedule import canonicalize_schedule

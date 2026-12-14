@@ -17,7 +17,7 @@ from dace import data, nodes
 from dace.sdfg import propagation
 
 from relayout.ops import ArraySpec, Cast, DigitOperation, Precision, Requests, Unzip, Zip
-from relayout.ordered import OrderedSet
+from ordered_set import OrderedSet
 from relayout.passes.sdfg.pack_mpi_buffers import MpiBuffer, pack_mpi_buffers
 from relayout.passes.sdfg.relayout_array import relayout_array
 from relayout.passes.sdfg.unzip_array import unzip_array

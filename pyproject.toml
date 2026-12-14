@@ -19,6 +19,7 @@ authors = [{ name = "Yakup Budanaz", email = "budanaz.yakup@gmail.com" }]
 # hpcagent-bench depends on relayout, so relayout never depends on it.
 dependencies = [
     "numpy>=2.5.5",
+    "ordered-set>=4.1.0",
     "pydantic>=2.14.4",
     "sympy",
 ]

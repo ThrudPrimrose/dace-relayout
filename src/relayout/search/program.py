@@ -23,7 +23,7 @@ from dace.sdfg.state import ControlFlowRegion, LoopRegion, SDFGState
 from dace.sdfg.utils import dfs_topological_sort
 from dace.transformation.helpers import state_fission
 
-from relayout.ordered import OrderedSet
+from ordered_set import OrderedSet
 
 __all__ = [
     "IndirectAccess",

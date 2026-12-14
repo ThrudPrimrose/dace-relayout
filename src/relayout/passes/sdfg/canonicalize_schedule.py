@@ -40,7 +40,7 @@ from dace.transformation.dataflow.strip_mining import StripMining
 from dace.transformation.passes.analysis import loop_analysis
 from dace.transformation.passes.minimize_access_strides import MinimizeAccessStrides
 
-from relayout.ordered import OrderedSet
+from ordered_set import OrderedSet
 
 __all__ = ["block_widths", "canonicalize_schedule", "loop_width", "tile_by_block", "tile_loop"]
 
