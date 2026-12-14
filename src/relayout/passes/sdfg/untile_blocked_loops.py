@@ -26,7 +26,7 @@ import dace
 import sympy
 from dace import SDFG, symbolic
 from dace.sdfg import nodes
-from dace.sdfg.narrowing import SymbolicLike, as_basic, as_expr, as_range
+from relayout.passes.sdfg.common import SymbolicLike, as_basic, as_expr, as_range
 from dace.sdfg.state import LoopRegion
 from dace.transformation import pass_pipeline as ppl
 from dace.transformation.passes.canonicalize.untile_loops import (

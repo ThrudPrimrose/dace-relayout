@@ -2,10 +2,16 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # relayout CI: the suite without MPI, and the MPI tests on two ranks.
 name: ci
+# Docs-only changes skip CI.
 on:
   push:
     branches: [main]
+    paths-ignore: &docs-only
+      - "docs/**"
+      - "*.md"
+      - "LICENSE"
   pull_request:
+    paths-ignore: *docs-only
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true

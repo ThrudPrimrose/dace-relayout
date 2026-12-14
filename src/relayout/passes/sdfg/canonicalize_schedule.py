@@ -32,7 +32,7 @@ import sympy
 from dace import nodes, subsets, symbolic
 from dace.sdfg.graph import Edge
 from dace.properties import CodeBlock
-from dace.sdfg.narrowing import as_expr, as_range
+from relayout.passes.sdfg.common import as_expr, as_range
 from dace.sdfg.state import ControlFlowRegion, LoopRegion, SDFGState
 from dace.transformation.dataflow.map_collapse import MapCollapse
 from dace.transformation.dataflow.map_dim_shuffle import MapDimShuffle
