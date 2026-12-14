@@ -1,4 +1,5 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """A request's operations carried out on a Python function: ``cast``, ``zip`` and ``unzip`` in program order, then
 every array a digit operation touched laid out
 (:func:`~relayout.passes.py.relayout_array.relayout_array`) and the MPI buffers packed once all are; the
@@ -31,6 +32,8 @@ def apply_requests(
     refusal = unapplied(requests)
     if refusal is not None:
         raise LayoutError(refusal)
+    if requests.resident or requests.keep_layout:
+        raise LayoutError("resident and keep_layout are SDFG requests (nested SDFGs and library nodes): drop them")
     known = dict(arrays)
     state = requests.run([ArraySpec(name, len(a.shape), element=a.element) for name, a in known.items()])
     working: dict[str, str] = {}

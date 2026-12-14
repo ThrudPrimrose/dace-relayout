@@ -24,7 +24,7 @@ its submission envelope and hands it to relayout.
 
 | JSON | Python (`relayout.ops`) |
 | --- | --- |
-| the request | `Requests(startup, operations)`; `relayout.requests.parse_requests` / `requests_json` |
+| the request | `Requests(startup, operations, resident, keep_layout)`; `relayout.requests.parse_requests` / `requests_json` |
 | `startup` | `Startup(load, grid)` |
 | `{"action": "block", "array": ..., ...}` | `Block(array, digit, factor, into)`: the class registered under `Action.BLOCK`, same field names |
 | a field's JSON value | its type, an `Annotated` pydantic type in `relayout.ops` (`Dim`, `Expr`, `DigitPair`, ...) |
@@ -142,6 +142,22 @@ Any partition of `[N]` into `P` parts whose largest has `m` elements is `pad` by
 `σ`, `block` by `m`, `distribute`, where `σ` sends each element to slot `owner·m + local`. Not
 expressible: halos and ghost cells (an element on two ranks is not injective), and ScaLAPACK's band and
 out-of-core descriptors.
+
+## Residency and layout boundaries
+
+Two optional lists in the request control how an SDFG's laid-out arrays meet the outside (`apply_requests`,
+SDFG passes only).
+
+- `resident`: laid-out arguments the caller already holds laid out. They are laid out in place (the signature
+  changes, no conversion runs, no `laid_<name>` transient); every other argument follows the `convert`
+  parameter of `apply_requests`. A name no digit operation lays out is refused.
+- `keep_layout`: names of nested SDFGs (`NestedSDFG.sdfg.name`) and library nodes (`node.label`) whose inside
+  keeps the original layout, as for an opaque call into separately built code. Around such a node the array it
+  touches is converted laid-out to original into a transient of the original descriptor before the node (when
+  it reads the array or writes it in part) and back after it (when it writes), and the node works on the
+  transient. The conversion copies the whole array. The node must touch the array through an access node of its
+  state that nothing else in the state writes (input) or reads (output), else the layout is refused by name. A
+  name matching no node is refused. Library nodes not listed keep their rule or the refusal.
 
 ## Order of the conversions
 

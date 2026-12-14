@@ -1368,10 +1368,16 @@ class Startup:
 
 @dataclass(frozen=True, slots=True)
 class Requests:
-    """A request: its :class:`Startup` and its ``operations``, run top to bottom (:func:`run`)."""
+    """A request: its :class:`Startup` and its ``operations``, run top to bottom (:func:`run`).
+
+    ``resident`` names the laid-out arguments the caller already holds laid out (no conversion, the signature
+    changes), and ``keep_layout`` the nested SDFGs and library nodes whose inside keeps the original layout
+    (:mod:`relayout.passes.sdfg.apply_requests`)."""
 
     startup: Startup = field(default_factory=Startup)
     operations: tuple[Operation, ...] = ()
+    resident: tuple[str, ...] = ()
+    keep_layout: tuple[str, ...] = ()
 
     @property
     def distributed(self) -> bool:

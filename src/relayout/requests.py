@@ -4,9 +4,10 @@
 
 ``{"startup": {"load": [...], "grid": [...]}, "operations": [{"action": ..., ...}, ...]}`` is a
 :class:`~relayout.ops.Requests`: ``startup`` is its :class:`~relayout.ops.Startup`, and each operation
-object is the operation class registered under its ``action``, with the same field names. Every field type
-validates itself (:mod:`relayout.ops`), so parsing, writing back and the JSON Schema (:func:`requests_schema`)
-all come from the pydantic models. A malformed request is a ``ValueError`` naming the entry.
+object is the operation class registered under its ``action``, with the same field names. The optional name
+lists ``resident`` and ``keep_layout`` are the same-named fields of :class:`~relayout.ops.Requests`. Every
+field type validates itself (:mod:`relayout.ops`), so parsing, writing back and the JSON Schema
+(:func:`requests_schema`) all come from the pydantic models. A malformed request is a ``ValueError`` naming the entry.
 """
 
 from typing import Any
@@ -38,6 +39,8 @@ class RequestFile:
 
     startup: Startup = Startup()
     operations: tuple[dict[str, Any], ...] = ()
+    resident: tuple[str, ...] = ()
+    keep_layout: tuple[str, ...] = ()
 
 
 FILE = TypeAdapter(RequestFile)
@@ -81,7 +84,9 @@ def parse_requests(raw: object) -> Requests:
         request = FILE.validate_python(raw)
     except ValidationError as exc:
         raise refusal("requests", exc) from None
-    return Requests(request.startup, parse_operations(request.operations, "operations"))
+    return Requests(
+        request.startup, parse_operations(request.operations, "operations"), request.resident, request.keep_layout
+    )
 
 
 def operation_json(op: Operation) -> dict[str, object]:
@@ -98,6 +103,10 @@ def requests_json(requests: Requests) -> dict[str, object]:
         out["startup"] = startup
     if requests.operations:
         out["operations"] = [operation_json(op) for op in requests.operations]
+    if requests.resident:
+        out["resident"] = list(requests.resident)
+    if requests.keep_layout:
+        out["keep_layout"] = list(requests.keep_layout)
     return out
 
 
@@ -135,7 +144,12 @@ def requests_schema() -> dict[str, object]:
     startup.pop("title", None)
     return {
         "type": "object",
-        "properties": {"startup": startup, "operations": operations_schema(definitions)},
+        "properties": {
+            "startup": startup,
+            "operations": operations_schema(definitions),
+            "resident": {"type": "array", "items": {"type": "string"}},
+            "keep_layout": {"type": "array", "items": {"type": "string"}},
+        },
         "additionalProperties": False,
         "$defs": definitions,
     }
