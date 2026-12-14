@@ -7,7 +7,7 @@ A layout rewrites accesses, not loops: a map over ``j`` reading an array blocked
 ``A[j // 4, j % 4]``. :func:`canonicalize_schedule` tiles such a map by 4 (``j = 4*j_o + j``, the inner
 ``j`` in ``[0, 4)``) so the access is ``A[j_o, j]``; a tiled map whose accesses read only
 ``4*j_o + j`` (an unblocked array) merges its two parameters back into one; then dace's
-``MinimizeStridePermutation`` orders every perfect map nest by stride. Padding moves no index, so it
+``MinimizeAccessStrides`` orders every perfect map nest by stride. Padding moves no index, so it
 needs nothing here.
 
 Before the stride ordering, a map that accesses a laid-out array (``laid_out``) gets the parameter that walks that
@@ -24,7 +24,7 @@ from dace.sdfg.state import SDFGState
 from dace.transformation.dataflow.map_collapse import MapCollapse
 from dace.transformation.dataflow.map_dim_shuffle import MapDimShuffle
 from dace.transformation.dataflow.strip_mining import StripMining
-from dace.transformation.passes.minimize_stride_permutation import MinimizeStridePermutation
+from dace.transformation.passes.minimize_access_strides import MinimizeAccessStrides
 
 __all__ = ["block_widths", "canonicalize_schedule", "laid_out_unit_stride_innermost", "tile_by_block"]
 
@@ -307,5 +307,5 @@ def canonicalize_schedule(sdfg: dace.SDFG, laid_out: set[str] | None = None) -> 
         tiled += 1
     if laid_out:
         laid_out_unit_stride_innermost(sdfg, laid_out)
-    MinimizeStridePermutation().apply_pass(sdfg, {})
+    MinimizeAccessStrides().apply_pass(sdfg, {})
     return tiled

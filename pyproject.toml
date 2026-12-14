@@ -17,7 +17,7 @@ authors = [{ name = "Yakup Budanaz", email = "budanaz.yakup@gmail.com" }]
 # and kernels need DaCe extended, published as dace-extended (import dace). hpcagent-bench depends on relayout, so
 # relayout never depends on it.
 dependencies = [
-    "dace-extended>=1.0.8",
+    "dace-extended>=1.1.4",
     "numpy>=2.3.2",
     "pydantic>=2",
     "islpy",

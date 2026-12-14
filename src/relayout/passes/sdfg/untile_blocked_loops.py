@@ -28,7 +28,7 @@ from dace.transformation import pass_pipeline as ppl
 from dace.transformation.passes.canonicalize.untile_loops import (
     UntileLoops,
     _audit_combined_access,
-    _diff_is_zero,
+    diff_is_zero,
     free_symbol_names,
     memlet_bound_texts,
     reads_only_through_sum,
@@ -46,7 +46,7 @@ BlockedArrays = dict[str, tuple[list[bool], list[int]]]
 def is_unit_point(rng: tuple[SymbolicLike, SymbolicLike, SymbolicLike], target: SymbolicLike) -> bool:
     """``True`` iff ``rng`` is the unit-stride single point ``target``."""
     lo, hi, stp = (as_expr(bound) for bound in rng)
-    return bool(_diff_is_zero(lo, hi) and _diff_is_zero(stp, sympy.Integer(1)) and _diff_is_zero(lo, as_expr(target)))
+    return bool(diff_is_zero(lo, hi) and diff_is_zero(stp, sympy.Integer(1)) and diff_is_zero(lo, as_expr(target)))
 
 
 def match_block_memlet(
@@ -60,7 +60,7 @@ def match_block_memlet(
     if arr is None or rank < 2 or len(arr.shape) != rank:
         return None
     ii_sym = symbolic.pystr_to_symbolic(inner_var)
-    if not is_unit_point(ranges[rank - 1], ii_sym) or not _diff_is_zero(
+    if not is_unit_point(ranges[rank - 1], ii_sym) or not diff_is_zero(
         as_expr(arr.shape[rank - 1]), sympy.Integer(K_const)
     ):
         return None

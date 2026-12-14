@@ -177,7 +177,7 @@ sdist = { url = "https://files.pythonhosted.org/packages/07/08/e02a771ee94c47f5b
 
 [[package]]
 name = "dace-extended"
-version = "1.0.8"
+version = "1.1.4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "astunparse" },
@@ -193,7 +193,6 @@ dependencies = [
     { name = "ordered-set" },
     { name = "packaging" },
     { name = "ply" },
-    { name = "pygments" },
     { name = "pyreadline", marker = "sys_platform == 'win32'" },
     { name = "pyyaml" },
     { name = "scikit-build" },
@@ -201,9 +200,9 @@ dependencies = [
     { name = "typing-extensions" },
     { name = "z3-solver" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/89/98/e4021b2b4a1d6e835b746bf939fe65d80cbf40fe072dd4e3c140aadaf6f8/dace_extended-1.0.8.tar.gz", hash = "sha256:f024306e9309885973d9feac06935bd3c305aae401c33c97be4edbcdc2f192e7", size = 9658429, upload-time = "2026-12-03T20:09:16.043Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/2e/53/1ec92ef532f2eda8d98c9164ed80b89c2c56b0c9313c55a1f3dc3300dc99/dace_extended-1.1.4.tar.gz", hash = "sha256:88d5ff8ed8c26806a774c10dd208952ac28db4362d151fb8d3bc9c61fcaa12cb", size = 9761173, upload-time = "2026-12-13T15:29:52.332Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/99/57/58a361d80bec5509403f6d4ef38f1715246dfe2a9e9655eb7ad669943f33/dace_extended-1.0.8-py3-none-any.whl", hash = "sha256:5da043d95ccbaa20e839d17a49142332d509f82622633c0228e5044f2751e1e2", size = 10608217, upload-time = "2026-12-03T20:09:13.308Z" },
+    { url = "https://files.pythonhosted.org/packages/99/27/2af3d2fac8350936962cccdc1350a19bb78c9913716caa804a570e8e6826/dace_extended-1.1.4-py3-none-any.whl", hash = "sha256:50f6de802ecaf1313ccd93a170d9dc18e263724cea78900e8ab3b8ce40ef0c83", size = 10690550, upload-time = "2026-12-13T15:29:49.405Z" },
 ]
 
 [[package]]
@@ -256,7 +255,7 @@ fortran = [
 
 [package.metadata]
 requires-dist = [
-    { name = "dace-extended", specifier = ">=1.0.8" },
+    { name = "dace-extended", specifier = ">=1.1.4" },
     { name = "islpy" },
     { name = "mpi4py", marker = "extra == 'mpi'" },
     { name = "numpy", specifier = ">=2.3.2" },
