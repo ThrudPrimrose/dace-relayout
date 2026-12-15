@@ -57,11 +57,9 @@ dependency-metadata = [
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/relayout"]
-# src/relayout/corpus is a symlink to the top-level corpus/. A wheel built from the sdist skips it and one built from a
-# checkout follows it, so exclude it and ship corpus/ once, as relayout.corpus (force-include ignores the exclude).
+# src/relayout/corpus is a symlink to the top-level corpus/: test and example programs, read from a checkout only.
+# The wheel leaves it out, so an agent environment built from the wheel never sees the corpus.
 exclude = ["/src/relayout/corpus"]
-[tool.hatch.build.targets.wheel.force-include]
-"corpus" = "relayout/corpus"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
