@@ -5,6 +5,7 @@
 import ast
 import importlib.util
 import inspect
+import os
 import sys
 import textwrap
 from collections.abc import Callable
@@ -13,10 +14,19 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+import dace
 import pytest
 
 from relayout.flavour import EXTENDED
 from relayout.ops import Block, LinearShuffle, Operation, Pad, Permute, Shuffle, Split, Unblock, Unpad, Unsplit
+
+
+def pytest_configure() -> None:
+    """Give each pytest-xdist worker its own DaCe build folder: tests reuse SDFG names, and two workers building
+    the same name in one folder overwrite each other's library."""
+    worker = os.environ.get("PYTEST_XDIST_WORKER")
+    if worker is not None:
+        dace.Config.set("default_build_folder", value=str(Path(str(dace.Config.get("default_build_folder"))) / worker))
 
 
 def pytest_ignore_collect(collection_path: Path) -> bool:

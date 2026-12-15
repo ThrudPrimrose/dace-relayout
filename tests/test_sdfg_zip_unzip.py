@@ -10,6 +10,8 @@ import os
 import subprocess
 import sys
 
+import warnings
+
 import numpy as np
 import pytest
 
@@ -28,6 +30,14 @@ N = dace.symbol("N")
 M = dace.symbol("M")
 KRED = 5
 BZ, BY, BX, Z, Y, X = (dace.symbol(s) for s in ("BZ", "BY", "BX", "Z", "Y", "X"))
+
+
+def blocked_sdfg(name: str) -> dace.SDFG:
+    """An empty SDFG that declares the block grid and tile symbols its arrays use."""
+    sdfg = dace.SDFG(name)
+    for extent in (BZ, BY, BX, Z, Y, X):
+        sdfg.add_symbol(extent.name, extent.dtype)
+    return sdfg
 
 
 @dace.program
@@ -74,7 +84,9 @@ def test_arrays_of_different_element_types_zip_into_a_struct() -> None:
     sdfg = mixed.to_sdfg(simplify=True)
     variant(sdfg, "struct")
     zip_arrays(sdfg, ["A", "B"], "Z")
-    sdfg.validate()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # regression: each copy-in state read the fresh struct before writing it
+        sdfg.validate()
     assert isinstance(sdfg.arrays["Z"].dtype, dace.struct) and [str(s) for s in sdfg.arrays["Z"].shape] == ["N", "N"]
     rng = np.random.default_rng(9)
     a, b = rng.random((4, 4)).astype(np.float32), rng.random((4, 4))
@@ -207,13 +219,13 @@ def test_a_data_dependent_write_stores_into_the_part_it_names() -> None:
 
 def blocked_add() -> dace.SDFG:
     """values, one int32 tile per block, and scale, one float64 scalar per block, added into out."""
-    sdfg = dace.SDFG("blocked_add")
+    sdfg = blocked_sdfg("blocked_add")
     sdfg.add_array("values", [BZ, BY, BX, Z, Y, X], dace.int32)
     sdfg.add_array("scale", [BZ, BY, BX], dace.float64)
     sdfg.add_array("out", [BZ, BY, BX, Z, Y, X], dace.float64)
     state = sdfg.add_state("add")
     entry, exit_ = state.add_map("add", {"bz": "0:BZ", "by": "0:BY", "bx": "0:BX", "z": "0:Z", "y": "0:Y", "x": "0:X"})
-    tasklet = state.add_tasklet("add", {"__v", "__s"}, {"__o"}, "__o = __v + __s")
+    tasklet = state.add_tasklet("add", {"__v": None, "__s": None}, {"__o": None}, "__o = __v + __s")
     state.add_memlet_path(
         state.add_read("values"), entry, tasklet, dst_conn="__v", memlet=dace.Memlet("values[bz, by, bx, z, y, x]")
     )
@@ -352,9 +364,9 @@ def test_a_composed_cmod_lane_zips_and_unzips_into_independent_arrays() -> None:
         "B_values[0:__int_floor(N + 3, 4), 0:4]",
         "B_values[__int_floor(i, 4), CMod(i, 4)]",
     }
-    sdfg.validate()
     for desc in sdfg.arrays.values():
         desc.transient = False  # the split arrays become the program's arguments
+    sdfg.validate()
     n, blocks = 9, 3
     a = np.arange(blocks * 4, dtype=np.float64).reshape(blocks, 4)
     b = np.zeros_like(a)
@@ -432,9 +444,9 @@ def test_two_composed_lanes_split_a_rank_2_member() -> None:
         "B_values[0:__int_floor(N + 3, 4), 0:__int_floor(M + 1, 2), 0:4, 0:2]",
         "B_values[__int_floor(i, 4), __int_floor(j, 2), CMod(i, 4), CMod(j, 2)]",
     }
-    sdfg.validate()
     for desc in sdfg.arrays.values():
         desc.transient = False  # the split arrays become the program's arguments
+    sdfg.validate()
     n, m, blocks_i, blocks_j = 5, 7, 2, 4
     a = np.arange(blocks_i * 4 * blocks_j * 2, dtype=np.float64).reshape(blocks_i, 4, blocks_j, 2)
     b = np.zeros_like(a)
@@ -500,9 +512,9 @@ def test_an_int_floor_lane_zips_and_unzips_into_independent_arrays() -> None:
         "B_values[0:4, 0:__int_floor(N + 3, 4)]",
         "B_values[CMod(i, 4), __int_floor(i, 4)]",
     }
-    sdfg.validate()
     for desc in sdfg.arrays.values():
         desc.transient = False  # the split arrays become the program's arguments
+    sdfg.validate()
     n, blocks = 9, 3
     a = np.arange(4 * blocks, dtype=np.float64).reshape(4, blocks)
     b = np.zeros_like(a)
@@ -516,7 +528,7 @@ def test_an_int_floor_lane_zips_and_unzips_into_independent_arrays() -> None:
 def one_state_flow() -> dace.SDFG:
     """values and scale as transients: one producer state fills both (two members of one record
     element), a consumer reads them back, so both members are stored in one state."""
-    sdfg = dace.SDFG("one_state_flow")
+    sdfg = blocked_sdfg("one_state_flow")
     sdfg.add_array("src", [BZ, BY, BX, Z, Y, X], dace.int32)
     sdfg.add_array("out", [BZ, BY, BX, Z, Y, X], dace.float64)
     sdfg.add_transient("values", [BZ, BY, BX, Z, Y, X], dace.int32)
@@ -540,7 +552,7 @@ def one_state_flow() -> dace.SDFG:
     )
     consume = sdfg.add_state_after(produce, "consume")
     centry, cexit = consume.add_map("c", {"bz": "0:BZ", "by": "0:BY", "bx": "0:BX", "z": "0:Z", "y": "0:Y", "x": "0:X"})
-    user = consume.add_tasklet("use", {"__v", "__s"}, {"__o"}, "__o = __v + __s")
+    user = consume.add_tasklet("use", {"__v": None, "__s": None}, {"__o": None}, "__o = __v + __s")
     consume.add_memlet_path(
         consume.add_read("values"), centry, user, dst_conn="__v", memlet=dace.Memlet("values[bz, by, bx, z, y, x]")
     )
@@ -604,7 +616,7 @@ def test_a_cpp_block_record_round_trip_executes() -> None:
 def blocked_reduce() -> dace.SDFG:
     """values, one int32 tile per block, reduced over the tile into scale, one float64 scalar per
     block (a WCR into one member)."""
-    sdfg = dace.SDFG("blocked_reduce")
+    sdfg = blocked_sdfg("blocked_reduce")
     sdfg.add_array("values", [BZ, BY, BX, Z, Y, X], dace.int32)
     sdfg.add_array("scale", [BZ, BY, BX], dace.float64)
     state = sdfg.add_state("reduce")
@@ -636,7 +648,7 @@ def test_a_reduction_into_one_member_is_refused_without_mutation() -> None:
 
 def blocked_copy() -> dace.SDFG:
     """values and scale of one shape joined by a direct copy of one element, no tasklet in between."""
-    sdfg = dace.SDFG("blocked_copy")
+    sdfg = blocked_sdfg("blocked_copy")
     sdfg.add_array("values", [BZ, BY, BX, Z, Y, X], dace.int32)
     sdfg.add_array("scale", [BZ, BY, BX, Z, Y, X], dace.float64)
     state = sdfg.add_state("copy", is_start_block=True)
@@ -681,7 +693,7 @@ def test_an_unsupported_record_use_is_refused_without_mutation(offense: str, out
             [(0, "BZ", 1), ("by", "by", 1), ("bx", "bx", 1), ("z", "z", 1), ("y", "y", 1), ("x", "x", 1)]
         )
     elif offense == "a nested SDFG use":
-        inner = dace.SDFG("inner")
+        inner = blocked_sdfg("inner")
         inner.add_array("values", [BZ, BY, BX, Z, Y, X], dace.int32)
         nested = state.add_nested_sdfg(inner, {"values"}, set())
         state.add_edge(state.add_read("values"), None, nested, "values", dace.Memlet("values[0, 0, 0, 0, 0, 0]"))

@@ -122,15 +122,17 @@ def zip_scalar_struct(sdfg: dace.SDFG, fields: Sequence[str], into: str) -> str:
             for node in [n for n in state.data_nodes() if n.data == field]:
                 member_access(state, node, into, field)
     shape_text = [str(extent) for extent in shape]
-    for field, (is_in, is_out, is_whole) in io.items():
+    arguments = [field for field in fields if not descs[field].transient]
+    for field in fields:
         if descs[field].transient:
             sdfg.remove_data(field, validate=False)
-            continue
-        if is_in or (is_out and not is_whole):
-            member_transfer(sdfg.add_state_before(sdfg.start_block, f"zip_in_{field}"), field, into, shape_text, True)
-        if is_out:
+    inward = [field for field in arguments if io[field][0] or (io[field][1] and not io[field][2])]
+    if inward:
+        zip_in(sdfg.add_state_before(sdfg.start_block, f"zip_in_{into}"), inward, into, shape_text)
+    for field in arguments:
+        if io[field][1]:
             sink = next(b for b in sdfg.nodes() if sdfg.out_degree(b) == 0)
-            member_transfer(sdfg.add_state_after(sink, f"zip_out_{field}"), field, into, shape_text, False)
+            zip_out(sdfg.add_state_after(sink, f"zip_out_{field}"), field, into, shape_text)
     propagation.propagate_memlets_sdfg(sdfg)
     return into
 
@@ -185,29 +187,33 @@ def member_access(state: SDFGState, node: nodes.AccessNode, into: str, member: s
     state.remove_node(node)
 
 
-def member_transfer(state: SDFGState, field: str, into: str, shape: Sequence[str], inward: bool) -> None:
-    """A map over ``shape`` copying argument ``field`` into its member of ``into`` (or back)."""
+def zip_in(state: SDFGState, fields: Sequence[str], into: str, shape: Sequence[str]) -> None:
+    """A map over ``shape`` copying the arguments ``fields`` into their members of ``into``: one tasklet
+    writes each whole struct element, so no element of the fresh ``into`` is read before it is written."""
     params = [f"__r{d}" for d in range(len(shape))]
-    ranges = {p: f"0:{extent}" for p, extent in zip(params, shape, strict=True)}
     at = ", ".join(params)
-    if inward:
-        state.add_mapped_tasklet(
-            f"{CONVERSION}zip_in_{field}",
-            ranges,
-            {"__inp": dace.Memlet(f"{field}[{at}]"), "__zin": dace.Memlet(f"{into}[{at}]")},
-            f"__z = __zin\n__z.{field} = __inp",
-            {"__z": dace.Memlet(f"{into}[{at}]")},
-            external_edges=True,
-        )
-    else:
-        state.add_mapped_tasklet(
-            f"{CONVERSION}zip_out_{field}",
-            ranges,
-            {"__z": dace.Memlet(f"{into}[{at}]")},
-            f"__out = __z.{field}",
-            {"__out": dace.Memlet(f"{field}[{at}]")},
-            external_edges=True,
-        )
+    state.add_mapped_tasklet(
+        f"{CONVERSION}zip_in_{into}",
+        {p: f"0:{extent}" for p, extent in zip(params, shape, strict=True)},
+        {f"__in_{field}": dace.Memlet(f"{field}[{at}]") for field in fields},
+        "\n".join(f"__z.{field} = __in_{field}" for field in fields),
+        {"__z": dace.Memlet(f"{into}[{at}]")},
+        external_edges=True,
+    )
+
+
+def zip_out(state: SDFGState, field: str, into: str, shape: Sequence[str]) -> None:
+    """A map over ``shape`` copying member ``field`` of ``into`` back to argument ``field``."""
+    params = [f"__r{d}" for d in range(len(shape))]
+    at = ", ".join(params)
+    state.add_mapped_tasklet(
+        f"{CONVERSION}zip_out_{field}",
+        {p: f"0:{extent}" for p, extent in zip(params, shape, strict=True)},
+        {"__z": dace.Memlet(f"{into}[{at}]")},
+        f"__out = __z.{field}",
+        {"__out": dace.Memlet(f"{field}[{at}]")},
+        external_edges=True,
+    )
 
 
 def zip_record(sdfg: dace.SDFG, fields: Sequence[str], into: str, outer_rank: int) -> str:

@@ -70,12 +70,14 @@ def test_a_reduction_keeps_accumulating(program: DaceProgram, case: str) -> None
 def readwrite_nested() -> dace.SDFG:
     """An array a nested SDFG reads and writes under one inner name."""
     inner = dace.SDFG("inner_readwrite")
+    inner.add_symbol("NI", NI.dtype)
     inner.add_array("X", [NI], dace.float64)
     state = inner.add_state(is_start_block=True)
     state.add_mapped_tasklet(
         "t", {"i": "0:NI"}, {"a": dace.Memlet("X[i]")}, "b = a + 1.0", {"b": dace.Memlet("X[i]")}, external_edges=True
     )
     outer = dace.SDFG("outer_readwrite")
+    outer.add_symbol("NI", NI.dtype)
     outer.add_array("X", [NI], dace.float64, transient=False)
     top = outer.add_state(is_start_block=True)
     node = top.add_nested_sdfg(inner, {"X"}, {"X"})
