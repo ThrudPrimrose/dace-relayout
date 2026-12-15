@@ -8,8 +8,12 @@ import numpy as np
 import pytest
 from dace.libraries.linalg.nodes.transpose import Transpose
 
+from relayout.layout import IndexMap
+from relayout.ops import Precision
 from relayout.passes.sdfg.apply_requests import apply_requests
 from relayout.passes.sdfg.common import LayoutError
+from relayout.passes.sdfg.placement import Laid
+from relayout.passes.sdfg.rewrite_accesses import move_array
 from relayout.requests import parse_requests
 from tests.test_sdfg_relayout_array import library_sdfg
 
@@ -132,12 +136,52 @@ def test_unknown_keep_layout_is_refused() -> None:
         apply_requests(outer("refused"), parse_requests({"operations": [PERMUTE_A], "keep_layout": ["nope"]}))
 
 
-def test_cast_with_keep_layout_is_refused() -> None:
-    """The cast callback rewrites every access, the kept node's included, so the pair is refused."""
-    cast = {"action": "cast", "array": "A", "to": "fp32"}
-    request = parse_requests({"operations": [cast, PERMUTE_A], "keep_layout": [inner.name]})
-    with pytest.raises(LayoutError, match="cast"):
-        apply_requests(outer("refused"), request, cast=lambda sdfg, name, to, convert: name)
+def fp32_cast(sdfg: dace.SDFG, name: str, to: Precision, convert: bool) -> str:
+    """A stand-in for the FP-Arena callback: ``name``'s accesses move to an fp32 transient, converted in and out."""
+    shape = [str(extent) for extent in sdfg.arrays[name].shape]
+    working = f"{name}_{to.value}"
+    sdfg.add_array(working, shape, dace.float32, transient=True)
+    move_array(sdfg, name, working, Laid(IndexMap.identity(shape)))
+    return working
+
+
+CAST_A = {"action": "cast", "array": "A", "to": "fp32"}
+
+
+def test_a_kept_nested_sdfg_keeps_its_precision_and_layout_under_a_cast() -> None:
+    """``A`` is cast to fp32 and permuted; the kept nested SDFG still works on fp64 ``A[N, M]``, bridged by an
+    element conversion before and after its state."""
+    sdfg = outer("keep_cast")
+    request = parse_requests({"operations": [CAST_A, PERMUTE_A], "keep_layout": [inner.name]})
+    apply_requests(sdfg, request, cast=fp32_cast)
+    sdfg.validate()
+    (nested,) = [n for n, _ in sdfg.all_nodes_recursive() if isinstance(n, dace.nodes.NestedSDFG)]
+    assert nested.sdfg.arrays["A"].dtype == dace.float64
+    assert [str(s) for s in nested.sdfg.arrays["A"].shape] == ["N", "M"]
+    assert sdfg.arrays["A_fp32"].dtype == dace.float32
+    assert [str(s) for s in sdfg.arrays["A_fp32"].shape] == ["M", "N"]
+    a = np.random.default_rng(0).standard_normal((6, 12))
+    expected = (a.astype(np.float32) + np.arange(12)) * 3.0 + np.arange(6)[:, None]
+    b = np.zeros((6, 12))
+    sdfg(A=a, B=b, N=6, M=12)
+    np.testing.assert_allclose(a, expected, rtol=1e-6)
+    np.testing.assert_allclose(b, expected - 1.0, rtol=1e-6)
+
+
+def test_a_cast_that_reaches_a_kept_node_is_refused() -> None:
+    """A callback that retypes every fp64 transient (FP-Arena's propagation could) reaches the kept node's own
+    transient: refused by name instead of handing the kept node another element type."""
+
+    def everywhere(sdfg: dace.SDFG, name: str, to: Precision, convert: bool) -> str:
+        working = fp32_cast(sdfg, name, to, convert)
+        for desc in sdfg.arrays.values():
+            if desc.transient and desc.dtype == dace.float64:
+                desc.dtype = dace.float32
+        return working
+
+    request = parse_requests({"operations": [CAST_A, PERMUTE_A], "keep_layout": [inner.name]})
+    with pytest.raises(LayoutError, match="reached .* in keep_layout"):
+        apply_requests(outer("keep_cast_refused"), request, cast=everywhere)
 
 
 if __name__ == "__main__":

@@ -9,6 +9,7 @@ original layout inside (:func:`~relayout.passes.sdfg.rewrite_accesses.bridge`). 
 the schedule is then cleaned up (:func:`~relayout.passes.sdfg.canonicalize_schedule.canonicalize_schedule`).
 """
 
+import copy
 from collections.abc import Callable
 
 import dace
@@ -16,13 +17,16 @@ import numpy as np
 from dace import data, nodes
 from dace.sdfg import propagation
 
+from relayout.layout import IndexMap
 from relayout.ops import ArraySpec, Cast, DigitOperation, Precision, Requests, Unzip, Zip
 from ordered_set import OrderedSet
 from relayout.passes.sdfg.pack_mpi_buffers import MpiBuffer, pack_mpi_buffers
 from relayout.passes.sdfg.relayout_array import relayout_array
 from relayout.passes.sdfg.unzip_array import unzip_array
 from relayout.passes.sdfg.zip_arrays import zip_arrays
-from relayout.passes.sdfg.common import LayoutError
+from relayout.passes.sdfg.common import LayoutError, array_desc
+from relayout.passes.sdfg.placement import Laid
+from relayout.passes.sdfg.rewrite_accesses import Kept, bridge, isolate
 from relayout.passes.single_node import unapplied
 
 __all__ = ["SdfgCast", "apply_requests"]
@@ -45,7 +49,9 @@ def apply_requests(
     (:func:`relayout_array`; without ``convert`` the caller passes every laid-out argument laid out,
     and the program converts none, and an argument in ``requests.resident`` is passed laid out whatever
     ``convert`` says). The nested SDFGs and library nodes in ``requests.keep_layout`` keep the original
-    layout inside, converted around them. With ``requests.schedule_cleanup``, the maps and loops are then tiled to
+    layout and element type inside, converted around them: before a cast they are given a transient of the
+    array's original descriptor, bridged to the cast working array (an element conversion, laid out with
+    the rest), and a cast that still reaches one of them is refused. With ``requests.schedule_cleanup``, the maps and loops are then tiled to
     the layout's blocks and ordered by stride, the laid-out arrays' unit-stride axes innermost. Returns the name
     each requested array is now worked on. A request the caller must carry out in part is refused
     (:func:`~relayout.passes.single_node.unapplied`).
@@ -65,11 +71,6 @@ def apply_requests(
     if any(isinstance(op, Cast) for op in requests.operations) and cast is None:
         raise LayoutError(needs_callback)
 
-    if requests.keep_layout and any(isinstance(op, Cast) for op in requests.operations):
-        raise LayoutError(
-            f"keep_layout {list(requests.keep_layout)} with a cast: the cast callback changes every access, the kept "
-            "nodes' included, so they would read the cast type; cast without keep_layout or drop the cast"
-        )
     laid_out = {op.array for op in requests.operations if isinstance(op, DigitOperation)}
     unlaid = [name for name in requests.resident if name not in laid_out]
     if unlaid:
@@ -99,9 +100,13 @@ def apply_requests(
         if isinstance(op, Cast):
             if cast is None:  # refused above; the local guard narrows the callback for the type checkers
                 raise LayoutError(needs_callback)
-            working[op.array] = cast(
-                sdfg, working.get(op.array, op.array), op.to, convert and op.array not in requests.resident
-            )
+            source = working.get(op.array, op.array)
+            original = copy.deepcopy(array_desc(sdfg, source))  # the callback may retype it in place
+            kept = isolate(sdfg, source, original, requests.keep_layout)
+            working[op.array] = cast(sdfg, source, op.to, convert and op.array not in requests.resident)
+            keep_precision(sdfg, kept, original, op)
+            shape = [str(extent) for extent in original.shape]
+            bridge(kept, working[op.array], shape, Laid(IndexMap.identity(shape)))
         elif isinstance(op, Zip):
             zip_arrays(sdfg, [working.pop(name, name) for name in op.arrays], op.into, op.dim)
             if not isinstance(sdfg.arrays[op.into].dtype, dace.struct):
@@ -130,3 +135,19 @@ def apply_requests(
 
         canonicalize_schedule(sdfg, {working[name] for name in laid_out})
     return working
+
+
+def keep_precision(sdfg: dace.SDFG, kept: list[Kept], original: data.Array, op: Cast) -> None:
+    """Refuse the cast when it reached a ``keep_layout`` node: its transient (isolated before the cast) and, for a
+    nested SDFG, the array behind its connector must still have the original element type."""
+    for item in kept:
+        types = [sdfg.arrays[item.transient].dtype]
+        if isinstance(item.node, nodes.NestedSDFG):
+            connectors = {e.dst_conn for e in item.state.in_edges(item.node) if e.data.data == item.transient}
+            connectors |= {e.src_conn for e in item.state.out_edges(item.node) if e.data.data == item.transient}
+            types += [item.node.sdfg.arrays[c].dtype for c in sorted(connectors)]
+        if any(t != original.dtype for t in types):
+            raise LayoutError(
+                f"cast of {op.array!r} to {op.to.value} reached {item.node.label!r} in keep_layout: the cast callback "
+                f"changed its element type ({', '.join(str(t) for t in types)}, original {original.dtype})"
+            )
