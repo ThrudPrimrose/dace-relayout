@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.5.0 (2026-12-15)
+
+- Move the research notes to the workspace (ade6cb7)
+- Allow keep_layout together with a precision cast (7bcd409)
+- Fix the second review pass findings (e9a01be)
+- Drop the stale Unreleased changelog block (2900768)
+- Fix the whole-repo review findings (30b1bf8)
+- Lock dace-extended 1.1.13 (9af3016)
+- Drop the finfo type ignore that untyped_calls_exclude replaces (03d1bbf)
+- Read the bf16 and fp8 field widths from ml_dtypes (e47798d)
+- Leave the corpus out of the wheel (ea85493)
+- Zip arguments in through one state; make the suite xdist-safe and warning-free (5bbbba4)
+
 ## 0.4.1 (2026-12-15)
 
 - Device conversion kernels: compile under NVRTC, keep NaN bits, round once as ml-dtypes 0.7 (2d9fd30)

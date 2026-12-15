@@ -229,7 +229,7 @@ wheels = [
 
 [[package]]
 name = "dace-relayout"
-version = "0.4.1"
+version = "0.5.0"
 source = { editable = "." }
 dependencies = [
     { name = "ml-dtypes" },
@@ -268,7 +268,7 @@ fortran = [
 [package.metadata]
 requires-dist = [
     { name = "dace", marker = "extra == 'main'", specifier = ">=2.0.0b2" },
-    { name = "dace-extended", marker = "extra == 'extended'", specifier = ">=1.1.7" },
+    { name = "dace-extended", marker = "extra == 'extended'", specifier = ">=1.1.13" },
     { name = "ml-dtypes", specifier = ">=0.7.0" },
     { name = "mpi4py", marker = "extra == 'mpi'", specifier = ">=4.1.2" },
     { name = "numpy", specifier = ">=2.5.5" },
