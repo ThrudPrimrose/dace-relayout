@@ -18,6 +18,7 @@ import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
+import ml_dtypes
 import numpy as np
 import numpy.typing as npt
 
@@ -37,6 +38,7 @@ __all__ = [
     "fp_header",
     "from_layout",
     "host_source",
+    "stored_bits",
     "to_layout",
 ]
 
@@ -53,15 +55,24 @@ class Element:
     component: str | None = None
 
 
+def stored_bits(scalar: type[np.generic], c_type: str) -> Element:
+    """The floating-point format ``scalar`` (numpy or ml_dtypes) stored as bits in ``c_type``, its field widths read
+    from ``ml_dtypes.finfo``. A format with no infinity (``fn``) casts infinity to NaN."""
+    dtype = np.dtype(scalar)
+    info = ml_dtypes.finfo(dtype)
+    finite = bool(np.isnan(np.array(np.inf).astype(dtype)))
+    return Element(dtype.name, c_type, (info.nexp, info.nmant, finite))
+
+
 ELEMENTS = {
     element.name: element
     for element in (
         Element("float64", "double"),
         Element("float32", "float"),
-        Element("float16", "uint16_t", (5, 10, False)),
-        Element("bfloat16", "uint16_t", (8, 7, False)),
-        Element("float8_e4m3fn", "uint8_t", (4, 3, True)),
-        Element("float8_e5m2", "uint8_t", (5, 2, False)),
+        stored_bits(np.float16, "uint16_t"),
+        stored_bits(ml_dtypes.bfloat16, "uint16_t"),
+        stored_bits(ml_dtypes.float8_e4m3fn, "uint8_t"),
+        stored_bits(ml_dtypes.float8_e5m2, "uint8_t"),
         Element("complex128", "relayout_c128", component="float64"),
         Element("complex64", "relayout_c64", component="float32"),
         Element("int64", "int64_t"),

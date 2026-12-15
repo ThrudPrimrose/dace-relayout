@@ -232,6 +232,7 @@ name = "dace-relayout"
 version = "0.4.1"
 source = { editable = "." }
 dependencies = [
+    { name = "ml-dtypes" },
     { name = "numpy" },
     { name = "ordered-set" },
     { name = "pydantic" },
@@ -251,7 +252,6 @@ mpi = [
 
 [package.dev-dependencies]
 dev = [
-    { name = "ml-dtypes" },
     { name = "mypy" },
     { name = "pre-commit" },
     { name = "pyright", extra = ["nodejs"] },
@@ -269,6 +269,7 @@ fortran = [
 requires-dist = [
     { name = "dace", marker = "extra == 'main'", specifier = ">=2.0.0b2" },
     { name = "dace-extended", marker = "extra == 'extended'", specifier = ">=1.1.7" },
+    { name = "ml-dtypes", specifier = ">=0.7.0" },
     { name = "mpi4py", marker = "extra == 'mpi'", specifier = ">=4.1.2" },
     { name = "numpy", specifier = ">=2.5.5" },
     { name = "ordered-set", specifier = ">=4.1.0" },
@@ -279,7 +280,6 @@ provides-extras = ["main", "extended", "mpi"]
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "ml-dtypes", specifier = ">=0.7.0" },
     { name = "mypy" },
     { name = "pre-commit" },
     { name = "pyright", extras = ["nodejs"] },

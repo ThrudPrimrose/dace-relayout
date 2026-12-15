@@ -18,6 +18,7 @@ authors = [{ name = "Yakup Budanaz", email = "budanaz.yakup@gmail.com" }]
 # or `extended` (dace-extended, every feature). Importing relayout with neither raises an ImportError saying so.
 # hpcagent-bench depends on relayout, so relayout never depends on it.
 dependencies = [
+    "ml-dtypes>=0.7.0",
     "numpy>=2.5.5",
     "ordered-set>=4.1.0",
     "pydantic>=2.14.4",
@@ -37,7 +38,7 @@ mpi = ["mpi4py>=4.1.2"]
 # registers the name there run code on `pip install dace-relayout[...]`. Groups are never published.
 [dependency-groups]
 # scipy: the rank correlations of examples/initial_experiments/mpi_cost_models.py.
-dev = ["pytest", "pytest-timeout", "ruff", "pre-commit", "ml-dtypes>=0.7.0", "mypy", "pyright[nodejs]", "scipy"]
+dev = ["pytest", "pytest-timeout", "ruff", "pre-commit", "mypy", "pyright[nodejs]", "scipy"]
 # The Fortran kernels: dace-fortran builds its nanobind bridge on first use but lists nanobind only in its
 # testing group.
 fortran = ["dace-fortran", "nanobind"]
@@ -91,6 +92,8 @@ files = ["src", "tests"]
 # the checkout, not the installed copy
 mypy_path = ["src"]
 explicit_package_bases = true
+# ml_dtypes ships a py.typed marker but leaves finfo unannotated
+untyped_calls_exclude = ["ml_dtypes"]
 
 [[tool.mypy.overrides]]
 # untyped dependencies: their names are Any, so code that uses them is checked only at its own annotations
