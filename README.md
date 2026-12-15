@@ -75,10 +75,9 @@ The request format and the lowering are described in [docs/layout.md](docs/layou
 experimental slice (ICON layout x precision, OMEN transpose-before-communication, MPI cost models) is in
 [examples/initial_experiments](examples/initial_experiments/README.md), with its protocol and analysis in
 [docs/initial_experiments.md](docs/initial_experiments.md). The kernel inventory and per-kernel designs are
-in [docs/kernel_designs.md](docs/kernel_designs.md); the cost-model assessment is in
-[docs/cost_models.md](docs/cost_models.md), the SDFG-analysis design (with
-`relayout.search.ledger`) in [docs/sdfg_cost_analysis.md](docs/sdfg_cost_analysis.md), and the first
-smoke measurements in [docs/smoke_experiments.md](docs/smoke_experiments.md).
+in [docs/kernel_designs.md](docs/kernel_designs.md), and the SDFG-analysis design (with
+`relayout.search.ledger`) in [docs/sdfg_cost_analysis.md](docs/sdfg_cost_analysis.md). The cost-model
+assessment and the smoke measurements are research notes of the SC27 study, kept outside the package.
 
 ## Tests
 

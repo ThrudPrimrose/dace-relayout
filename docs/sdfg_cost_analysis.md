@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Implementing the cost model as SDFG analysis
 
-**Status:** 10 December 2026. Companion to `docs/cost_models.md`.
+**Status:** 10 December 2026.
 Prototype: `src/relayout/search/ledger.py`; tests `tests/test_sdfg_ledger.py`.
 
 ## 1. Answer
@@ -160,4 +160,4 @@ Tests (`tests/test_sdfg_ledger.py`, 8 passed):
 
 The intended use is not a replacement for measurement. It is the attribution layer:
 every paper number is `measured`; the ledger explains which term moved and gives the
-model comparison (`docs/cost_models.md`, section 4) its inputs.
+model comparison its inputs.

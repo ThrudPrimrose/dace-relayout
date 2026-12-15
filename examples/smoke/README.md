@@ -3,8 +3,8 @@
 # Smoke experiments
 
 Two single-machine experiments that size the effects the paper cares about. They are
-**not paper evidence**: one laptop, loopback MPI, hand-written C. The measured tables and
-caveats are in [`../../docs/smoke_experiments.md`](../../docs/smoke_experiments.md).
+**not paper evidence**: one laptop, loopback MPI, hand-written C. The measured tables and caveats are research
+notes kept outside the package.
 
 ## Halo exchange: gather/scatter against bulk send
 

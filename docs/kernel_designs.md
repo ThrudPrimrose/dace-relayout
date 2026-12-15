@@ -11,8 +11,8 @@ Module status: **swept** = a candidate family is exercised by the DaCe layout sw
 defined and a family is expressible, but it is not yet in `tests/layout_candidates.py`
 (k19, k20, k22, e7, e8, icon_halo_stencil); **analysis-only** = a NumPy/SDFG analysis
 kernel with no transparent layout program to sweep (k21, k23, k24, k25, k26, e9).
-Performance claims in this document are hypotheses; the measured smoke numbers are in
-[smoke_experiments.md](smoke_experiments.md).
+Performance claims in this document are hypotheses; the smoke measurements are research notes kept outside
+the package.
 
 The row-major/Fortran rule is a convention check, not a Fortran compile: a Fortran caller
 declares the same logical indices with reversed extents and column-major storage (numpy
