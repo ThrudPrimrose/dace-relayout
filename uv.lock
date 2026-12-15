@@ -185,7 +185,7 @@ sdist = { url = "https://files.pythonhosted.org/packages/6d/39/c0f134464d714b06d
 
 [[package]]
 name = "dace-extended"
-version = "1.1.11"
+version = "1.1.13"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "astunparse" },
@@ -207,9 +207,9 @@ dependencies = [
     { name = "typing-extensions" },
     { name = "z3-solver" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/0d/79/ddbbc619a677e33e6503576c5a4cd822385ef68778ea16d0530a784ab02e/dace_extended-1.1.11.tar.gz", hash = "sha256:bf17cd929ede3c1c4b35f94d949623b351186339adf9cbf3993bace028555ba6", size = 9732179, upload-time = "2026-12-15T10:51:31.238Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/01/a7/b0d19c7a13d351090751d69606ec8f33b11b8e4d58debfe0808488816a25/dace_extended-1.1.13.tar.gz", hash = "sha256:7374d1e9fe536741564c8895d1c06623f25794c233b4feda103bc305da3ba0d3", size = 9738157, upload-time = "2026-12-15T18:55:38.104Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/31/57/0b7a2dfb49f1b7d7ccbca0ca0261bf6226b47a05dcb34d79c441ce79302e/dace_extended-1.1.11-py3-none-any.whl", hash = "sha256:4c0e597c7f15a0ec54057aada74d04eeca54c8945e2741e1096cd3371b91fc9b", size = 10659555, upload-time = "2026-12-15T10:51:23.94Z" },
+    { url = "https://files.pythonhosted.org/packages/05/1f/b4a813cbf905388ad999f4404418ac2f14acec25e5bc87bc0554777a1c89/dace_extended-1.1.13-py3-none-any.whl", hash = "sha256:8bd0af1dcab6b22742eafdf532ae43f094ed1bb36e1a8780e0ef3671ecdc3e07", size = 10663963, upload-time = "2026-12-15T18:55:35.176Z" },
 ]
 
 [[package]]
