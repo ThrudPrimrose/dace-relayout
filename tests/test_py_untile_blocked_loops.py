@@ -95,8 +95,26 @@ def test_a_tile_that_breaks_is_left_tiled() -> None:
     np.testing.assert_allclose(a, [1.0, 0.0, 0.0, 0.0, 4.0, 5.0, 0.0, 0.0])
 
 
+def last_tile(a: np.ndarray, b: np.ndarray, N: int) -> None:  # noqa: N803
+    for i in range(0, N, 4):
+        for ii in range(4):
+            a[i + ii] = b[i + ii]
+    a[0] = i  # pyright: ignore[reportPossiblyUnboundVariable]  # loop variable outlives the loop
+
+
+def test_a_nest_whose_variable_is_read_after_it_is_left_tiled() -> None:
+    """Collapsed into one loop over a fresh variable, ``i`` would keep its value from before the nest."""
+    function = rewritten(last_tile, lambda tree: untile_blocked_loops(tree))
+    assert loops(function.source) == 2
+    b = np.arange(8.0) + 1.0
+    a = np.zeros(8)
+    function.function(a, b, N=8)
+    np.testing.assert_allclose(a, [4.0, *b[1:]])
+
+
 if __name__ == "__main__":
     test_an_array_blocked_to_the_tile_is_unblocked_and_both_nests_untile()
     test_case_a_and_case_b_nests_untile_also_when_clamped()
     test_a_blocked_argument_unblocks_only_when_its_last_extent_is_the_tile()
     test_a_tile_that_breaks_is_left_tiled()
+    test_a_nest_whose_variable_is_read_after_it_is_left_tiled()

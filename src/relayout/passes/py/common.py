@@ -205,6 +205,32 @@ def locate(func: ast.FunctionDef, stmt: ast.stmt) -> tuple[list[ast.stmt], int]:
     raise LayoutError(f"{where(stmt)}: the statement is no longer in the function")
 
 
+def leaks(func: ast.FunctionDef, loop: ast.For, names: set[str]) -> bool:
+    """Whether ``func`` reads one of ``names`` outside ``loop`` where no other loop or comprehension binds it: a
+    Python loop variable keeps its last value after the loop, which a tiled or merged loop changes."""
+    inside = {id(n) for n in ast.walk(loop)}
+    parents: dict[int, ast.AST] = {}
+    for node in ast.walk(func):
+        for child in ast.iter_child_nodes(node):
+            parents[id(child)] = node
+    for node in ast.walk(func):
+        if not (isinstance(node, ast.Name) and node.id in names and isinstance(node.ctx, ast.Load)):
+            continue
+        if id(node) in inside:
+            continue
+        up: ast.AST | None = parents.get(id(node))
+        bound = False
+        while up is not None and not bound:
+            if isinstance(up, ast.For):
+                bound = node.id in names_in(up.target)
+            elif isinstance(up, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+                bound = any(node.id in names_in(g.target) for g in up.generators)
+            up = parents.get(id(up))
+        if not bound:
+            return True
+    return False
+
+
 def breaks(body: Sequence[ast.stmt]) -> bool:
     """Whether ``body``, a loop's body, leaves its loop by a ``break`` (one not inside a loop nested in it): merged
     with an enclosing loop, it would leave that loop too."""
@@ -235,10 +261,12 @@ def element_loops(shape: Sequence[str], params: Sequence[str], body: Sequence[as
 
 @dataclass(frozen=True, slots=True)
 class Allocation:
-    """An array allocation ``np.<kind>(shape, ...)``: ``fill`` is the value of a ``full`` (None otherwise) and
-    ``dtype`` the element type expression (None = numpy's default)."""
+    """An array allocation ``np.<kind>(shape, ...)``: ``shape`` is the shape expression (positional or keyword),
+    ``fill`` the value of a ``full`` (None otherwise) and ``dtype`` the element type expression (None = numpy's
+    default)."""
 
     kind: str
+    shape: ast.expr
     fill: ast.expr | None
     dtype: ast.expr | None
 
@@ -263,9 +291,19 @@ def allocation(value: ast.expr) -> Allocation | None:
     fill = keywords.get("fill_value", positional[1] if kind == "full" and len(positional) > 1 else None)
     dtype_at = 2 if kind == "full" else 1
     dtype = keywords.get("dtype", positional[dtype_at] if len(positional) > dtype_at else None)
-    if kind == "full" and fill is None:
+    shape = keywords.get("shape", positional[0] if positional else None)
+    if shape is None or (kind == "full" and fill is None):
         return None
-    return Allocation(kind, fill, dtype)
+    return Allocation(kind, shape, fill, dtype)
+
+
+def set_allocation_shape(call: ast.Call, shape: ast.expr) -> None:
+    """Replace the shape of the allocation ``call`` (:func:`allocation`), where it stands: positional or keyword."""
+    for keyword in call.keywords:
+        if keyword.arg == "shape":
+            keyword.value = shape
+            return
+    call.args[0] = shape
 
 
 def named_subscripts(nodes: Iterable[ast.AST]) -> list[tuple[ast.Subscript, str]]:

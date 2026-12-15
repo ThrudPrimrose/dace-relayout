@@ -6,12 +6,14 @@ places it), arrays of different ones zip into a structured array, reductions int
 accumulating, and an array of a small constant extent unzips into one array per index."""
 
 import ast
+import inspect
 
 import numpy as np
+import pytest
 
 from relayout.ops import ArraySpec, Permute, run
 from relayout.passes.py.apply_requests import apply_requests
-from relayout.passes.py.common import Array
+from relayout.passes.py.common import Array, LayoutError
 from relayout.passes.py.relayout_array import relayout_array
 from relayout.passes.py.unzip_array import unzip_array
 from relayout.passes.py.zip_arrays import zip_arrays
@@ -133,6 +135,40 @@ def test_unzip_splits_an_array_along_a_small_dimension() -> None:
         out = np.zeros(5)
         function.function(q.copy(), out, N=5)
         np.testing.assert_allclose(out, q[0] + 2 * q[1] + 3 * q[2])
+
+
+def test_a_zip_with_a_repeated_field_or_a_taken_name_is_refused() -> None:
+    tree = ast.parse(inspect.getsource(madd))
+    before = ast.dump(tree)
+    for fields, into, match in (
+        (["A", "A"], "Z", "named twice"),
+        (["A", "Q"], "Z", "no array"),
+        (["A", "B"], "C", "already a name"),
+        (["A", "B"], "i", "already a name"),
+    ):
+        with pytest.raises(LayoutError, match=match):
+            zip_arrays(tree, fields, into, float64s("A", "B", "C"))
+        assert ast.dump(tree) == before
+
+
+def species_slice(q: np.ndarray, out: np.ndarray, N: int) -> None:  # noqa: N803
+    out[0] = q[0, 1]
+    out[1] = q[1, 0]
+    out[2] = q[0:2, 0].sum()
+
+
+def test_a_refused_unzip_leaves_the_function_unchanged() -> None:
+    """The slice on the unzipped dimension is refused after two element reads were already split: the refusal
+    leaves the whole function as it was, and the numpy import is not added."""
+    tree = ast.parse("import math\n" + inspect.getsource(species_slice))
+    before = ast.dump(tree)
+    with pytest.raises(LayoutError, match="unzipped along dimension 0"):
+        unzip_array(tree, "q", ["a", "b", "c"], 0, SPECIES)
+    assert ast.dump(tree) == before
+    with pytest.raises(LayoutError, match="dimension 2 is not one of its 2"):
+        unzip_array(tree, "q", ["a", "b", "c"], 2, SPECIES)
+    with pytest.raises(LayoutError, match="no such array"):
+        unzip_array(tree, "w", ["a", "b", "c"], 0, SPECIES)
 
 
 def test_a_request_zips_then_lays_out() -> None:

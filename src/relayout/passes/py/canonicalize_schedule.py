@@ -18,7 +18,7 @@ import copy
 import math
 from collections.abc import Sequence
 
-from relayout.passes.py.common import breaks, kernel, named_subscripts, names_in, parse
+from relayout.passes.py.common import breaks, kernel, leaks, named_subscripts, names_in, parse
 from relayout.passes.py.rewrite_accesses import scalar_indices
 
 __all__ = ["canonicalize_schedule"]
@@ -93,32 +93,6 @@ def loops_with_enclosing(func: ast.FunctionDef) -> list[tuple[ast.For, set[str]]
     return out
 
 
-def leaks(func: ast.FunctionDef, loop: ast.For, names: set[str]) -> bool:
-    """Whether ``func`` reads one of ``names`` outside ``loop`` where no other loop or comprehension binds it: a
-    Python loop variable keeps its last value after the loop, which a tiled or merged loop changes."""
-    inside = {id(n) for n in ast.walk(loop)}
-    parents: dict[int, ast.AST] = {}
-    for node in ast.walk(func):
-        for child in ast.iter_child_nodes(node):
-            parents[id(child)] = node
-    for node in ast.walk(func):
-        if not (isinstance(node, ast.Name) and node.id in names and isinstance(node.ctx, ast.Load)):
-            continue
-        if id(node) in inside:
-            continue
-        up: ast.AST | None = parents.get(id(node))
-        bound = False
-        while up is not None and not bound:
-            if isinstance(up, ast.For):
-                bound = node.id in names_in(up.target)
-            elif isinstance(up, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
-                bound = any(node.id in names_in(g.target) for g in up.generators)
-            up = parents.get(id(up))
-        if not bound:
-            return True
-    return False
-
-
 class Blocks(ast.NodeTransformer):
     """``(width*outer + inner) // width`` read as ``outer`` and ``(width*outer + inner) % width`` as ``inner``,
     knowing ``0 <= inner < width``."""
@@ -155,9 +129,13 @@ def simplify_tiles(func: ast.FunctionDef) -> None:
 
 def block_widths(loop: ast.For, enclosing: set[str]) -> int | None:
     """The one constant ``b`` the body of ``loop`` (from 0 by 1) reads its variable through as ``p // b`` or
-    ``p % b``, when ``p_o`` is free, else None."""
+    ``p % b``, when ``p_o`` is free, else None. A body that breaks (the break would leave one tile only) or that
+    rebinds a name of the bound (the tile reads the bound once per block) is not tiled."""
     bounds = range_bounds(loop)
     if bounds is None or ast.unparse(bounds[0]) != "0" or not isinstance(loop.target, ast.Name):
+        return None
+    stored = {n.id for s in loop.body for n in ast.walk(s) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+    if breaks(loop.body) or names_in(bounds[1]) & stored:
         return None
     p = loop.target.id
     widths = {

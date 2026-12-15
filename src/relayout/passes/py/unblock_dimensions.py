@@ -19,6 +19,7 @@ from relayout.passes.py.common import (
     definition,
     kernel,
     named_subscripts,
+    set_allocation_shape,
     parse,
     where,
 )
@@ -45,15 +46,29 @@ def recover_extent(blocked: ast.expr, factor: int) -> str:
     if isinstance(blocked, ast.BinOp) and isinstance(blocked.op, ast.FloorDiv):
         right = blocked.right
         if isinstance(right, ast.Constant) and right.value == factor:
-            left = blocked.left
-            ceiling = (
-                isinstance(left, ast.BinOp)
-                and isinstance(left.op, ast.Add)
-                and isinstance(left.right, ast.Constant)
-                and left.right.value == factor - 1
-            )
-            return ast.unparse(left.left if ceiling and isinstance(left, ast.BinOp) else left)
+            return ast.unparse(ceiling_operand(blocked.left, factor) or blocked.left)
     return f"({ast.unparse(blocked)}) * {factor}"
+
+
+def ceiling_operand(left: ast.expr, factor: int) -> ast.expr | None:
+    """``E`` when ``left`` is ``E + (factor - 1)`` or ``E + factor - 1`` (the numerator of a ceiling division),
+    else None."""
+    if not isinstance(left, ast.BinOp):
+        return None
+    if isinstance(left.op, ast.Add) and isinstance(left.right, ast.Constant) and left.right.value == factor - 1:
+        return left.left
+    total = left.left
+    if (
+        isinstance(left.op, ast.Sub)
+        and isinstance(left.right, ast.Constant)
+        and left.right.value == 1
+        and isinstance(total, ast.BinOp)
+        and isinstance(total.op, ast.Add)
+        and isinstance(total.right, ast.Constant)
+        and total.right.value == factor
+    ):
+        return total.left
+    return None
 
 
 def uses(func: ast.FunctionDef, name: str) -> list[ast.AST]:
@@ -78,9 +93,8 @@ def unblock_is_safe(func: ast.FunctionDef, blocked: BlockedArrays) -> bool:
                 stmt = body[index]
             except LayoutError:
                 return False
-            shape = None
-            if isinstance(stmt, ast.Assign) and allocation(stmt.value) is not None and isinstance(stmt.value, ast.Call):
-                shape = stmt.value.args[0]
+            alloc = allocation(stmt.value) if isinstance(stmt, ast.Assign) else None
+            shape = None if alloc is None else alloc.shape
             if not (isinstance(shape, ast.Tuple) and len(shape.elts) == expected):
                 return False
             definition_target = stmt.targets[0] if isinstance(stmt, ast.Assign) else None
@@ -107,13 +121,13 @@ def unblock_dimensions(tree: ast.Module, blocked: BlockedArrays, function: str |
             body, index = definition(func, name)
             stmt = body[index]
             assert isinstance(stmt, ast.Assign) and isinstance(stmt.value, ast.Call)
-            shape = stmt.value.args[0]
-            assert isinstance(shape, ast.Tuple)
+            alloc = allocation(stmt.value)
+            assert alloc is not None and isinstance(alloc.shape, ast.Tuple)  # unblock_is_safe checked both
             extents = [
-                recover_extent(shape.elts[d], factors[d]) if m else ast.unparse(shape.elts[d])
+                recover_extent(alloc.shape.elts[d], factors[d]) if m else ast.unparse(alloc.shape.elts[d])
                 for d, m in enumerate(masks)
             ]
-            stmt.value.args[0] = parse(f"({', '.join(extents)},)")
+            set_allocation_shape(stmt.value, parse(f"({', '.join(extents)},)"))
         for use in uses(func, name):
             if not isinstance(use, ast.Subscript):
                 continue

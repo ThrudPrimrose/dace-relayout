@@ -172,6 +172,40 @@ def test_a_nest_storing_through_chained_subscripts_keeps_its_order() -> None:
     np.testing.assert_allclose(a, want)
 
 
+def blocked_until(A: np.ndarray, out: np.ndarray, N: int) -> None:  # noqa: N803
+    for j in range(N):
+        if A[j // 4, j % 4] < 0:
+            break
+        out[0] += A[j // 4, j % 4]
+
+
+def test_a_blocked_loop_that_breaks_is_not_tiled() -> None:
+    """Tiled, the ``break`` would leave one block only and the sum would go on with the next block."""
+    function = rewritten(blocked_until, canonicalize_schedule)
+    assert "j_o" not in function.source
+    a = np.array([[1.0, 2.0, -1.0, 3.0], [4.0, 5.0, 6.0, 7.0]])
+    out = np.zeros(1)
+    function.function(a, out, N=8)
+    np.testing.assert_allclose(out, [3.0])
+
+
+def shrinking(A: np.ndarray, out: np.ndarray, N: int) -> None:  # noqa: N803
+    n = N
+    for j in range(n):
+        out[0] += A[j // 4, j % 4]
+        n = 0
+
+
+def test_a_blocked_loop_that_rebinds_its_bound_is_not_tiled() -> None:
+    """``range(n)`` reads ``n`` once; a tile would read it again per block and stop after the first."""
+    function = rewritten(shrinking, canonicalize_schedule)
+    assert "j_o" not in function.source
+    a = np.arange(8.0).reshape(2, 4)
+    out = np.zeros(1)
+    function.function(a, out, N=8)
+    np.testing.assert_allclose(out, [28.0])
+
+
 def last_index(A: np.ndarray, B: np.ndarray, N: int) -> None:  # noqa: N803
     for i in range(N):
         B[i // 4] += A[i]
@@ -195,4 +229,6 @@ if __name__ == "__main__":
     test_a_nest_carrying_a_reduction_keeps_its_order()
     test_a_tile_that_breaks_is_not_merged()
     test_a_nest_storing_through_chained_subscripts_keeps_its_order()
+    test_a_blocked_loop_that_breaks_is_not_tiled()
+    test_a_blocked_loop_that_rebinds_its_bound_is_not_tiled()
     test_a_loop_whose_variable_is_read_after_it_is_not_tiled()

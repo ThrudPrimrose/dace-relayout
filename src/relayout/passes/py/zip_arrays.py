@@ -9,7 +9,16 @@ as a structured array with one member per array (different element types), the c
 import ast
 from collections.abc import Mapping, Sequence
 
-from relayout.passes.py.common import Array, LayoutError, add_entry, ensure_numpy, kernel, statement, tuple_text
+from relayout.passes.py.common import (
+    Array,
+    LayoutError,
+    add_entry,
+    arguments,
+    ensure_numpy,
+    kernel,
+    statement,
+    tuple_text,
+)
 from relayout.passes.py.pack_mpi_buffers import MpiBuffer, pack_mpi_buffers
 from relayout.passes.py.placement import Field, Member, Placement
 from relayout.passes.py.rewrite_accesses import move_array
@@ -31,8 +40,15 @@ def zip_arrays(
     ``fields[k]``), the inverse of :func:`~relayout.passes.py.unzip_array.unzip_array`; of different ones, a
     structured array with one member per field, named after it (:func:`zipped_array`). Returns ``into``."""
     func = kernel(tree, function)
-    ensure_numpy(tree)
+    if len(set(fields)) != len(fields):
+        raise LayoutError(f"zip of {list(fields)}: a field is named twice")
+    missing = [field for field in fields if field not in arrays]
+    if missing:
+        raise LayoutError(f"zip of {list(fields)}: no array {missing}")
+    if into in {n.id for n in ast.walk(func) if isinstance(n, ast.Name)} | set(arguments(func)):
+        raise LayoutError(f"zip of {list(fields)}: {into!r} is already a name in {func.name!r}")
     zipped, dtype, placements = zipped_array(fields, arrays, dim)
+    ensure_numpy(tree)
     own: list[MpiBuffer] = [] if pending is None else pending
     for field, placement in zip(fields, placements, strict=True):
         move_array(func, field, into, placement, arrays[field].shape, None, own)

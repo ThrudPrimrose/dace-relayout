@@ -8,6 +8,7 @@ caller, converted into the parts at the entry and back at the exit; a local's de
 """
 
 import ast
+import copy
 from collections.abc import Mapping, Sequence
 
 from relayout.passes.py.common import (
@@ -93,8 +94,11 @@ def unzip_array(
     (constant extent ``len(into)``) into one array per index, ``into[c]`` holding ``name[..., c, ...]`` (see the
     module docstring)."""
     func = kernel(tree, function)
-    ensure_numpy(tree)
-    spec = arrays[name]
+    spec = arrays.get(name)
+    if spec is None:
+        raise LayoutError(f"unzip of {name!r}: no such array")
+    if not 0 <= dim < len(spec.shape):
+        raise LayoutError(f"unzip of {name!r}: dimension {dim} is not one of its {len(spec.shape)}")
     if spec.element is None:
         raise LayoutError(f"unzip of the struct array {name!r} into its members is not rewritten yet")
     if spec.shape[dim] != str(len(into)):
@@ -104,6 +108,26 @@ def unzip_array(
     rest = [extent for k, extent in enumerate(spec.shape) if k != dim] or ["1"]
     allocate = [statement(f"{part} = np.zeros({tuple_text(rest)}, dtype=np.dtype({spec.element!r}))") for part in into]
     split = Split(name, into, dim, len(spec.shape))
+    original = copy.deepcopy(func.body)
+    try:
+        parts = unzip_body(func, name, into, dim, spec, allocate, split)
+    except LayoutError:
+        func.body = original  # Split rewrites in place: a refusal leaves the function as it was
+        raise
+    ensure_numpy(tree)
+    return parts
+
+
+def unzip_body(
+    func: ast.FunctionDef,
+    name: str,
+    into: Sequence[str],
+    dim: int,
+    spec: Array,
+    allocate: list[ast.stmt],
+    split: Split,
+) -> list[str]:
+    """The rewrite of :func:`unzip_array` once its arguments are checked."""
     if name in arguments(func):
         read, written = is_read(func, name), is_written(func, name, len(spec.shape))
         keeps_cells = written and not fully_written(func, name, spec.shape)

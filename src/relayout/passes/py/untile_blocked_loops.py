@@ -18,7 +18,7 @@ import ast
 import copy
 from collections.abc import Mapping
 
-from relayout.passes.py.common import Array, arguments, breaks, fresh_name, kernel, names_in, parse
+from relayout.passes.py.common import Array, arguments, breaks, fresh_name, kernel, leaks, names_in, parse
 from relayout.passes.py.unblock_dimensions import unblock_dimensions, unblock_is_safe
 
 __all__ = ["untile_blocked_loops"]
@@ -128,8 +128,8 @@ def untile_one(func: ast.FunctionDef, outer: ast.For, arrays: Mapping[str, Array
         return None
     start, stop = inner_bounds
     stores = {n.id for s in inner.body for n in ast.walk(s) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
-    if {i, ii} & stores:
-        return None
+    if {i, ii} & stores or leaks(func, outer, {i, ii}):
+        return None  # a loop variable read after the nest keeps another value (or none) once collapsed
     if ast.unparse(start) == "0" and (same(stop, parse(K)) or is_min(stop, K, f"{hi} - {i}")):
         case, clamped = "A", not same(stop, parse(K))
     elif is_name(start, i) and (is_sum(stop, i, K) or is_min(stop, f"{i} + {K}", hi)):
