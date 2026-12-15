@@ -33,18 +33,6 @@
 - icon halo stencil: point-to-point docstring wording, drop the unused synchronize return (451800c)
 - release_patch.sh: a capped pin is left alone; hpcagent-bench moves by hand (same script as dace-alloy) (a743a07)
 
-## Unreleased
-
-- relayout installs no DaCe by default: choose one extra, `dace-relayout[main]` (spcl's `dace>=2.0.0b2`) or `dace-relayout[extended]` (`dace-extended>=1.1.7`), declared exclusive to uv. `import relayout` with neither raises one `ImportError` naming both. On spcl's dace the features built on modules only dace-extended has (`prepare`, `untile_blocked_loops`, `canonicalize_schedule` and so the schedule cleanup, the layout search, `relayout.softhier`) raise an `ImportError` naming `dace-relayout[extended]` at use (`relayout.flavour.extended_only`); the Syrk and Symm rules load on dace-extended only. `ordered_set.OrderedSet` (imported directly, a declared dependency) and the narrowing helpers (`as_expr`, `as_basic`, `simplified`, `SymbolicLike`, in `relayout.passes.sdfg.common`) replace `dace.ordered` and `dace.sdfg.narrowing` (gone in dace-extended 1.1.7) in every module, so both flavours run the same code. CI runs the tests on both flavours; tests marked `extended` skip on spcl's dace
-- `canonicalize_schedule` tiles sequential loops (`LoopRegion`) like maps, tiles and orders the maps in one worklist (no rescan per tiling), and a request's `schedule_cleanup` runs it after the layout (default off); `apply_requests` propagates memlets once, not once per laid-out array (7x faster at 20 arrays)
-- The SDFG cast is injected: `apply_requests` takes an optional keyword-only `cast` callback
-  (`SdfgCast = Callable[[dace.SDFG, str, Precision, bool], str]`) instead of calling FP-Arena itself; a
-  request containing `cast` without a callback is refused before any request operation mutates the SDFG.
-  The `fparena` checkout group, the FP-Arena typing override, the FP-Arena-backed examples
-  (`icon_vt_layout_precision.py`, `zekin_staging`) and their numerical tests are gone; the relocated
-  cast adapter is tactics' now. An `outer_rank` on `zip_arrays` / `zip_struct` fuses a block record
-  (a `ContainerArray` of `Structure`) that `unzip_array` splits into independent arrays.
-
 ## 0.2.0 (2026-12-11)
 
 - `lower_with_layout` returns each laid-out array's ownership and rank-local `IndexMap` (`LoweredArray`): local permutation, padding and ragged cuts need no row-major check, and composing shuffle, zip or unzip with ownership is refused by name. An unzip after a cast splits the cast working array, not the input buffer
