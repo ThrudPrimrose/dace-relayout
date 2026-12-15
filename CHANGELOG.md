@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.1 (2026-12-15)
+
+- Device conversion kernels: compile under NVRTC, keep NaN bits, round once as ml-dtypes 0.7 (2d9fd30)
+
 ## 0.4.0 (2026-12-14)
 
 - Build empty OrderedSets from an empty list (727e8cc)
