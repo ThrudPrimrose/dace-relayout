@@ -68,15 +68,20 @@ which one the selection used.
 ### 3.3 Communication
 
 Each MPI node is priced from its buffer (`_inbuffer`/`_outbuffer` or the incoming
-memlet) and a critical-path message formula:
+memlet) and a critical-path message formula, with `h = ceil(log2 P)` tree steps:
 
 | Operation | Messages per rank | Bytes |
 | --- | --- | --- |
 | `Alltoall` | `2(P-1)` | `(P-1)/P * n_buffer` |
-| `Allgather` | `P-1` (ring rounds) | `(P-1) n` |
-| `Allreduce` | `2P-1` | `2(P-1)/P n` |
-| `Reduce`, `Bcast` | `P-1`, `1` | `n`, `n` |
-| `Isend`/`Irecv` | 1 | memlet bytes |
+| `Allgather` | `h` | `(P-1) n` |
+| `Allreduce` | `2h` | `h n` |
+| `ReduceScatter` | `h` | `(P-1)/P n` |
+| `Reduce`, `Bcast` | `h` | `h n` |
+| `Barrier` | 1 | 0 |
+| `Send`/`Recv`/`Isend`/`Irecv` | 1 | memlet bytes |
+
+A node counts as communication only when it is a library node with a buffer connector (or
+the barrier): the standard library's local `Reduce` shares its class name with the MPI one.
 
 The formulas are hypotheses about the installed algorithm, exactly as declared in
 `initial_experiments.md`; the ledger names the operation and reports the numbers, so a

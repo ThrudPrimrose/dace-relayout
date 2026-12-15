@@ -1,4 +1,5 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """What a program rewrite carries out of a request, shared by the SDFG and the Python ``apply_requests``: the
 ``cast``, ``zip`` / ``unzip`` and digit operations of one node. The rest belongs to whoever runs the program (a
 harness loads the libraries, scatters a distributed array to its ranks, replicates, places and formats), so a

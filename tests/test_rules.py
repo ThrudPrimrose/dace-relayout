@@ -1,4 +1,5 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """The library-call rules against numpy: a call on a permuted operand's buffer, with its axes renamed,
 equals the call on the logical operand."""
 

@@ -116,9 +116,7 @@ def statements(text: str) -> list[ast.stmt]:
 
 
 def where(node: ast.AST) -> str:
-    return (
-        f"line {node.lineno}" if isinstance(node, (ast.expr, ast.stmt)) and hasattr(node, "lineno") else "the program"
-    )
+    return f"line {node.lineno}" if isinstance(node, (ast.expr, ast.stmt)) and "lineno" in vars(node) else "the program"
 
 
 def names_in(node: ast.AST) -> set[str]:

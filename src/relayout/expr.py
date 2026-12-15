@@ -1,4 +1,5 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Index expressions: the integer arithmetic a request's factors, grid extents and shuffles are written
 in, and every layout's index maps (:mod:`relayout.layout`) are generated in. Python syntax over
 non-negative integers, so ``//`` and ``%`` are also C's ``/`` and ``%``."""
@@ -15,6 +16,8 @@ __all__ = [
     "check_index_expr",
     "eval_index",
     "evaluate",
+    "evaluate_tree",
+    "index_function",
     "int_root",
     "is_root",
     "node_names",
@@ -121,6 +124,13 @@ def check_index_expr(text: str, where: str) -> str:
 def evaluate(text: str, names: Mapping[str, Any], calls: Mapping[str, Callable[..., Any]], where: str) -> Any:
     """``text`` over ``names``, each an int or a numpy array (evaluated elementwise), with ``calls`` for
     ``min`` / ``max`` / ``root``; a ``<`` comparison (a layout's live condition) is allowed too."""
+    return evaluate_tree(ast.parse(text, mode="eval").body, text, names, calls, where)
+
+
+def evaluate_tree(
+    tree: ast.expr, text: str, names: Mapping[str, Any], calls: Mapping[str, Callable[..., Any]], where: str
+) -> Any:
+    """:func:`evaluate` of ``text`` already parsed to ``tree``."""
 
     def value(node: ast.expr) -> Any:
         if isinstance(node, ast.Constant) and isinstance(node.value, int):
@@ -143,11 +153,17 @@ def evaluate(text: str, names: Mapping[str, Any], calls: Mapping[str, Callable[.
                 raise ValueError(f"{where}: {text!r}: {exc}") from None
         raise ValueError(f"{where}: {text!r} is not an index expression")
 
-    return value(ast.parse(text, mode="eval").body)
+    return value(tree)
 
 
 def eval_index(text: str, names: Mapping[str, int], where: str) -> int:
     """The value of the index expression ``text`` (:func:`check_index_expr`'s form) with ``names`` bound;
     ``//`` and ``%`` floor like Python's."""
+    return index_function(text, where)(names)
+
+
+def index_function(text: str, where: str) -> Callable[[Mapping[str, int]], int]:
+    """:func:`eval_index` of ``text`` checked and parsed once, for evaluating it at many points."""
+    tree = ast.parse(check_index_expr(text, where), mode="eval").body
     calls = {name: function for name, (_, function) in INDEX_CALLS.items()}
-    return int(evaluate(check_index_expr(text, where), names, calls, where))
+    return lambda names: int(evaluate_tree(tree, text, names, calls, where))

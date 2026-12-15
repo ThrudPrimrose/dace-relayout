@@ -1,4 +1,5 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Where each cell of an array's logical index space lives in a target buffer, as Python source: :class:`Laid`
 (a layout of its own), :class:`Field` (one index of a zipped array's dimension) or :class:`Member` (one member
 of a zipped array of structs). The Python counterpart of :mod:`relayout.passes.sdfg.placement`.

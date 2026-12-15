@@ -1,4 +1,5 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Collapse a hand-tiled loop nest of a Python function back to one unit-stride loop, unblocking an array blocked
 to match the tile; the counterpart of :mod:`relayout.passes.sdfg.untile_blocked_loops` (dace's ``UntileLoops``
 with the blocked-array case). The outer loop is ``for i in range(lo, hi, K)`` holding exactly one inner loop:

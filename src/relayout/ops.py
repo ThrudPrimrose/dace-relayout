@@ -32,7 +32,7 @@ from pydantic import WithJsonSchema
 from pydantic.dataclasses import dataclass as pydantic_dataclass
 
 from relayout.convert import ELEMENTS
-from relayout.expr import check_index_expr, eval_index, is_root, node_names
+from relayout.expr import check_index_expr, eval_index, index_function, is_root, node_names
 from relayout.layout import Axis, IndexMap, Renumber, substitute
 from relayout.sparse import SparseFormat
 
@@ -1044,7 +1044,12 @@ class Unsplit(DigitOperation):
     into: DigitName
 
     def apply(self, state: State) -> None:
-        state.digits(self.array, self).merge(self.digits, self.into, band=True)
+        digits = state.digits(self.array, self)
+        bands = digits.digits[digits.find(self.digits[0])]
+        parts = digits.eval(self.parts)
+        if parts is not None and bands.extent is not None and bands.extent != parts:
+            raise ValueError(f"{state.where}: {self.digits[0]!r} has {bands.extent} bands, not the parts {parts}")
+        digits.merge(self.digits, self.into, band=True)
 
     def inverse(self, before: tuple[str, ...]) -> Split:
         return Split(self.array, self.into, self.parts, self.digits)
@@ -1309,12 +1314,14 @@ def check_bijection(
     names: Sequence[str], extents: Sequence[int], f: Sequence[str], f_inv: Sequence[str], where: str
 ) -> None:
     """Refuse ``f`` unless it maps the digit space of ``extents`` into itself and ``f_inv`` undoes it."""
+    forward = [index_function(expr, where) for expr in f]
+    backward = [index_function(expr, where) for expr in f_inv]
     for values in itertools.product(*(range(extent) for extent in extents)):
         bound = dict(zip(names, values, strict=True))
-        image = [eval_index(expr, bound, where) for expr in f]
+        image = [function(bound) for function in forward]
         if any(not 0 <= v < e for v, e in zip(image, extents, strict=True)):
             raise ValueError(f"{where}: f maps {list(values)} to {image}, outside the digits' extents {list(extents)}")
-        back = [eval_index(expr, dict(zip(names, image, strict=True)), where) for expr in f_inv]
+        back = [function(dict(zip(names, image, strict=True))) for function in backward]
         if back != list(values):
             raise ValueError(f"{where}: f_inv(f({list(values)})) = {back}; f_inv must undo f")
 

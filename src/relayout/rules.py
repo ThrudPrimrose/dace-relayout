@@ -1,4 +1,5 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """How a library call absorbs a laid-out operand, independent of the pass.
 
 An operand ``X`` stored permuted is the buffer ``S = transpose(X, perm)``: axis ``k`` of ``S`` is axis

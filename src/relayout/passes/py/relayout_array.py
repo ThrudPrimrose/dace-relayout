@@ -1,4 +1,5 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """One array of a Python function laid out by an index map: one rewrite for every layout (permute, block, split,
 pad, shuffle), the counterpart of :mod:`relayout.passes.sdfg.relayout_array`.
 

@@ -1,4 +1,5 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """``zip``: arrays of one shape fused into one new local, stacked along a new dimension (one element type) or
 as a structured array with one member per array (different element types), the counterpart of
 :mod:`relayout.passes.sdfg.zip_arrays`. Arguments keep their arrays for the caller and are converted in and out

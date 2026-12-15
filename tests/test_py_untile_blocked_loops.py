@@ -1,4 +1,5 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """untile_blocked_loops on Python: a tile nest reading an array blocked to the tile collapses, the array unblocked;
 the counterpart of tests/test_sdfg_untile_blocked_loops.py."""
 

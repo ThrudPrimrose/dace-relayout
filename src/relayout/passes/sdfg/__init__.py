@@ -1,4 +1,5 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """SDFG passes: an SDFG rewritten to run on laid-out arrays, one module per pass.
 
 - :mod:`.prepare`: the SDFG in the form the passes read (untiled, canonical, packed arrays only);

@@ -1,4 +1,5 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """OMEN's scattering self-energy (SC19): one request lays the kernel's arrays out on a node, and one
 distributes them over ranks the way SC19 does.
 

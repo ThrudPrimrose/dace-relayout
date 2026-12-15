@@ -1,4 +1,5 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """A cost ledger read from the SDFG itself: local traffic per kernel and communication traffic per call.
 
 The local half is :func:`relayout.search.cost.count_nest` applied to every top-level map nest: it counts
@@ -29,6 +30,7 @@ __all__ = [
     "Ledger",
     "collective_kind",
     "comm_messages",
+    "node_kind",
     "payload_bytes",
     "ranks_of",
     "sdfg_ledger",
@@ -143,6 +145,22 @@ def collective_kind(operation: str) -> CollectiveKind | None:
     return None
 
 
+def node_kind(node: nodes.Node) -> CollectiveKind | None:
+    """The collective family of a communication library node, or ``None`` for any other node.
+
+    The class name alone is ambiguous: the standard library's local ``Reduce`` shares its name with the
+    MPI one. Communication nodes are the library nodes with a buffer connector (``_inbuffer``,
+    ``_outbuffer``, ``_buffer``, ``_inp_buffer``) and the barrier, which moves no data.
+    """
+    if not isinstance(node, nodes.LibraryNode):
+        return None
+    kind = collective_kind(type(node).__name__)
+    if kind == "barrier":
+        return kind
+    connectors = (*node.in_connectors, *node.out_connectors)
+    return kind if any("buffer" in name for name in connectors) else None
+
+
 def comm_messages(operation: str, ranks: int) -> float:
     """Critical-path messages of one call at ``ranks`` ranks; raises for an unknown operation."""
     kind = collective_kind(operation)
@@ -170,9 +188,9 @@ def wire_bytes(operation: str, buffer_bytes: float, ranks: int) -> float:
     """Bytes this rank puts on the wire for one call with the given buffer size.
 
     ``buffer_bytes`` is the whole communication buffer the node holds (which for ``Alltoall`` includes the
-    chunk the rank keeps). The factors are the critical-path wire volumes of ``initial_experiments.md``:
-    ``(P-1)/P`` for all-to-all, ``(P-1)`` for all-gather, ``2(P-1)/P`` for all-reduce, the buffer for
-    reduce/broadcast, and the buffer for point-to-point.
+    chunk the rank keeps). With ``h = ceil(log2 P)`` tree steps the factors are ``(P-1)/P`` for all-to-all
+    and reduce-scatter, ``(P-1)`` for all-gather, ``h`` for all-reduce, reduce and broadcast (the buffer
+    once per step on the critical path), one buffer for point-to-point, and zero for the barrier.
     """
     kind = collective_kind(operation)
     if kind is None:
@@ -244,9 +262,7 @@ def sdfg_ledger(
     without one the state's traffic is unmodeled and ``strict`` raises. ``ranks`` defaults to the symbol
     :func:`ranks_of` finds; a program with a communication node but no rank symbol raises.
     """
-    has_comm = any(
-        collective_kind(type(node).__name__) is not None for state in sdfg.states() for node in state.nodes()
-    )
+    has_comm = any(node_kind(node) is not None for state in sdfg.states() for node in state.nodes())
     rank_count = ranks if ranks is not None else ranks_of(symbols)
     if has_comm and rank_count is None:
         raise ValueError("the SDFG communicates but no rank count is known: pass ranks= or a P symbol")
@@ -278,7 +294,7 @@ def sdfg_ledger(
             has_code = any(
                 isinstance(node, nodes.CodeNode) and not isinstance(node, nodes.NestedSDFG) for node in state.nodes()
             )
-            has_comm = any(collective_kind(type(node).__name__) is not None for node in state.nodes())
+            has_comm = any(node_kind(node) is not None for node in state.nodes())
             if has_code and not has_comm:
                 unmodeled.append(f"{state.label}: no top-level map nest (scalar code or loop is not priced)")
         for node in state.nodes():
@@ -304,7 +320,7 @@ def sdfg_ledger(
             )
         comm = []
         for node in state.nodes():
-            kind = collective_kind(type(node).__name__)
+            kind = node_kind(node)
             if kind is None:
                 lowered = type(node).__name__.lower()
                 if any(token in lowered for token in UNPRICED):

@@ -1,4 +1,5 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Where each cell of an array's logical index space lives in a target buffer: :class:`Laid` (a layout of
 its own) or :class:`Field` (one index of a zipped or split array's dimension), and which logical boxes
 stay one contiguous run there.

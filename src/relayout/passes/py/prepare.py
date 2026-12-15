@@ -1,4 +1,5 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """A Python function in the form the layout passes read best: hand-tiled loops over blocked arrays collapsed and
 the arrays unblocked (:func:`~relayout.passes.py.untile_blocked_loops.untile_blocked_loops`); the counterpart of
 :mod:`relayout.passes.sdfg.prepare`.

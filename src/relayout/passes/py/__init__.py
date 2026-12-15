@@ -1,4 +1,5 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Python passes: a numpy / mpi4py function rewritten to run on laid-out arrays, one module per pass, each the
 counterpart of the SDFG pass of the same name (:mod:`relayout.passes.sdfg`).
 

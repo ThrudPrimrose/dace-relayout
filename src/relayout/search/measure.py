@@ -1,4 +1,5 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Measured layouts: every candidate compiled, run, checked against the program's own result, and the
 correct ones timed (the cost model's ground truth, and the search when no model is trusted).
 
@@ -220,9 +221,11 @@ def evaluate_nest(
     warmup: int = 2,
     seed: int = 0,
     name: str | None = None,
+    location: Location = Location.HOST,
 ) -> NestEvaluation:
     """The kernel cut out, run as it is for the reference, and every array the kernel touches laid out by
-    each of its non-identity ``layouts`` (one array at a time) and swept."""
+    each of its non-identity ``layouts`` (one array at a time) and swept; on ``Location.DEVICE`` every
+    candidate compiles to one GPU stream, so the timer's events bracket all its kernels."""
     nest = extract_nest(kernel, name or f"{kernel.state.sdfg.name}_k{kernel.index}")
     outputs = sorted(written_arrays(nest))
     if not outputs:
@@ -255,4 +258,4 @@ def evaluate_nest(
         for layout in layouts[array]
         if not layout.is_identity
     ]
-    return NestEvaluation(nest, sweep(candidates, run, reference, timer, reps, warmup))
+    return NestEvaluation(nest, sweep(candidates, run, reference, timer, reps, warmup, location))

@@ -1,3 +1,5 @@
+# Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Layout candidates for a corpus program (:mod:`relayout.corpus`): name a way to lay an array out
 (:func:`layouts_of`, :func:`shuffled`, :func:`zip_fields`) and turn a program plus its candidates into the
 sweep candidates :func:`relayout.search.measure.sweep` verifies and ranks (:func:`build`).

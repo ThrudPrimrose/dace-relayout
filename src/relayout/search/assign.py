@@ -26,6 +26,7 @@ from relayout.passes.sdfg.common import CONVERSION, covers, laid_out_descriptor
 from relayout.passes.sdfg.placement import Laid
 from relayout.passes.sdfg.rewrite_accesses import rewrite_accesses, transfer
 from relayout.layout import IndexMap
+from relayout.ops import Location
 from relayout.search.cost import LogGP, count_nest, exposed_concurrency, nest_memory_time, relayout_time
 from relayout.search.layouts import Layout, lay_out
 from relayout.search.measure import candidate_name, evaluate_nest
@@ -324,14 +325,17 @@ def eval_costs(
     reps: int = 10,
     warmup: int = 2,
     seed: int = 0,
+    location: Location = Location.HOST,
 ) -> AssignmentCosts:
-    """Costs measured kernel by kernel (:func:`evaluate_nest`); a candidate that fails is an error, a
-    contended one is marked untrusted. Relayouts are still modelled by ``p``."""
+    """Costs measured kernel by kernel (:func:`evaluate_nest`, on ``location``); a candidate that fails is
+    an error, a contended one is marked untrusted. Relayouts are still modelled by ``p``."""
     node_cost: dict[NodeKey, float] = {}
     untrusted: set[NodeKey] = set()
     for kernel in kernels:
         touched = {array: options for array, options in layouts.items() if kernel.touches(array)}
-        found = evaluate_nest(kernel, touched, symbols, reps=reps, warmup=warmup, seed=seed).by_name()
+        found = evaluate_nest(
+            kernel, touched, symbols, reps=reps, warmup=warmup, seed=seed, location=location
+        ).by_name()
         failed = [r.name for r in found.values() if not r.correct or r.timing is None]
         if failed:
             raise RuntimeError(

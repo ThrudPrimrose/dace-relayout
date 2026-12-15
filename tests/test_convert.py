@@ -282,6 +282,11 @@ def test_a_group_of_0d_parts_builds_and_zips(tmp_path: pathlib.Path) -> None:
     assert (float(back[0]), float(back[1])) == (1.5, 2.25)
 
 
+def test_the_kernel_arguments_are_the_shape_symbols_and_not_its_functions() -> None:
+    conversion = Conversion("A", IndexMap.identity(["min(N, 4)", "max(M, root(K, 2))"]), "float64", "float64")
+    assert conversion.symbols() == ("K", "M", "N")
+
+
 def test_the_device_kernels_match_the_host(tmp_path: pathlib.Path) -> None:
     cp = pytest.importorskip("cupy")
     if cp.cuda.runtime.getDeviceCount() == 0:
@@ -304,6 +309,13 @@ def test_the_device_kernels_match_the_host(tmp_path: pathlib.Path) -> None:
         out = cp.zeros(nans.size, dtype=bits)
         module.get_function(f"relayout_in_nan_{target}")((1,), (32,), (cp.asarray(nans), out, np.int64(nans.size)))
         np.testing.assert_array_equal(cp.asnumpy(out), nans.astype(dtype).view(bits), err_msg=target)
+    # NVRTC has no <stdint.h>: the narrow integer element types come from the header's own typedefs
+    ints = np.array([-128, -1, 0, 1, 127], dtype=np.int64)
+    for target in ("int8", "int16"):
+        module = cp.RawModule(code=device_source([Conversion(f"int_{target}", flat, "int64", target)]))
+        out = cp.zeros(ints.size, dtype=target)
+        module.get_function(f"relayout_in_int_{target}")((1,), (32,), (cp.asarray(ints), out, np.int64(ints.size)))
+        np.testing.assert_array_equal(cp.asnumpy(out), ints.astype(target), err_msg=target)
 
 
 if __name__ == "__main__":

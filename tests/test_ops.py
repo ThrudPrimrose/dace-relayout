@@ -347,6 +347,7 @@ def test_a_non_row_major_local_order_is_refused_with_the_permute_that_fixes_it()
             [Split("A", "i0", "2", ("a", "b")), Block("A", "b", "4", ("c", "d")), Unsplit("A", ("a", "c"), "2", "x")],
             "not the two digits of one split",
         ),
+        ([Split("A", "i0", "4", ("a", "b")), Unsplit("A", ("a", "b"), "7", "i0")], "has 4 bands, not the parts 7"),
         ([Place("A", Location.DEVICE), Zip(("A", "B"), "W")], "placed alike"),
         ([Pad("A", "i0", "2"), Block("A", "i0", "4", ("o", "f"))], "padded or shuffled; cut or merge digits before"),
     ],

@@ -1,4 +1,5 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """One array's layout as index arithmetic, the model every pass and kernel generator reads.
 
 An :class:`IndexMap` places the cells of an array of logical (row-major) ``shape`` in a laid-out buffer

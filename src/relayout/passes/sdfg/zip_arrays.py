@@ -106,7 +106,6 @@ def zip_scalar_struct(sdfg: dace.SDFG, fields: Sequence[str], into: str) -> str:
     zipped.dtype, zipped.transient = struct, True
     shape = list(zipped.shape)
     zipped.set_shape(shape, strides=packed_strides(shape), total_size=product(shape))
-    sdfg.add_datadesc(into, zipped, find_new_name=False)
     for edge in sdfg.all_interstate_edges():
         named = sorted(set(fields) & {str(s) for s in edge.data.read_symbols()})
         if named:
@@ -115,6 +114,7 @@ def zip_scalar_struct(sdfg: dace.SDFG, fields: Sequence[str], into: str) -> str:
         written = sorted({n.data for n in state.data_nodes() if n.data in descs and state.in_degree(n) > 0})
         if len(written) > 1:
             raise LayoutError(f"{state.label}: writes {written}, members of one struct element, in one state")
+    sdfg.add_datadesc(into, zipped, find_new_name=False)
     io = {field: (is_read(sdfg, field), is_written(sdfg, field), fully_written(sdfg, field)) for field in fields}
     for state in sdfg.states():
         for field in fields:
@@ -300,7 +300,10 @@ def check_record_uses(sdfg: dace.SDFG, fields: Sequence[str], outer_rank: int) -
                         continue
                     for leaf in state.memlet_tree(edge).leaves():
                         chains.add(tuple(e.dst for e in state.memlet_path(leaf)[:-1]))
-        threaded = {frozenset(getattr(node, "map", node) for node in chain) for chain in chains}
+        threaded = {
+            frozenset(node.map if isinstance(node, (nodes.MapEntry, nodes.MapExit)) else node for node in chain)
+            for chain in chains
+        }
         threaded.discard(frozenset())  # a direct access threads no scope and cannot diverge from one
         if any(a < b for a in threaded for b in threaded):
             raise LayoutError(

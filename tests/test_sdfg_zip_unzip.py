@@ -47,6 +47,23 @@ def madd(A: dace.float64[N, N], B: dace.float64[N, N], C: dace.float64[N, N]) ->
 
 
 @dace.program
+def two_writes(A: dace.float32[N], B: dace.float64[N]) -> None:
+    for i in dace.map[0:N]:
+        A[i] = 1.0
+        B[i] = 2.0
+
+
+def test_a_refused_struct_zip_leaves_the_sdfg_unchanged() -> None:
+    """Two members written in one state would race on one struct element: the zip is refused before it adds
+    the struct array, so a retry under the same name does not fail on a stray descriptor."""
+    sdfg = two_writes.to_sdfg(simplify=True)
+    before = set(sdfg.arrays)
+    with pytest.raises(LayoutError, match="in one state"):
+        zip_arrays(sdfg, ["A", "B"], "Z")
+    assert set(sdfg.arrays) == before
+
+
+@dace.program
 def dual_reduce(x: dace.float64[N], acc0: dace.float64[N], acc1: dace.float64[N]) -> None:
     for i, j in dace.map[0:N, 0:KRED]:
         acc0[i] += x[i]

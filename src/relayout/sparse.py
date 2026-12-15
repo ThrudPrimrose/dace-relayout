@@ -1,4 +1,5 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Sparse formats as layouts of one canonical CSR matrix.
 
 A format conversion splits into its structure and its values. :func:`plan` builds the structure once

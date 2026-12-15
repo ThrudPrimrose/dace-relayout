@@ -1,4 +1,5 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """The JSON form of a request: one object per operation, mapped one to one onto the operation classes,
 its refusals, and the JSON Schema generated from the registry."""
 

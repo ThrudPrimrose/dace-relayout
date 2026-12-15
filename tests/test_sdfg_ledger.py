@@ -9,8 +9,7 @@ os.environ.setdefault("MPI4PY_RC_INITIALIZE", "0")
 import dace
 import pytest
 from dace.libraries.comm.nodes import Barrier, Gather
-
-
+from dace.libraries.standard import Reduce
 from relayout.corpus import e6_indirect_stencil, k19_omen_batched_gemm
 from relayout.corpus.omen_sse.sse_mpi import sse_mpi
 from relayout.search.ledger import comm_messages, sdfg_ledger, wire_bytes
@@ -68,6 +67,21 @@ def test_local_kernel_has_no_communication() -> None:
     assert all(not kernel.comm for kernel in ledger.kernels)
     with pytest.raises(ValueError, match="unmodeled"):
         ledger.totals()
+
+
+def test_a_local_reduce_is_not_communication() -> None:
+    """The standard library's ``Reduce`` shares its class name with the MPI one; it holds no buffer
+    connector, so the ledger neither asks for a rank count nor prices it on the wire."""
+    sdfg = dace.SDFG("local_reduce")
+    sdfg.add_array("A", [8], dace.float64)
+    sdfg.add_array("B", [1], dace.float64)
+    state = sdfg.add_state("s")
+    reduce = Reduce("r", "lambda a, b: a + b")
+    state.add_node(reduce)
+    state.add_edge(state.add_read("A"), None, reduce, None, dace.Memlet("A[0:8]"))
+    state.add_edge(reduce, None, state.add_write("B"), None, dace.Memlet("B[0]"))
+    ledger = sdfg_ledger(sdfg, {}, strict=False)
+    assert all(not kernel.comm for kernel in ledger.kernels)
 
 
 @pytest.mark.extended

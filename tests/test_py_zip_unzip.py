@@ -1,4 +1,5 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Zip and unzip on Python functions, each the other's inverse; the counterpart of tests/test_sdfg_zip_unzip.py:
 arrays of one element type are stacked along a new dimension of one array (last: AoS, first: SoA, or a layout
 places it), arrays of different ones zip into a structured array, reductions into a zipped field keep

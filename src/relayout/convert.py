@@ -183,7 +183,7 @@ class Conversion:
         """The names the logical shape reads, the kernels' ``int64_t`` arguments in this order."""
         names: set[str] = set()
         for extent in self.layout.shape:
-            names |= {node.id for node in ast.walk(ast.parse(extent, mode="eval")) if isinstance(node, ast.Name)}
+            names |= node_names(ast.parse(extent, mode="eval"))
         return tuple(sorted(names))
 
     def body(self, positions: Sequence[str], inward: bool) -> str:

@@ -1,4 +1,5 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """``cast``: an array of a Python function in another element type, the Python counterpart of the SDFG cast a
 caller injects into :mod:`relayout.passes.sdfg.apply_requests`. A local is cast in place at its definition; an
 argument keeps its array for the caller, and the function works on a local ``<name>_<element>`` converted in at

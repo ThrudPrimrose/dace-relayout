@@ -166,7 +166,7 @@ class Rewriter(ast.NodeTransformer):
             elif isinstance(value, list):
                 value[:] = [self.visit(v) if isinstance(v, ast.AST) else v for v in value]
             elif isinstance(value, ast.AST):
-                setattr(node, field, self.visit(value))  # an AST field by name, as NodeTransformer does
+                vars(node)[field] = self.visit(value)  # an AST field by name
         return node
 
     def logical_view(self, node: ast.AST) -> ast.expr:
