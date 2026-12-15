@@ -58,7 +58,7 @@ def probes(source: np.dtype) -> np.ndarray:
     edges = [0.0, -0.0, np.inf, -np.inf, np.nan, 448.0, 449.0, 464.0, 65504.0, 65519.9, 65520.0, 57344.0, 61440.0]
     edges += [-0.0026474]  # a bfloat16 near-tie: rounding through float32 first would give the other neighbour
     for fmt in NARROW.values():
-        info = ml_dtypes.finfo(fmt)  # type: ignore[no-untyped-call]  # ml_dtypes ships no annotations for finfo
+        info = ml_dtypes.finfo(fmt)
         grid = np.array([info.tiny, info.smallest_subnormal, float(info.max)], dtype=np.float64)
         edges += [*grid, *(grid * 1.5), *(grid / 2), *(grid * 0.75)]
         steps = np.arange(-16, 16, dtype=np.float64)
