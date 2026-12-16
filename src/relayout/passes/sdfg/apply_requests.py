@@ -32,10 +32,8 @@ from relayout.passes.single_node import unapplied
 __all__ = ["SdfgCast", "apply_requests"]
 
 
-#: The cast a caller injects into :func:`apply_requests` for an SDFG: the SDFG, the current working
-#: array name, the requested precision and ``convert``, returning the working array name. It has the
-#: behavior of the relocated relayout SDFG cast adapter (FP-Arena's floating-point type change), which
-#: relayout no longer ships.
+#: Callback injected into :func:`apply_requests` to apply a floating-point precision cast on an SDFG.
+#: Takes ``(sdfg, array_name, precision, convert)`` and returns the working array name.
 type SdfgCast = Callable[[dace.SDFG, str, Precision, bool], str]
 
 

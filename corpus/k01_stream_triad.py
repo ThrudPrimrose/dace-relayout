@@ -5,13 +5,10 @@
 
     a[i] = b[i] + Q * c[i]
 
-The reference kernel is a memory-bandwidth calibration instrument -- it carries no layout primitive
-of its own; it measures the fraction of a cache line that is useful under a strided read. Ported here
-as a 1D elementwise triad whose read operands ``b``, ``c`` can be BLOCKED: a Block cuts
-the contiguous axis into ``[N/T, T]`` tiles, the tile width ``T`` being exactly the cache-line
-fraction the STREAM strided variant sweeps. Every block factor is transparent (the tiled read
-reproduces the contiguous one), so all candidates match the oracle -- the sweep only picks the
-physical tiling.
+The reference kernel is a memory-bandwidth calibration instrument that measures the useful cache-line
+fraction under strided reads. Here it is expressed as a 1D elementwise triad whose read operands ``b``
+and ``c`` can be blocked into ``[N/T, T]`` tiles, sweeping tile width ``T`` across cache-line fractions.
+Every block factor is transparent to numerical output, so all candidates match the oracle.
 
 Source: J. D. McCalpin, "Memory Bandwidth and Machine Balance in Current High Performance
 Computers," IEEE TCCA Newsletter, 1995 (STREAM Triad); SC26 layout paper (fragmentation parameter).

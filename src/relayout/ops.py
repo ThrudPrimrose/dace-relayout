@@ -428,7 +428,7 @@ class DigitTuple:
         self.distributed: list[tuple[Digit, int]] = []
         #: Digit name -> its dead cells.
         self.pads: dict[str, int] = {}
-        #: The bijections over digit values, in order; their digits are no longer cut or merged.
+        #: Bijections applied to digit values, in order; renumbered digits cannot be cut or merged.
         self.renumbers: list[Renumber] = []
         #: The op being applied, for refusals.
         self.where = where

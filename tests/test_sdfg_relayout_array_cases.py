@@ -1,8 +1,6 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The SDFG rewrite on the forms the old per-transformation passes broke on (ported from dace@extended's
-layout tests): reductions (WCR) keep accumulating, an array a nested SDFG reads and writes is laid out
-once, and an interstate subscript follows the layout."""
+"""SDFG rewrite tests for write-conflict reductions, nested SDFG read/write arrays, and interstate subscripts."""
 
 from collections.abc import Sequence
 

@@ -102,7 +102,7 @@ def test_arrays_of_different_element_types_zip_into_a_struct() -> None:
     variant(sdfg, "struct")
     zip_arrays(sdfg, ["A", "B"], "Z")
     with warnings.catch_warnings():
-        warnings.simplefilter("error")  # regression: each copy-in state read the fresh struct before writing it
+        warnings.simplefilter("error")  # ensure copy-in states do not read uninitialized struct elements
         sdfg.validate()
     assert isinstance(sdfg.arrays["Z"].dtype, dace.struct) and [str(s) for s in sdfg.arrays["Z"].shape] == ["N", "N"]
     rng = np.random.default_rng(9)
@@ -601,7 +601,6 @@ def test_values_and_scale_stored_in_one_state_stay_independent_after_the_split()
     np.testing.assert_allclose(out, src + 0.5 * src[:, :, :, 0, 0, 0][..., None, None, None])
 
 
-# Reproducer: GLM 5.3 prospective review (C++ record tasklets compiled with undeclared scalar connectors).
 def test_a_cpp_block_record_round_trip_executes() -> None:
     """C++ tasklets keep their scalar locals through record zipping and the independent-array split."""
     sdfg = blocked_add()
@@ -697,7 +696,6 @@ def test_a_plain_copy_between_the_sources_is_refused_without_mutation() -> None:
         ("an outer rank beyond a source", 7),
     ],
 )
-# Reproducer: GLM 5.3 prospective review (a record view's other_subset was silently discarded).
 def test_an_unsupported_record_use_is_refused_without_mutation(offense: str, outer_rank: int) -> None:
     """The refusal families (range, nested, interstate, view, name, outer rank) raise by name and leave the
     SDFG structurally unchanged: the preflight refuses before anything changes."""
@@ -748,7 +746,6 @@ def test_an_unsupported_record_split_is_refused_without_mutation() -> None:
     assert sdfg.to_json() == before
 
 
-# Reproducer: GLM 5.3 prospective review (a hand-built interface record had no native interface restoration).
 def test_a_nontransient_record_split_is_refused_without_mutation() -> None:
     """The record path owns no interface conversions; an outside non-transient record is refused."""
     sdfg = blocked_add()
