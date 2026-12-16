@@ -15,7 +15,7 @@ space; a Fortran kernel sees the same buffer with reversed extents, a codegen st
 operations. Every operation is one class registered under its :class:`Action` with typed fields, so
 its checks and its effect live in one place, and :mod:`relayout.requests` maps it one to one to JSON.
 :func:`lower` turns a run program into one :class:`AxisSplit` per distributed dimension; what it does
-not cover yet is refused by name, never approximated. Design: docs/layout.md.
+not cover yet is refused by name, never approximated. See ``docs/layout.rst``.
 """
 
 import ast
@@ -768,8 +768,12 @@ def run(operations: Sequence[Operation], arrays: Sequence[ArraySpec], grid: Sequ
 
 
 def lower(state: State) -> dict[str, list[AxisSplit | None] | None]:
-    """Each laid-out array's split per dimension (None = replicated) from a run over a grid; an array no
-    operation laid out is left out. An operation that does not lower yet is refused by name."""
+    """Lower executed request ``state`` to per-dimension :class:`AxisSplit` ownership descriptors.
+
+    :param state: Resulting :class:`State` from :func:`run` over a processor grid.
+    :return: Mapping from each laid-out array name to its per-dimension splits (``None`` for replicated arrays).
+    :raises ValueError: If ``state`` contains an operation that does not support lowering.
+    """
     refused = next((op for op in state.applied if not op.lowers), None)
     if refused is not None:
         lowered = ", ".join(action.value for action, cls in OPERATIONS.entries.items() if cls.lowers)
@@ -784,9 +788,15 @@ def lower(state: State) -> dict[str, list[AxisSplit | None] | None]:
 
 
 def lower_with_layout(state: State, shapes: Mapping[str, Sequence[str]]) -> dict[str, LoweredArray]:
-    """Each laid-out array's ownership and rank-local :class:`IndexMap`, given its rank-local logical ``shape``.
-    Unlike :func:`lower`, local permutation, padding and ragged cuts need no row-major compatibility check.
-    Shuffling and array regrouping still have no ownership composition and are refused by name.
+    """Lower ``state`` to both per-dimension ownership and rank-local :class:`~relayout.layout.IndexMap`.
+
+    Unlike :func:`lower`, local permutations, padding, and ragged cuts are supported without requiring row-major
+    local storage. Shuffling and zip/unzip composition with ownership are refused by name.
+
+    :param state: Resulting :class:`State` from :func:`run`.
+    :param shapes: Mapping from array name to its rank-local logical shape expressions.
+    :return: Mapping from each laid-out array name to its :class:`LoweredArray`.
+    :raises ValueError: If an operation cannot compose with ownership or a required local shape is missing.
     """
     refused = next((op for op in state.applied if not op.lowers and not isinstance(op, (Pad, Unpad))), None)
     if refused is not None:
@@ -811,8 +821,13 @@ def lower_with_layout(state: State, shapes: Mapping[str, Sequence[str]]) -> dict
 
 
 def inverse_sequence(operations: Sequence[Operation], ndim: int) -> tuple[Operation, ...]:
-    """The operations that undo the digit operations ``operations`` on one ``ndim``-dimensional array:
-    reversed, each inverted against the digit names before it."""
+    """Return the inverse sequence undoing digit ``operations`` on a single ``ndim``-dimensional array.
+
+    :param operations: Sequence of :class:`DigitOperation` instances targeting one array.
+    :param ndim: Logical dimensionality of the target array.
+    :return: Tuple of inverse operations in reverse order.
+    :raises ValueError: If ``operations`` does not target exactly one array with digit operations only.
+    """
     names = {op.array for op in operations if isinstance(op, DigitOperation)}
     if len(names) != 1 or not all(isinstance(op, DigitOperation) for op in operations):
         raise ValueError("inverse_sequence inverts the digit operations of one array")

@@ -5,7 +5,7 @@
 The local half is :func:`relayout.search.cost.count_nest` applied to every top-level map nest: it counts
 the cache blocks each access touches from the memlets, the array strides and the loop ranges, with the
 layout already lowered into the SDFG. The communication half prices every MPI library node (collective or
-point-to-point) from its buffer and the critical-path message formula of ``docs/initial_experiments.md``.
+point-to-point) from its buffer and the critical-path message formula of ``docs/mpi_cost_models.rst``.
 
 This is a reporting prototype, not the selector: :mod:`relayout.search.assign` still consumes
 ``count_nest`` directly. An indirect access with no static count raises in strict mode; replay it with
@@ -118,11 +118,14 @@ class Ledger:
         concurrency: float = float("inf"),
         overhead: float = 0.0,
     ) -> float:
-        """Communication time: ``max(bytes * G, messages * L / concurrency) + o * messages``.
+        """Estimate serialized communication time without double-counting latency.
 
-        One latency term, never two: with unbounded concurrency only the byte term remains,
-        matching the equivalent-byte ledger of ``docs/initial_experiments.md`` section 7; a finite
-        ``concurrency`` adds the latency-bound floor, and ``overhead`` is the per-message cost.
+        :param latency: Per-step latency :math:`L` in seconds.
+        :param inverse_bandwidth: Inverse wire bandwidth :math:`G` in seconds per byte.
+        :param concurrency: Concurrent messages in flight (``inf`` leaves only the byte term).
+        :param overhead: Per-message software overhead :math:`o` in seconds.
+        :return: Modeled network time in seconds.
+        :raises ValueError: If any kernel in the ledger contains unmodeled traffic.
         """
         self.modeled()
         total = 0.0
@@ -255,12 +258,17 @@ def sdfg_ledger(
     replay: Mapping[str, tuple[float, float]] | None = None,
     strict: bool = True,
 ) -> Ledger:
-    """The ledger of ``sdfg`` at ``symbols``: one :class:`KernelLedger` per state.
+    """Compute a per-state memory and communication cost :class:`Ledger` for ``sdfg``.
 
-    Every top-level map nest of a state is counted with :func:`count_nest` and the counts are summed. An
-    array with a data-dependent memlet needs a ``replay`` entry (per-iteration ``(messages, sectors)``);
-    without one the state's traffic is unmodeled and ``strict`` raises. ``ranks`` defaults to the symbol
-    :func:`ranks_of` finds; a program with a communication node but no rank symbol raises.
+    :param sdfg: Target SDFG to analyze.
+    :param symbols: Concrete symbol values for evaluating symbolic shapes and loop bounds.
+    :param line_bytes: Cache-line size in bytes for local traffic accounting.
+    :param sector_bytes: Memory transaction sector size in bytes.
+    :param ranks: MPI rank count override (defaults to :func:`ranks_of` on ``symbols``).
+    :param replay: Optional per-array ``(messages, sectors)`` replay counts for dynamic/indirect accesses.
+    :param strict: If ``True``, raise on unmodeled constructs instead of recording them in ``unmodeled``.
+    :return: :class:`Ledger` containing one :class:`KernelLedger` per state.
+    :raises ValueError: If ``sdfg`` communicates without a rank count or hits unmodeled traffic under ``strict=True``.
     """
     has_comm = any(node_kind(node) is not None for state in sdfg.states() for node in state.nodes())
     rank_count = ranks if ranks is not None else ranks_of(symbols)

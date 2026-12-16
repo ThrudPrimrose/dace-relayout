@@ -24,11 +24,15 @@ __all__ = ["apply_requests"]
 def apply_requests(
     tree: ast.Module, requests: Requests, arrays: Mapping[str, Array], function: str | None = None
 ) -> dict[str, str]:
-    """Carry ``requests``' operations out on ``tree``'s function (single node; its arrays' logical shapes and
-    element types in ``arrays``): ``cast`` (:func:`~relayout.passes.py.cast_array.cast_array`), ``zip`` and
-    ``unzip`` in program order, so a cast before a zip makes a struct of the cast types; then every array a digit
-    operation touched is laid out as the operations leave it. Returns the name each requested array is now worked
-    on. A request the caller must carry out in part is refused (:func:`~relayout.passes.single_node.unapplied`)."""
+    """Apply single-node layout, cast, zip, and unzip ``requests`` to a Python AST module in place.
+
+    :param tree: Parsed Python AST containing the target function.
+    :param requests: Validated :class:`~relayout.ops.Requests` (must not set SDFG-only flags).
+    :param arrays: Mapping from array name to logical :class:`~relayout.passes.py.common.Array` descriptor.
+    :param function: Optional function name in ``tree`` (defaults to the sole function definition).
+    :return: Mapping from each requested array name to its active working variable name.
+    :raises LayoutError: If ``requests`` contains unsupported operations or SDFG-only boundary options.
+    """
     refusal = unapplied(requests)
     if refusal is not None:
         raise LayoutError(refusal)

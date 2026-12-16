@@ -42,25 +42,18 @@ type SdfgCast = Callable[[dace.SDFG, str, Precision, bool], str]
 def apply_requests(
     sdfg: dace.SDFG, requests: Requests, convert: bool = True, *, cast: SdfgCast | None = None
 ) -> dict[str, str]:
-    """Carry ``requests``' operations out on ``sdfg`` (single node): ``cast`` (the ``cast`` callback,
-    the relocated relayout SDFG cast adapter), ``zip`` and ``unzip`` (:func:`zip_arrays`,
-    :func:`unzip_array`) in program order, so a cast before a zip makes a struct of the cast types;
-    then every array a digit operation touched is laid out as the operations leave it
-    (:func:`relayout_array`; without ``convert`` the caller passes every laid-out argument laid out,
-    and the program converts none, and an argument in ``requests.resident`` is passed laid out whatever
-    ``convert`` says). The nested SDFGs and library nodes in ``requests.keep_layout`` keep the original
-    layout and element type inside, converted around them: before a cast they are given a transient of the
-    array's original descriptor, bridged to the cast working array (an element conversion, laid out with
-    the rest), and a cast that still reaches one of them is refused. With ``requests.schedule_cleanup``, the maps and loops are then tiled to
-    the layout's blocks and ordered by stride, the laid-out arrays' unit-stride axes innermost. Returns the name
-    each requested array is now worked on. A request the caller must carry out in part is refused
-    (:func:`~relayout.passes.single_node.unapplied`).
+    """Apply single-node layout, cast, zip, and unzip ``requests`` to ``sdfg`` in place.
 
-    A ``resident`` name that no digit operation lays out, and a ``keep_layout`` name that is no nested SDFG or
-    library node of ``sdfg``, are refused before any operation mutates it.
-
-    A request containing ``cast`` and no callback is refused before any request operation mutates
-    the SDFG; requests without one neither need nor import the callback and retain their results."""
+    :param sdfg: Target DaCe SDFG mutated in place.
+    :param requests: Validated :class:`~relayout.ops.Requests` specifying operations, ``resident`` arrays,
+        ``keep_layout`` boundaries, and optional ``schedule_cleanup``.
+    :param convert: If ``True``, convert non-resident arguments at program entry/exit; if ``False``, assume
+        laid-out arguments are passed directly by the caller.
+    :param cast: Optional callback implementing SDFG precision casts (required if ``requests`` contains a ``Cast``).
+    :return: Mapping from each requested array name to its active working container name in ``sdfg``.
+    :raises LayoutError: If any request operation is unsupported, a ``cast`` lacks a callback, or ``resident`` /
+        ``keep_layout`` names invalid targets.
+    """
 
     refusal = unapplied(requests)
     if refusal is not None:

@@ -89,9 +89,17 @@ class ArrayTrajectory:
 
 
 def trajectory_cost(costs: AssignmentCosts, array: str, tags: list[str]) -> float:
-    """The kernels' times, a relayout at every change, the conversion in (when needed and the first
-    layout is not the identity) and the conversion back after the last write; a change back to the
-    identity after the last write is that conversion back, paid once."""
+    """Compute the total cost of an array's layout trajectory across kernels.
+
+    Sums per-kernel costs, inter-kernel relayout costs, entry conversion (when the first kernel
+    reads the input and ``tags[0]`` is not the identity), and exit restoration after the last
+    write (charged once if restored by a subsequent change to the identity).
+
+    :param costs: Per-kernel and relayout cost tables.
+    :param array: Array name.
+    :param tags: Layout tag chosen at each kernel.
+    :return: Total trajectory cost in seconds.
+    """
     identity = costs.layouts[array][0].tag
     last = costs.last_write.get(array)
     total = sum(costs.node_cost[(array, k, tag)] for k, tag in enumerate(tags))
@@ -121,9 +129,16 @@ def node_cost(costs: AssignmentCosts, array: str, tags: list[str], k: int, j: in
 def per_array_dp(
     costs: AssignmentCosts, kernels: int, allow_changes: bool = True, locked: set[int] | None = None
 ) -> dict[str, ArrayTrajectory]:
-    """Each array's cheapest trajectory (:func:`trajectory_cost`), ties to the earliest enumerated; a
-    kernel in ``locked`` keeps the layout of the one before (a loop body: :func:`locked_transitions`),
-    and without ``allow_changes`` an array keeps one layout throughout."""
+    """Compute each array's globally optimal layout trajectory by dynamic programming.
+
+    Ties are broken in favor of the earliest enumerated layout.
+
+    :param costs: Per-kernel and relayout cost tables.
+    :param kernels: Number of kernels in the program.
+    :param allow_changes: If ``False``, each array keeps a single layout across all kernels.
+    :param locked: Kernel indices that must retain the preceding kernel's layout (e.g. loop bodies).
+    :return: Mapping from array name to its optimal :class:`ArrayTrajectory`.
+    """
     locked = locked or set()
     costs.check(kernels)
     solution = {}
@@ -181,7 +196,13 @@ def brute_force_trajectories(
 def greedy_assignment(
     costs: AssignmentCosts, kernels: int, locked: set[int] | None = None
 ) -> dict[str, ArrayTrajectory]:
-    """Each kernel (each loop body, as one) in its own cheapest layout, paying the conversions that follows."""
+    """Assign each kernel (or locked loop run) its locally cheapest layout.
+
+    :param costs: Per-kernel and relayout cost tables.
+    :param kernels: Number of kernels in the program.
+    :param locked: Kernel indices locked to the preceding kernel's layout.
+    :return: Mapping from array name to its greedy :class:`ArrayTrajectory`.
+    """
     locked = locked or set()
     costs.check(kernels)
     runs: list[list[int]] = []
@@ -292,9 +313,19 @@ def model_costs(
     p: LogGP,
     cores: int | None = None,
 ) -> AssignmentCosts:
-    """Costs from the LogGP model: each kernel cut out, the array laid out in place and the maps
-    re-tiled, its traffic counted. ``cores`` bounds a parallel nest's concurrency; unbounded, the latency
-    term vanishes, and with it the cost of a strided access on a GPU, so pass the GPU's compute units."""
+    """Estimate per-kernel and relayout costs using the LogGP memory model.
+
+    Extracts each kernel nest, applies each candidate layout in place, and counts memory traffic.
+
+    :param sdfg: Program SDFG.
+    :param kernels: Ordered list of extracted kernels.
+    :param layouts: Candidate layouts per array (identity first).
+    :param symbols: Concrete values for SDFG shape symbols.
+    :param p: Target memory-level :class:`~relayout.search.cost.LogGP` parameters.
+    :param cores: Concurrency cap for parallel nests (pass GPU compute units on device so latency
+        does not vanish).
+    :return: Populated :class:`AssignmentCosts`.
+    """
     node_cost: dict[NodeKey, float] = {}
     for kernel in kernels:
         for array, options in layouts.items():
@@ -327,8 +358,22 @@ def eval_costs(
     seed: int = 0,
     location: Location = Location.HOST,
 ) -> AssignmentCosts:
-    """Costs measured kernel by kernel (:func:`evaluate_nest`, on ``location``); a candidate that fails is
-    an error, a contended one is marked untrusted. Relayouts are still modelled by ``p``."""
+    """Measure per-kernel costs by compiling and timing each candidate layout.
+
+    Relayout transition costs remain modelled by ``p``. Contended timings are marked untrusted.
+
+    :param sdfg: Program SDFG.
+    :param kernels: Ordered list of extracted kernels.
+    :param layouts: Candidate layouts per array (identity first).
+    :param symbols: Concrete values for SDFG shape symbols.
+    :param p: Target :class:`~relayout.search.cost.LogGP` parameters for relayout costs.
+    :param reps: Timed repetitions per candidate.
+    :param warmup: Untimed warmup runs per candidate.
+    :param seed: RNG seed for synthetic input buffers.
+    :param location: Execution target (host or device).
+    :return: Populated :class:`AssignmentCosts`.
+    :raises RuntimeError: If any candidate fails validation or timing.
+    """
     node_cost: dict[NodeKey, float] = {}
     untrusted: set[NodeKey] = set()
     for kernel in kernels:
@@ -371,8 +416,18 @@ def segments(trajectory: list[Layout]) -> list[tuple[int, int, Layout]]:
 
 
 def apply_assignment(sdfg: dace.SDFG, kernels: list[Kernel], assignment: dict[str, list[Layout]]) -> AppliedAssignment:
-    """Carry ``assignment`` (one layout per array per kernel) out on ``sdfg`` in place; see the module
-    docstring. A loop body takes one layout; an array an interstate edge reads is refused."""
+    """Apply a per-kernel layout assignment to ``sdfg`` in place.
+
+    Rewrites accesses per constant-layout segment, inserts conversion states at layout boundaries
+    outside loop bodies, and restores modified non-transient arrays after their last write.
+
+    :param sdfg: Target SDFG modified in place.
+    :param kernels: Ordered list of kernels matching ``assignment``.
+    :param assignment: Mapping from array name to one :class:`~relayout.search.layouts.Layout` per kernel.
+    :return: :class:`AppliedAssignment` recording segment buffers and inserted conversion states.
+    :raises ValueError: If trajectory lengths mismatch, a layout changes inside a loop body, or a
+        non-identity layout is assigned to an array read on an interstate edge.
+    """
     for array, trajectory in assignment.items():
         if len(trajectory) != len(kernels):
             raise ValueError(f"apply_assignment: {array!r} has {len(trajectory)} layouts for {len(kernels)} kernels")

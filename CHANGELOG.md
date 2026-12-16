@@ -1,84 +1,46 @@
+<!-- Copyright 2026 ETH Zurich and the relayout authors. SPDX-License-Identifier: GPL-3.0-or-later -->
+
 # Changelog
 
 ## 0.5.0 (2026-12-15)
 
-- Move the research notes to the workspace (ade6cb7)
-- Allow keep_layout together with a precision cast (7bcd409)
-- Fix the second review pass findings (e9a01be)
-- Drop the stale Unreleased changelog block (2900768)
-- Fix the whole-repo review findings (30b1bf8)
-- Lock dace-extended 1.1.13 (9af3016)
-- Drop the finfo type ignore that untyped_calls_exclude replaces (03d1bbf)
-- Read the bf16 and fp8 field widths from ml_dtypes (e47798d)
-- Leave the corpus out of the wheel (ea85493)
-- Zip arguments in through one state; make the suite xdist-safe and warning-free (5bbbba4)
+- Allow `keep_layout` together with precision casts; zip arguments through one state; read bf16/fp8 widths from
+  `ml_dtypes`.
+- Exclude `corpus/` from the published wheel; move research notes to the workspace; make the test suite xdist-safe and
+  warning-free; lock `dace-extended>=1.1.13`.
 
 ## 0.4.1 (2026-12-15)
 
-- Device conversion kernels: compile under NVRTC, keep NaN bits, round once as ml-dtypes 0.7 (2d9fd30)
+- Compile device conversion kernels under NVRTC, preserving NaN payloads and matching `ml-dtypes` single rounding.
 
 ## 0.4.0 (2026-12-14)
 
-- Build empty OrderedSets from an empty list (727e8cc)
-- Lock dace-extended 1.1.7 (046bf67)
-- Drop the last dace.sdfg.narrowing imports, require dace-extended 1.1.7 (48da989)
-- Tile sequential loops with dace's LoopTiling instead of a hand-built tile loop (4134df4)
-- Use ordered_set.OrderedSet directly and drop the local copy (e3a3380)
-- Hide the DaCe distributions, not the dace module, in the no-DaCe import test (32ce844)
-- Spell the tile block index py_floor, following dace-extended 1.1.6 (366b63a)
-- Detect the DaCe flavour by distribution and keep cost.py importable on spcl's dace (286b7f1)
-- Ship two exclusive DaCe flavours: extras main and extended, no default (5ef27ea)
-- Run the schedule cleanup as one optional pass after the layout (e4ec5b2)
-- Raise dependency floors to the latest releases and fix a stale comment (727f2af)
-- Require dace-extended 1.1.5 (6c77b28)
-- Per-array residency and keep-layout boundaries for SDFG requests (f77b0a5)
-- Fit the nonnegative cost model with scipy.optimize.nnls (6f10498)
-- Declare sympy, drop unused islpy and z3-solver, OrderedSet for indirect accesses (a13fdca)
-- Compute the cost models' rank correlations with scipy.stats (0782584)
-- Port the example scripts' JSON documents to pydantic models (db52e8c)
-- Follow dace-extended 1.1.4: MinimizeAccessStrides and diff_is_zero (e633a4a)
-- Move the SC27 paper plans out of the package docs (17ab02f)
+- Split DaCe dependency into mutually exclusive `main` and `extended` extras with flavor detection.
+- Add per-array `resident` and `keep_layout` boundaries plus optional `schedule_cleanup` on SDFG requests.
+- Use DaCe's `LoopTiling`, `MinimizeAccessStrides`, `py_floor`, `ordered_set.OrderedSet`, `scipy.optimize.nnls`,
+  `scipy.stats`, and Pydantic models for experiment JSON; require `dace-extended>=1.1.7`.
 
 ## 0.3.0 (2026-12-12)
 
-- Type-check the unsupported record subset regression (ad08680)
-- Make record zip and unzip FP-independent (a67d9b8)
-- icon halo stencil: point-to-point docstring wording, drop the unused synchronize return (451800c)
-- release_patch.sh: a capped pin is left alone; hpcagent-bench moves by hand (same script as dace-alloy) (a743a07)
+- Decouple record `zip`/`unzip` from FP precision tooling and add unsupported record-subset regression tests.
 
 ## 0.2.0 (2026-12-11)
 
-- `lower_with_layout` returns each laid-out array's ownership and rank-local `IndexMap` (`LoweredArray`): local permutation, padding and ragged cuts need no row-major check, and composing shuffle, zip or unzip with ownership is refused by name. An unzip after a cast splits the cast working array, not the input buffer
-- `relayout.softhier.placement_for`: a block-cyclic `dace.placement.Placement` of a laid-out array over SoftHier HBM nodes (symbolic extents are refused)
-- `relayout.search.ledger`: a per-state SDFG cost ledger. Nested SDFGs are counted recursively, write-conflict memlets charge their other subset, and a state with scalar code but no top-level map nest is reported unmodeled (strict mode raises instead of reporting zero)
-- Corpus and examples: K1-K7 layout isolates, an ICON-inspired halo exchange (single-rank oracle, connectivity-derived peers and send/receive indices), a typed three-entity halo stencil, and initial ICON, OMEN and MPI-model experiments
-- Strict mypy and pyright (standard) over `src/` and `tests/` in `pyproject.toml`, pre-commit and CI; the package ships `py.typed`; `relayout.ops` exports `Bit`, and its `Annotated` field aliases (`ArrayName`, `Dim`, ...) are types only, no longer called
+- Add `lower_with_layout` (`LoweredArray`), `relayout.softhier.placement_for`, and `relayout.search.ledger` (per-state
+  SDFG local + MPI cost ledger).
+- Add K1–K7 layout witness kernels, ICON-inspired halo stencil, and initial ICON/OMEN/MPI experiments.
+- Enable strict `mypy` and `pyright` across `src/` and `tests/` and ship `py.typed`.
 
 ## 0.1.2 (2026-11-23)
 
-- fortran is a checkout group, not a published extra: dace-fortran is not on PyPI, so an extra naming it
-  could resolve to whatever someone registers there (39f662f)
+- Move `fortran` to a checkout-only dependency group (`dace-fortran` is not published under that extra).
 
 ## 0.1.1 (2026-11-23)
 
-- test_search_assign: C reads B transposed and reversed (one affine access), which no interchange aligns with B's writer; reading B both ways gave a Min() index and dropped A from the middle kernel (f51eea7)
-- DaCe extended 1.0.0: subsets.union takes the SDFG's facts; the assignment test's C reads B both ways, since canonicalize now interchanges a lone transposed reader into its writer's map and fuses the two (7feae24)
-- Depend on dace-extended (DaCe extended on PyPI, import dace) in place of plain dace; upstream dace is never installed (0dd868e)
-- Wheel from a checkout: exclude the corpus symlink so relayout/corpus is added once (uv's git builds failed on a duplicate __init__.py) (0b0e7c7)
-- release_patch.sh: no commits since the last tag is nothing to release, not an error (8e110f3)
-- helpers/release_patch.sh: patch release vX.Y.Z -> vX.Y.(Z+1) with tag, GitHub release and PyPI upload (b2d2744)
+- Depend on `dace-extended` from PyPI, fix wheel corpus symlink deduplication, and add `helpers/release_patch.sh`.
 
 ## 0.1.0 (2026-11-23)
 
-The first release, published on PyPI as `dace-relayout` (import `relayout`).
-
-- **Requests.** One request schema (`relayout.requests`, `relayout.ops`) says how a kernel's arrays are laid out,
-  cast and distributed: permutations, blockings, casts and MPI / NCCL / RCCL distributions, checked before any
-  rewrite.
-- **Rewrites.** The same request lowers a numpy / mpi4py program or a DaCe SDFG (`relayout.passes`) and generates the
-  kernels that convert the data between layouts (`relayout.convert`).
-- **Corpus.** Reference kernels from stream, transpose and sparse kernels to ICON, CLOUDSC and OMEN (`relayout.corpus`),
-  with an OMEN quickstart (`examples/omen_quickstart.py`).
-- **Python.** 3.12 and later, no upper bound. DaCe follows the `extended` branch, installed from GitHub (see the
-  README); the `fortran` extra needs a checkout.
-- **License.** GPL-3.0-or-later.
+Initial PyPI release (`dace-relayout`, imported as `relayout`): unified request algebra (`relayout.ops`,
+`relayout.requests`), SDFG and Python-AST layout passes (`relayout.passes`), fused conversion kernels
+(`relayout.convert`), and benchmark corpus (`relayout.corpus`).

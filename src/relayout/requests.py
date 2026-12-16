@@ -53,7 +53,13 @@ def refusal(where: str, exc: ValidationError) -> ValueError:
 
 
 def parse_operation(raw: object, where: str) -> Operation:
-    """One operation from its JSON object; a malformed one is a request fault naming ``where``."""
+    """Parse and validate one operation dictionary from JSON.
+
+    :param raw: Raw JSON mapping containing an ``"action"`` key and action-specific fields.
+    :param where: Location label included in validation error messages.
+    :return: Validated :class:`~relayout.ops.Operation` instance.
+    :raises ValueError: If ``raw`` is not a valid operation mapping.
+    """
     if not isinstance(raw, dict):
         raise ValueError(f"{where} must be an object with an 'action'; got {raw!r}")
     fields = dict(raw)
@@ -71,14 +77,25 @@ def parse_operation(raw: object, where: str) -> Operation:
 
 
 def parse_operations(raw: object, where: str) -> tuple[Operation, ...]:
-    """The ``operations`` list."""
+    """Parse a sequence of raw operation dictionaries.
+
+    :param raw: List or tuple of operation mappings.
+    :param where: Location label included in validation error messages.
+    :return: Tuple of validated :class:`~relayout.ops.Operation` instances.
+    :raises ValueError: If ``raw`` is not a list/tuple or any entry is invalid.
+    """
     if not isinstance(raw, (list, tuple)):
         raise ValueError(f"{where} must be a list of operations; got {raw!r}")
     return tuple(parse_operation(entry, f"{where}[{k}]") for k, entry in enumerate(raw))
 
 
 def parse_requests(raw: object) -> Requests:
-    """A request from its JSON object (None = no request)."""
+    """Parse a relayout request from a JSON-compatible mapping (``None`` yields an empty request).
+
+    :param raw: Request mapping or ``None``.
+    :return: Validated :class:`~relayout.ops.Requests` instance.
+    :raises ValueError: If the request or any nested operation fails validation.
+    """
     if raw is None:
         return Requests()
     try:
@@ -95,13 +112,21 @@ def parse_requests(raw: object) -> Requests:
 
 
 def operation_json(op: Operation) -> dict[str, object]:
-    """``op`` as the JSON object :func:`parse_operation` reads (unset optional fields left out)."""
+    """Serialize one :class:`~relayout.ops.Operation` to a JSON-compatible dictionary (omitting unset fields).
+
+    :param op: Operation instance to serialize.
+    :return: JSON dictionary accepted by :func:`parse_operation`.
+    """
     fields = ADAPTERS[op.action].dump_python(op, mode="json", exclude_none=True)
     return {"action": op.action.value, **fields}
 
 
 def requests_json(requests: Requests) -> dict[str, object]:
-    """``requests`` as the JSON :func:`parse_requests` reads, empty parts left out (``{}`` = none)."""
+    """Serialize a :class:`~relayout.ops.Requests` object to a minimal JSON dictionary.
+
+    :param requests: Request instance to serialize.
+    :return: JSON dictionary accepted by :func:`parse_requests` (``{}`` when empty).
+    """
     out: dict[str, object] = {}
     startup = STARTUP.dump_python(requests.startup, mode="json", exclude_defaults=True)
     if startup:
@@ -136,8 +161,11 @@ def operation_schema(action: Action, definitions: dict[str, Any]) -> dict[str, A
 
 
 def operations_schema(definitions: dict[str, Any] | None = None) -> dict[str, object]:
-    """The JSON Schema of an ``operations`` list: one branch per registered action. The branches' shared
-    definitions go into ``definitions`` (into the list schema's own ``$defs`` when none is given)."""
+    """Build the JSON Schema for an ``operations`` list with one branch per registered action.
+
+    :param definitions: Optional shared ``$defs`` mapping to populate in place.
+    :return: JSON Schema dictionary.
+    """
     shared: dict[str, Any] = {} if definitions is None else definitions
     branches = [operation_schema(action, shared) for action in OPERATIONS.entries]
     schema: dict[str, object] = {"type": "array", "items": {"oneOf": branches}}
@@ -145,7 +173,10 @@ def operations_schema(definitions: dict[str, Any] | None = None) -> dict[str, ob
 
 
 def requests_schema() -> dict[str, object]:
-    """The JSON Schema of a request."""
+    """Generate the complete JSON Schema for a relayout request document.
+
+    :return: JSON Schema dictionary with hoisted ``$defs``.
+    """
     definitions: dict[str, Any] = {}
     startup = hoisted(STARTUP.json_schema(), definitions)
     startup.pop("title", None)

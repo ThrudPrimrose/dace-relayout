@@ -157,7 +157,11 @@ class IndexMap:
         return tuple(add(self.live_extent(axis), str(axis.pad)) for axis in self.axes)
 
     def physical(self, index: Sequence[str]) -> tuple[str, ...]:
-        """The physical position of the logical index ``index``, one expression per axis."""
+        """Map a logical index to its physical buffer position.
+
+        :param index: Logical index expressions, one per logical dimension.
+        :return: Physical coordinate expressions, one per physical axis.
+        """
         values = {}
         for axis in self.axes:
             digit = div(index[axis.dim], str(axis.stride))
@@ -168,7 +172,11 @@ class IndexMap:
         return tuple(values[axis.name] for axis in self.axes)
 
     def logical(self, position: Sequence[str]) -> tuple[str, ...]:
-        """The logical index stored at the physical ``position``, one expression per dimension."""
+        """Map a physical buffer position back to its logical index.
+
+        :param position: Physical coordinate expressions, one per physical axis.
+        :return: Logical index expressions, one per logical dimension.
+        """
         values = {axis.name: value for axis, value in zip(self.axes, position, strict=True)}
         for renumber in reversed(self.renumbers):
             live = [substitute(expr, values) for expr in renumber.f_inv]
@@ -180,9 +188,14 @@ class IndexMap:
         return tuple(index)
 
     def live(self, position: Sequence[str]) -> tuple[str, ...]:
-        """The conditions under which the physical ``position`` holds a cell of the array: every padded
-        axis below its live extent, every value an unchecked renumbering gives back within its axis, and
-        every blocked dimension below its shape (empty = always)."""
+        """Return conditions under which a physical position holds a live element.
+
+        Checks that padded axes are below their live extents, unchecked renumberings stay within
+        axis bounds, and blocked dimensions stay below the logical shape.
+
+        :param position: Physical coordinate expressions, one per physical axis.
+        :return: Tuple of boolean condition expressions (empty if always live).
+        """
         values = {axis.name: value for axis, value in zip(self.axes, position, strict=True)}
         for renumber in reversed(self.renumbers):
             values.update(zip(renumber.axes, (substitute(e, values) for e in renumber.f_inv), strict=True))

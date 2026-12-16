@@ -243,9 +243,17 @@ def parallel_for(depth: int) -> str:
 def host_source(
     conversions: Sequence[Conversion], gathers: Sequence["Gather"] = (), groups: Sequence["Group"] = ()
 ) -> str:
-    """A C translation unit exporting ``relayout_in_<name>`` / ``relayout_out_<name>`` per conversion,
-    ``relayout_gather_<name>`` / ``relayout_scatter_<name>`` per gather and ``relayout_zip_<name>`` /
-    ``relayout_unzip_<name>`` per group."""
+    """Emit a C translation unit with OpenMP host conversion kernels.
+
+    Exports ``relayout_in_<name>`` / ``relayout_out_<name>`` per conversion,
+    ``relayout_gather_<name>`` / ``relayout_scatter_<name>`` per gather, and
+    ``relayout_zip_<name>`` / ``relayout_unzip_<name>`` per group.
+
+    :param conversions: Dense layout/precision conversions to emit.
+    :param gathers: Sparse gather/scatter kernels to emit.
+    :param groups: Zip/unzip group kernels to emit.
+    :return: Complete C source string.
+    """
     dense = "".join(host_function(c, inward) for c in conversions for inward in (True, False))
     return fp_header() + dense + "".join(g.host() for g in gathers) + "".join(g.host() for g in groups)
 
@@ -277,8 +285,15 @@ def device_function(conversion: Conversion, inward: bool) -> str:
 def device_source(
     conversions: Sequence[Conversion], gathers: Sequence["Gather"] = (), groups: Sequence["Group"] = ()
 ) -> str:
-    """CUDA / HIP source with one ``__global__`` kernel per conversion, gather or group and direction
-    (grid-stride loops), named as in :func:`host_source`."""
+    """Emit CUDA / HIP source with grid-stride ``__global__`` conversion kernels.
+
+    Kernel names match :func:`host_source`.
+
+    :param conversions: Dense layout/precision conversions to emit.
+    :param gathers: Sparse gather/scatter kernels to emit.
+    :param groups: Zip/unzip group kernels to emit.
+    :return: Complete CUDA / HIP source string.
+    """
     dense = "".join(device_function(c, inward) for c in conversions for inward in (True, False))
     return fp_header() + dense + "".join(g.device() for g in gathers) + "".join(g.device() for g in groups)
 
@@ -429,8 +444,14 @@ class Group:
 
 
 def compile_host(source: str, out: pathlib.Path, compiler: str = "cc", flags: Sequence[str] = ("-O2",)) -> pathlib.Path:
-    """``source`` built as a shared library ``out`` with OpenMP (for tests and standalone use; a caller
-    with its own toolchain builds :func:`host_source` itself)."""
+    """Compile host conversion C source into a shared library with OpenMP.
+
+    :param source: C source returned by :func:`host_source`.
+    :param out: Output shared library path.
+    :param compiler: C compiler executable.
+    :param flags: Additional compiler flags.
+    :return: Path to the compiled shared library.
+    """
     c_file = out.with_suffix(".c")
     c_file.write_text(source, encoding="utf-8")
     argv = [compiler, *flags, "-fopenmp", "-fPIC", "-shared", "-o", str(out), str(c_file)]
@@ -465,8 +486,16 @@ def placement(
 def to_layout(
     logical: npt.NDArray[np.generic], layout: IndexMap, sizes: Mapping[str, int], dtype: npt.DTypeLike | None = None
 ) -> npt.NDArray[np.generic]:
-    """The laid-out buffer of ``logical`` at ``dtype`` (default: its own), zero in dead cells: the numpy
-    form of the ``relayout_in`` kernel."""
+    """Convert a logical NumPy array into its laid-out buffer (NumPy form of ``relayout_in``).
+
+    Dead cells (padding or ragged blocks) are filled with zero.
+
+    :param logical: Row-major logical input array.
+    :param layout: Target :class:`~relayout.layout.IndexMap`.
+    :param sizes: Mapping from shape symbol names to concrete integer values.
+    :param dtype: Optional target element dtype (defaults to ``logical.dtype``).
+    :return: Laid-out array.
+    """
     index, live = placement(layout, sizes)
     out = np.zeros(live.shape, dtype=logical.dtype if dtype is None else dtype)
     out[live] = logical[tuple(axis[live] for axis in index)]
@@ -476,7 +505,14 @@ def to_layout(
 def from_layout(
     stored: npt.NDArray[np.generic], layout: IndexMap, sizes: Mapping[str, int], dtype: npt.DTypeLike | None = None
 ) -> npt.NDArray[np.generic]:
-    """The logical array ``stored`` holds at ``dtype``: the numpy form of the ``relayout_out`` kernel."""
+    """Convert a laid-out buffer back to its logical NumPy array (NumPy form of ``relayout_out``).
+
+    :param stored: Laid-out buffer.
+    :param layout: :class:`~relayout.layout.IndexMap` describing ``stored``.
+    :param sizes: Mapping from shape symbol names to concrete integer values.
+    :param dtype: Optional target element dtype (defaults to ``stored.dtype``).
+    :return: Logical row-major array.
+    """
     index, live = placement(layout, sizes)
     shape = tuple(eval_index(extent, sizes, "shape") for extent in layout.shape)
     out = np.zeros(shape, dtype=stored.dtype if dtype is None else dtype)

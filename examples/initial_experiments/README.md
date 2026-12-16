@@ -6,7 +6,7 @@ Standalone drivers for the first experimental slice, plus `icon_halo_exchange.py
 (no CLI, no JSON) with the single-rank reference and the ownership-to-peer derivation the
 communication experiments build on. Each driver prints a Markdown summary and writes JSON
 with the raw repetitions; driver JSON records carry `"kind": "measured"` or `"kind": "fitted"`.
-The analysis and measurement protocol are in [docs/initial_experiments.md](../../docs/initial_experiments.md).
+The analysis and measurement protocol are in [docs/mpi_cost_models.rst](../../docs/mpi_cost_models.rst).
 
 ## OMEN: transpose before communication
 
@@ -50,7 +50,7 @@ mpirun -n 2 python examples/initial_experiments/icon_cell_exchange.py --out icon
 
 A synthetic three-cell-neighbor exchange plus consuming stencil in three physical layouts, with equal message
 entries and wire bytes. It is a control, not an ICON application result (sources in
-[docs/icon_halo_stencil.md](../../docs/icon_halo_stencil.md)).
+[docs/corpus.rst](../../docs/corpus.rst)).
 
 ## Tests
 

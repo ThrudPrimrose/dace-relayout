@@ -8,8 +8,8 @@ That isolates owned/halo packing and indirect access. The global cell identifier
 ``(block, lane)`` identifier ``block * nproma + lane``; no partial final block is padded into the mesh.
 
 Pattern source (ICON ``release-2026.10-public``): the grid domain carries three-entry cell connectivity,
-and three-dimensional fields are synchronized through exchange routines. See
-``docs/icon_halo_stencil.md`` for exact revisioned URLs and the deliberately smaller control equation.
+and three-dimensional fields are synchronized through exchange routines. See ``docs/corpus.rst`` for
+references and the control equation.
 """
 
 from dataclasses import dataclass

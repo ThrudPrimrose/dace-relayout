@@ -11,7 +11,7 @@ Run, for example:
 
     mpirun -n 2 python examples/initial_experiments/icon_cell_exchange.py --out icon_cell_exchange.json
 
-Provenance is recorded in ``docs/icon_halo_stencil.md``. The periodic degree-three graph is only a deterministic synthetic
+Provenance is recorded in ``docs/corpus.rst``. The periodic degree-three graph is only a deterministic synthetic
 fixture; replaying an ICON grid requires replacing its connectivity, not changing the exchange implementation.
 """
 

@@ -39,6 +39,7 @@ mpi = ["mpi4py>=4.1.2"]
 [dependency-groups]
 # scipy: the rank correlations of examples/initial_experiments/mpi_cost_models.py.
 dev = ["pytest", "pytest-timeout", "ruff", "pre-commit", "mypy", "pyright[nodejs]", "scipy"]
+docs = ["sphinx>=7", "sphinx-rtd-theme", "sphinx-autodoc-typehints"]
 # The Fortran kernels: dace-fortran builds its nanobind bridge on first use but lists nanobind only in its
 # testing group.
 fortran = ["dace-fortran", "nanobind"]

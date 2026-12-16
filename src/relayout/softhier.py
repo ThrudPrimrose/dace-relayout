@@ -29,10 +29,14 @@ DEFAULT_BLOCK = 1024
 
 
 def block_cyclic(extents: Sequence[int], axis: int, block: int, nodes: int) -> placement.Placement:
-    """A per-dimension block-cyclic placement over ``nodes`` shares along ``axis``.
+    """Build a per-dimension block-cyclic placement over ``nodes`` shares along ``axis``.
 
-    ``extents`` are the physical buffer's extents, outermost first. The axis is the one handed
-    to the node map; every other axis stays local and whole.
+    :param extents: Physical buffer extents, outermost first.
+    :param axis: Physical axis distributed across HBM nodes (all other axes stay local).
+    :param block: Block size in elements along ``axis``.
+    :param nodes: Number of HBM nodes.
+    :return: DaCe :class:`~dace.placement.Placement` descriptor.
+    :raises ValueError: If ``axis`` is out of bounds or ``block``/``nodes`` are non-positive.
     """
     if not 0 <= axis < len(extents):
         raise ValueError(f"axis {axis} is outside the {len(extents)} physical dimensions")
@@ -60,10 +64,14 @@ def node_lambda(axis: int, block: int, nodes: int, ndim: int) -> Callable[..., i
 
 
 def placement_for(index_map: IndexMap, axis: int, block: int = DEFAULT_BLOCK, nodes: int = 4) -> placement.Placement:
-    """The SoftHier placement of a laid-out array: block-cyclic over its physical ``axis``.
+    """Build a static block-cyclic SoftHier HBM placement for a laid-out array.
 
-    The physical extents come from :meth:`IndexMap.extents`; a non-constant extent is refused,
-    because a block boundary that moves at runtime is not a static placement.
+    :param index_map: Physical :class:`~relayout.layout.IndexMap` with constant extents.
+    :param axis: Physical axis distributed across HBM nodes.
+    :param block: Block size in elements (defaults to :data:`DEFAULT_BLOCK`).
+    :param nodes: Number of HBM nodes.
+    :return: DaCe :class:`~dace.placement.Placement` descriptor.
+    :raises ValueError: If any physical extent in ``index_map`` is symbolic.
     """
     extents: list[int] = []
     for extent in index_map.extents():

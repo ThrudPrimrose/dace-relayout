@@ -17,7 +17,11 @@ __all__ = ["contracted_axes", "einsum_operand", "flips_transpose", "inverse", "t
 
 
 def inverse(perm: Sequence[int]) -> tuple[int, ...]:
-    """The permutation undoing ``perm``: ``inverse(perm)[perm[k]] == k``."""
+    """Return the inverse permutation satisfying ``inverse(perm)[perm[k]] == k``.
+
+    :param perm: Axis permutation.
+    :return: Inverse permutation.
+    """
     out = [0] * len(perm)
     for k, axis in enumerate(perm):
         out[axis] = k
@@ -25,27 +29,47 @@ def inverse(perm: Sequence[int]) -> tuple[int, ...]:
 
 
 def transpose_axes(axes: Sequence[int], perm: Sequence[int]) -> tuple[int, ...]:
-    """``transpose(X, axes)`` as a transpose of ``S = transpose(X, perm)``."""
+    """Rewrite ``transpose(X, axes)`` as a transpose of ``S = transpose(X, perm)``.
+
+    :param axes: Logical transpose axes.
+    :param perm: Stored layout permutation of ``X``.
+    :return: Composed transpose axes on ``S``.
+    """
     back = inverse(perm)
     return tuple(back[axis] for axis in axes)
 
 
 def einsum_operand(subscripts: str, perm: Sequence[int]) -> str:
-    """An einsum operand's subscripts (one letter per axis of ``X``) for ``S``."""
+    """Permute an einsum operand's subscript string to match ``S = transpose(X, perm)``.
+
+    :param subscripts: Logical subscript string (one letter per axis of ``X``).
+    :param perm: Stored layout permutation of ``X``.
+    :return: Reordered subscript string for ``S``.
+    :raises ValueError: If ``len(subscripts) != len(perm)``.
+    """
     if len(subscripts) != len(perm):
         raise ValueError(f"einsum operand {subscripts!r} has {len(subscripts)} axes, the layout {len(perm)}")
     return "".join(subscripts[axis] for axis in perm)
 
 
 def contracted_axes(axes: Sequence[int], perm: Sequence[int]) -> tuple[int, ...]:
-    """Axes of ``X`` a contraction or a reduction names, as axes of ``S``."""
+    """Map logical contraction or reduction axes of ``X`` to axes of ``S = transpose(X, perm)``.
+
+    :param axes: Logical axis indices.
+    :param perm: Stored layout permutation of ``X``.
+    :return: Corresponding axis indices on ``S``.
+    """
     back = inverse(perm)
     return tuple(back[axis] for axis in axes)
 
 
 def flips_transpose(perm: Sequence[int]) -> bool:
-    """Whether a 2-D BLAS operand stored as ``perm`` flips its transpose flag: ``(1, 0)`` does, the
-    identity does not, and anything else is not a 2-D layout a flag expresses."""
+    """Return whether a 2-D BLAS operand permutation flips its transpose flag.
+
+    :param perm: 2-D layout permutation (``(0, 1)`` or ``(1, 0)``).
+    :return: ``True`` for ``(1, 0)``, ``False`` for ``(0, 1)``.
+    :raises ValueError: If ``perm`` is not a 2-D permutation.
+    """
     if tuple(perm) not in ((0, 1), (1, 0)):
         raise ValueError(f"a BLAS operand's layout must be a 2-D permutation, not {tuple(perm)}")
     return tuple(perm) == (1, 0)
