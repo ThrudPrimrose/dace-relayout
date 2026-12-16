@@ -3,7 +3,8 @@
 """``cast``: an array of a Python function in another element type, the Python counterpart of the SDFG cast a
 caller injects into :mod:`relayout.passes.sdfg.apply_requests`. A local is cast in place at its definition; an
 argument keeps its array for the caller, and the function works on a local ``<name>_<element>`` converted in at
-the entry and out at the exit (numpy casts on each assignment).
+the entry and out at the exit (numpy casts on each assignment), unless the caller passes it cast
+(``convert=False``).
 """
 
 import ast
@@ -51,10 +52,16 @@ def cast_element(element: str | None, precision: Precision) -> str | None:
 
 
 def cast_array(
-    tree: ast.Module, name: str, precision: Precision, arrays: Mapping[str, Array], function: str | None = None
+    tree: ast.Module,
+    name: str,
+    precision: Precision,
+    arrays: Mapping[str, Array],
+    function: str | None = None,
+    convert: bool = True,
 ) -> str:
     """Array ``name`` of ``tree``'s function (shape and element type in ``arrays``) in the element type of
-    ``precision``; returns the name the function now works on."""
+    ``precision``; returns the name the function now works on. An argument with ``convert`` False arrives cast
+    from the caller and stays as it is."""
     spec = arrays.get(name)
     target = None if spec is None else cast_element(spec.element, precision)
     if target is None or spec is None:
@@ -62,6 +69,8 @@ def cast_array(
     if spec.element == target:
         return name
     func = kernel(tree, function)
+    if not convert and name in arguments(func):
+        return name
     ensure_numpy(tree)
     dtype = f"np.{target}"
     if name not in arguments(func):

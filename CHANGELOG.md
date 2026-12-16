@@ -2,6 +2,11 @@
 
 # Changelog
 
+## Unreleased
+
+- Python requests honour `resident` (no conversion), `keep_layout` (a called function gets a row-major copy in
+  the original element type) and `schedule_cleanup`, as SDFG requests do.
+
 ## 0.5.0 (2026-12-15)
 
 - Allow `keep_layout` together with precision casts; zip arguments through one state; read bf16/fp8 widths from
