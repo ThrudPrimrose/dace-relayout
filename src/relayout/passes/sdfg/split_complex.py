@@ -8,7 +8,8 @@ real arithmetic on the parts (:func:`~relayout.passes.sdfg.complex_arithmetic.lo
 pass types each real operation on its own. ``compute="complex"`` keeps the complex arithmetic: a read builds
 the complex value of the array's type from its parts, a write stores its parts, so a cast of the parts
 changes storage only. Every complex array a copy or an MPI exchange connects must be split in the same
-call, as both ends of a copy change type together; a copy runs once per part, an MPI exchange once per part.
+call, as both ends of a copy change type together; a copy runs once per part, an MPI exchange once per part, and
+a complex matrix product becomes four real ones (:mod:`~relayout.passes.sdfg.complex_gemm`).
 """
 
 import copy
@@ -25,6 +26,7 @@ from dace.sdfg.state import SDFGState
 
 from relayout.passes.sdfg.common import LayoutError, is_read, is_written, remove_path_edge
 from relayout.passes.sdfg.complex_arithmetic import lower_complex, part_name
+from relayout.passes.sdfg.complex_gemm import is_complex_gemm, split_gemm
 
 __all__ = ["complex_arrays", "split_complex", "with_copies"]
 
@@ -79,7 +81,8 @@ def split_complex(
     (see the module). An argument keeps its descriptor and converts
     into the parts at the start and back at the end. Refused: a split array in a nested SDFG, on an
     interstate edge, or copied to or from a complex array not split with it; a tasklet that is not Python or
-    takes a range of it; a reduction other than a sum; a library node other than an MPI exchange."""
+    takes a range of it; a reduction other than a sum; a library node other than an MPI exchange or a
+    matrix product."""
     if compute not in COMPUTE:
         raise LayoutError(f"split computes {compute!r}; choose one of {list(COMPUTE)}")
     parts = {name: tuple(pair) for name, pair in into.items()}
@@ -157,6 +160,11 @@ def check(sdfg: dace.SDFG, parts: Mapping[str, tuple[str, ...]]) -> None:
 def check_library(state: SDFGState, node: nodes.LibraryNode, parts: Mapping[str, tuple[str, ...]]) -> None:
     """A library node is split when it is an MPI exchange whose every data edge is a split array."""
     kind = type(node).__name__
+    if is_complex_gemm(node):
+        others = sorted({e.data.data for e in state.all_edges(node) if e.data.data not in parts})
+        if others:
+            raise LayoutError(f"split: matrix product {node.label!r} also reads or writes {others}; split them with it")
+        return
     if kind not in MOVING_NODES:
         raise LayoutError(f"split: library node {node.label!r} ({kind}) computes on complex values; expand it first")
     others = sorted({e.data.data for e in state.all_edges(node) if e.data.data and e.data.data not in parts})
@@ -175,6 +183,9 @@ def split_state(state: SDFGState, parts: Mapping[str, tuple[str, ...]], compute:
     twins: dict[nodes.Node, tuple[nodes.Node, nodes.Node]] = {
         node: (state.add_access(parts[node.data][0]), state.add_access(parts[node.data][1])) for node in old
     }
+    for node in [n for n in state.nodes() if is_complex_gemm(n)]:
+        if any(e.data.data in parts for e in state.all_edges(node)):
+            split_gemm(state, node, parts, twins)
     for node in [n for n in state.nodes() if isinstance(n, nodes.LibraryNode)]:
         if any(e.data.data in parts for e in state.all_edges(node)):
             twins[node] = (node, copy.deepcopy(node))
@@ -194,7 +205,7 @@ def split_state(state: SDFGState, parts: Mapping[str, tuple[str, ...]], compute:
                 remove_path_edge(state, old_edge)
     for library, (_, twin) in twins.items():
         if isinstance(library, nodes.LibraryNode):
-            for edge in [e for e in state.all_edges(library) if e.data.data not in parts]:
+            for edge in [e for e in state.all_edges(library) if e.data.is_empty()]:
                 rewire_twin(state, edge, library, twin)
     for tasklet in OrderedDict.fromkeys([*reads, *writes]):
         split_tasklet(tasklet, reads.get(tasklet, {}), writes.get(tasklet, {}), compute)
@@ -266,7 +277,7 @@ def split_tasklet(tasklet: nodes.Tasklet, reads: Mapping[str, str], writes: Mapp
     built = [
         f"{conn} = dace.{whole}({part_connector(conn, 0)}, {part_connector(conn, 1)})" for conn, whole in reads.items()
     ]
-    stored = [f"{part_connector(conn, 0)} = {conn}.real\n{part_connector(conn, 1)} = {conn}.imag" for conn in writes]
+    stored = [f"{part_connector(conn, 0)} = real({conn})\n{part_connector(conn, 1)} = imag({conn})" for conn in writes]
     tasklet.code = CodeBlock("\n".join([*built, code, *stored]))
 
 
@@ -282,5 +293,5 @@ def convert(state: SDFGState, name: str, pair: tuple[str, ...], desc: data.Data,
         state.add_mapped_tasklet(f"split_out_{name}", ranges, split, build, whole, external_edges=True)
     else:
         state.add_mapped_tasklet(
-            f"split_in_{name}", ranges, whole, "r = v.real\ni = v.imag", split, external_edges=True
+            f"split_in_{name}", ranges, whole, "r = real(v)\ni = imag(v)", split, external_edges=True
         )

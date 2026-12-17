@@ -30,6 +30,8 @@ SAMPLES = {
     "format": {"action": "format", "array": "M", "to": "bsr:4"},
     "zip": {"action": "zip", "arrays": ["u", "v"], "into": "uv"},
     "unzip": {"action": "unzip", "array": "z", "into": ["re", "im"]},
+    "unzip_complex": {"action": "unzip_complex", "arrays": ["z"], "compute": "complex"},
+    "zip_complex": {"action": "zip_complex", "arrays": ["z"]},
     "block": {"action": "block", "array": "A", "digit": "i0", "factor": "2*P0", "into": ["o", "f"]},
     "unblock": {"action": "unblock", "array": "A", "digits": ["o", "f"], "factor": 2, "into": "i0"},
     "split": {"action": "split", "array": "A", "digit": "i0", "parts": "P0", "into": ["r", "l"]},

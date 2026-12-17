@@ -47,6 +47,7 @@ __all__ = [
     "Action",
     "ArrayName",
     "ArrayNames",
+    "ArraySelection",
     "ArraySpec",
     "ArrayState",
     "AxisSplit",
@@ -277,6 +278,12 @@ def check_array_names(names: Sequence[str], where: str) -> None:
     check_distinct(names, where, check_name)
 
 
+def check_array_selection(names: Sequence[str], where: str) -> None:
+    if not names:
+        raise ValueError(f"{where} must be a non-empty list of array names")
+    check_distinct(names, where, check_name)
+
+
 def check_digit_names(names: Sequence[str], where: str) -> None:
     if not names:
         raise ValueError(f"{where} must be a non-empty list of digit names")
@@ -305,6 +312,8 @@ def check_index_exprs(texts: Sequence[str], where: str) -> None:
 ArrayName = Annotated[str, Field(min_length=1)]
 #: Two or more distinct array names.
 ArrayNames = Annotated[tuple[str, ...], checked(check_array_names)]
+#: Distinct array names, one or more: the arrays an operation acts on each alone.
+ArraySelection = Annotated[tuple[str, ...], checked(check_array_selection)]
 #: A digit's name: an identifier other than the grid and rank symbols.
 DigitName = Annotated[str, checked(check_digit_name)]
 #: Distinct digit names (a permutation, the digits a shuffle renumbers).
@@ -1015,7 +1024,7 @@ class UnzipComplex(Operation):
 
     action: ClassVar[Action] = Action.UNZIP_COMPLEX
     lowers: ClassVar[bool] = False
-    arrays: ArrayNames | None = None
+    arrays: ArraySelection | None = None
     compute: ComplexCompute = ComplexCompute.REAL
 
     def chosen(self, state: "State") -> list[str]:
@@ -1042,7 +1051,7 @@ class ZipComplex(Operation):
 
     action: ClassVar[Action] = Action.ZIP_COMPLEX
     lowers: ClassVar[bool] = False
-    arrays: ArrayNames | None = None
+    arrays: ArraySelection | None = None
 
     def chosen(self, state: "State") -> list[str]:
         """The complex arrays this operation makes."""

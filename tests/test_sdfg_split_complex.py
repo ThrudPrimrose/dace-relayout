@@ -148,3 +148,23 @@ def test_real_arithmetic_on_the_parts_computes_the_complex_result(code: str) -> 
 def test_a_complex_value_reaching_an_unknown_call_is_refused() -> None:
     with pytest.raises(LayoutError, match="no real form"):
         lower_complex("out = exp(a)", ["a"], ["out"])
+
+
+@dace.program
+def chained_products(A: dace.complex128[N, N], B: dace.complex128[N, N], C: dace.complex128[N, N]) -> None:
+    C[:] = (A @ B) @ A
+
+
+@pytest.mark.parametrize("compute", ["real", "complex"])
+def test_a_complex_matrix_product_becomes_four_real_ones(compute: str) -> None:
+    sdfg = chained_products.to_sdfg(simplify=True)
+    variant(sdfg, f"split_gemm_{compute}")
+    apply_requests(sdfg, parse_requests({"operations": unzip_all(compute)}))
+    products = [n for n, _ in sdfg.all_nodes_recursive() if type(n).__name__ == "MatMul"]
+    assert len(products) == 8
+    inside = [s for s in sdfg.states() if not s.label.startswith(("split_in_", "split_out_"))]
+    assert all(sdfg.arrays[e.data.data].dtype == dace.float64 for s in inside for e in s.edges() if e.data.data)
+    a, b = draw((4, 4), np.complex128, 8), draw((4, 4), np.complex128, 9)
+    c = np.zeros((4, 4), np.complex128)
+    sdfg(A=a, B=b, C=c, N=4)
+    np.testing.assert_allclose(c, (a @ b) @ a)
