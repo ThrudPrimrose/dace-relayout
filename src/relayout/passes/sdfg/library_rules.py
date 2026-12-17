@@ -13,6 +13,7 @@ from dace.libraries.blas.nodes.einsum import Einsum
 from dace.libraries.blas.nodes.gemm import Gemm
 from dace.libraries.blas.nodes.matmul import MatMul
 from dace.libraries.linalg import TensorDot, TensorTranspose
+from dace.libraries.standard.nodes.fill import FillLibraryNode
 from dace.libraries.comm.nodes.node import CommNode
 from dace.libraries.standard.nodes.reduce import Reduce
 from dace.sdfg.graph import MultiConnectorEdge
@@ -108,6 +109,17 @@ def reduce_rule(state: SDFGState, node: Reduce, connector: str, perm: tuple[int,
     node.axes = sorted(perm.index(axis) for axis in node.axes)
 
 
+def fill_rule(state: SDFGState, node: FillLibraryNode, connector: str, perm: tuple[int, ...], output: bool) -> None:
+    """A constant written over a whole array is the same in any stored order; over a part of it, the part may
+    stop being contiguous, which the node requires, so that is refused."""
+    if not output:
+        return  # the fill value: one element
+    edge = next(e for e in state.out_edges(node) if e.src_conn == connector)
+    whole = symbolic.simplify(edge.data.subset.num_elements() - state.sdfg.arrays[edge.data.data].num_elements()) == 0
+    if not whole:
+        raise LayoutError(f"{state.label}: fill {node.label!r} writes part of a permuted array, maybe not contiguous")
+
+
 #: Library node type -> how it takes an operand (by connector) stored permuted.
 LIBRARY_RULES: dict[type, Callable[[SDFGState, Any, str, tuple[int, ...], bool], None]] = {
     Gemm: blas_rule,
@@ -116,6 +128,7 @@ LIBRARY_RULES: dict[type, Callable[[SDFGState, Any, str, tuple[int, ...], bool],
     TensorTranspose: tensor_transpose_rule,
     TensorDot: tensor_dot_rule,
     Reduce: reduce_rule,
+    FillLibraryNode: fill_rule,
 }
 if EXTENDED:  # Syrk and Symm exist only in dace-extended, so spcl's dace has no such node to lay out
     from relayout.passes.sdfg.symmetric_rules import SYMMETRIC_RULES

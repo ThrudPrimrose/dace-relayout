@@ -14,6 +14,7 @@ from tests.conftest import LAYOUT_CASES, variant
 from dace import nodes
 from dace.frontend.python.parser import DaceProgram
 from dace.libraries.blas.nodes.matmul import MatMul
+from dace.libraries.standard.nodes.fill import FillLibraryNode
 
 from relayout.passes.sdfg.common import LayoutError
 
@@ -399,3 +400,36 @@ def test_an_opaque_array_beside_the_laid_out_one_is_left_alone() -> None:
     b = np.zeros((3, 8))
     sdfg(A=a, B=b, N=3, M=8)
     np.testing.assert_allclose(b, reference(a))
+
+
+def fill_then_add(name: str, part: str) -> dace.SDFG:
+    """``A[part] = 0`` by a fill library node, then ``B = A + 1``; ``A`` is a ``[4, 6]`` transient."""
+    sdfg = dace.SDFG(name)
+    sdfg.add_array("A", [4, 6], dace.float64, transient=True)
+    sdfg.add_array("B", [4, 6], dace.float64)
+    state = sdfg.add_state()
+    fill = FillLibraryNode("fill_A", value=0)
+    state.add_node(fill)
+    a = state.add_access("A")
+    state.add_edge(fill, FillLibraryNode.OUTPUT_CONNECTOR_NAME, a, None, dace.Memlet(f"A[{part}]"))
+    state.add_mapped_tasklet(
+        "add", {"i": "0:4", "j": "0:6"}, {"x": dace.Memlet("A[i, j]")}, "y = x + 1", {"y": dace.Memlet("B[i, j]")},
+        input_nodes={"A": a}, external_edges=True,
+    )  # fmt: skip
+    return sdfg
+
+
+def test_a_fill_of_the_whole_array_follows_its_permutation() -> None:
+    sdfg = fill_then_add("fill_whole", "0:4, 0:6")
+    apply_requests(sdfg, parse_requests({"operations": [{"action": "permute", "array": "A", "order": ["i1", "i0"]}]}))
+    b = np.full((4, 6), 7.0)
+    sdfg(B=b)
+    np.testing.assert_array_equal(b, np.ones((4, 6)))
+
+
+def test_a_fill_of_part_of_a_permuted_array_is_refused() -> None:
+    sdfg = fill_then_add("fill_part", "0:2, 0:6")
+    with pytest.raises(LayoutError, match="writes part of a permuted array"):
+        apply_requests(
+            sdfg, parse_requests({"operations": [{"action": "permute", "array": "A", "order": ["i1", "i0"]}]})
+        )
