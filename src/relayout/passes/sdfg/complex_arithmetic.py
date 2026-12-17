@@ -84,8 +84,8 @@ class Lowering:
 
     def statement(self, node: ast.stmt) -> None:
         if isinstance(node, ast.AugAssign):
-            target = ast.Name(node.target.id) if isinstance(node.target, ast.Name) else node.target
-            node = ast.Assign([node.target], ast.BinOp(target, node.op, node.value), lineno=0)
+            read = ast.Name(node.target.id) if isinstance(node.target, ast.Name) else node.target
+            node = ast.Assign([node.target], ast.BinOp(read, node.op, node.value), lineno=0)
         if not isinstance(node, ast.Assign) or len(node.targets) != 1 or not isinstance(node.targets[0], ast.Name):
             if self.touches(node):
                 raise LayoutError(f"a complex value reaches {ast.unparse(node)!r}, which is no assignment to a name")
@@ -186,7 +186,7 @@ class Lowering:
             if value.im is None:
                 return Pair(ast.Call(ast.Name("abs"), [value.re or zero()], []), None)
             square = binary(binary(value.re, ast.Mult(), value.re), ast.Add(), binary(value.im, ast.Mult(), value.im))
-            return Pair(ast.Call(ast.Name("sqrt"), [square], []), None)
+            return Pair(ast.Call(ast.Name("sqrt"), [square or zero()], []), None)
         arguments = [self.expression(a) for a in node.args]
         if any(a.im is not None for a in arguments):
             raise LayoutError(f"no real form of the complex call {ast.unparse(node)!r}")
@@ -207,12 +207,15 @@ def lower_complex(code: str, inputs: Collection[str], outputs: Collection[str]) 
 BUILDERS = frozenset({"dace.complex64", "dace.complex128"})
 
 
-@dataclass(frozen=True, slots=True)
-class Part:
-    """Part ``k`` (0 real, 1 imaginary) of the complex name ``name``, as an atom of a real expression tree."""
+class Part(ast.expr):
+    """Part ``k`` (0 real, 1 imaginary) of the complex name ``name``: a leaf of a real expression tree."""
 
-    name: str
-    k: int
+    _fields = ("name", "k")
+
+    def __init__(self, name: str, k: int) -> None:
+        super().__init__()
+        self.name = name
+        self.k = k
 
 
 class Raising:
@@ -230,7 +233,7 @@ class Raising:
         class Expand(ast.NodeTransformer):
             def visit_Name(inner, name: ast.Name) -> ast.AST:  # noqa: N805
                 if name.id in self.parts:
-                    return ast.Constant(self.parts[name.id])
+                    return self.parts[name.id]
                 if name.id in self.locals:
                     return self.locals[name.id]
                 return name
@@ -348,18 +351,18 @@ def call_name(node: ast.expr) -> str:
 
 
 def is_zero(node: ast.expr) -> bool:
-    return isinstance(node, ast.Constant) and not isinstance(node.value, Part) and node.value == 0
+    return isinstance(node, ast.Constant) and node.value == 0
 
 
 def atom(node: ast.expr, k: int) -> str | None:
     """The complex name whose part ``k`` ``node`` is, else None."""
-    if isinstance(node, ast.Constant) and isinstance(node.value, Part) and node.value.k == k:
-        return node.value.name
+    if isinstance(node, Part) and node.k == k:
+        return node.name
     return None
 
 
 def has_part(node: ast.expr) -> bool:
-    return any(isinstance(n, ast.Constant) and isinstance(n.value, Part) for n in ast.walk(node))
+    return any(isinstance(n, Part) for n in ast.walk(node))
 
 
 def negated(node: ast.expr) -> ast.expr:
@@ -383,10 +386,10 @@ def with_parts(node: ast.expr) -> ast.expr:
     """A matched expression with its remaining :class:`Part` leaves read through ``real`` and ``imag``."""
 
     class Read(ast.NodeTransformer):
-        def visit_Constant(self, constant: ast.Constant) -> ast.AST:
-            if isinstance(constant.value, Part):
-                return ast.Call(ast.Name(("real", "imag")[constant.value.k]), [ast.Name(constant.value.name)], [])
-            return constant
+        def generic_visit(self, node: ast.AST) -> ast.AST:
+            if isinstance(node, Part):
+                return ast.Call(ast.Name(("real", "imag")[node.k]), [ast.Name(node.name)], [])
+            return super().generic_visit(node)
 
     result: ast.expr = Read().visit(node)
     return result
@@ -408,11 +411,12 @@ def raise_complex(code: str, real_outputs: Collection[str] = ()) -> str:
         ):
             return code
         target, value = statement.targets[0].id, statement.value
-        call = ast.unparse(value.func) if isinstance(value, ast.Call) else ""
-        if call in ("real", "imag") and len(value.args) == 1 and isinstance(value.args[0], ast.Name):
-            raising.parts[target] = Part(value.args[0].id, 0 if call == "real" else 1)
-        elif call in BUILDERS and len(value.args) == 2:
-            re, im = (raising.tree(a) for a in value.args)
+        call = call_name(value)
+        arguments = value.args if isinstance(value, ast.Call) else []
+        if call in ("real", "imag") and len(arguments) == 1 and isinstance(arguments[0], ast.Name):
+            raising.parts[target] = Part(arguments[0].id, 0 if call == "real" else 1)
+        elif isinstance(value, ast.Call) and call in BUILDERS and len(arguments) == 2:
+            re, im = (raising.tree(a) for a in arguments)
             matched = raising.match(re, im)
             if matched is None:
                 return code
@@ -423,5 +427,5 @@ def raise_complex(code: str, real_outputs: Collection[str] = ()) -> str:
             raising.locals[target] = raising.tree(value)
     if not any(call_name(value) in BUILDERS for _, value in outputs):
         return code
-    body = [ast.Assign([ast.Name(target, ast.Store())], value, lineno=0) for target, value in outputs]
+    body: list[ast.stmt] = [ast.Assign([ast.Name(target, ast.Store())], value, lineno=0) for target, value in outputs]
     return ast.unparse(ast.fix_missing_locations(ast.Module(body, type_ignores=[])))

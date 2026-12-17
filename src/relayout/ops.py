@@ -1067,7 +1067,8 @@ class ZipComplex(Operation):
         for name in self.chosen(state):
             re, im = (state.untouched(part, self) for part in complex_parts(name))
             elements = {re.element_type, im.element_type}
-            if len(elements) != 1 or next(iter(elements)) not in COMPLEX_OF:
+            part = next(iter(elements))
+            if len(elements) != 1 or part is None or part not in COMPLEX_OF:
                 raise ValueError(
                     f"{state.where}: zip_complex of {name!r} needs both parts float64 or both float32, "
                     f"not {sorted(str(e) for e in elements)}"
@@ -1075,9 +1076,7 @@ class ZipComplex(Operation):
             if re.digits.ndim != im.digits.ndim or re.location != im.location:
                 raise ValueError(f"{state.where}: the parts of {name!r} differ in shape or placement")
             state.fresh(name)
-            spec = ArraySpec(
-                name, re.digits.ndim, members=("re", "im"), native=True, element=COMPLEX_OF[elements.pop()]
-            )
+            spec = ArraySpec(name, re.digits.ndim, members=("re", "im"), native=True, element=COMPLEX_OF[part])
             whole = ArrayState(spec, state.grid, state.where)
             whole.location = re.location
             for part in complex_parts(name):

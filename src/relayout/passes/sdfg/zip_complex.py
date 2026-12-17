@@ -20,7 +20,6 @@ from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 
 import dace
-import networkx
 from dace import data, nodes
 from dace.properties import CodeBlock
 from dace.sdfg import propagation
@@ -137,7 +136,7 @@ def gather_part_writers(state: SDFGState, by_part: Mapping[str, tuple[str, int]]
                     break
             if fused:
                 break
-    groups: dict[tuple, dict[int, nodes.Tasklet]] = {}
+    groups: dict[tuple[object, ...], dict[int, nodes.Tasklet]] = {}
     for writer in part_writers(state, by_part):
         for edge in state.out_edges(writer):
             leaf = state.memlet_path(edge)[-1]
@@ -165,8 +164,8 @@ def merge_tasklets(state: SDFGState, keep: nodes.Tasklet, other: nodes.Tasklet) 
     clash, its edges moved, its code appended."""
     if (
         state.entry_node(keep) is not state.entry_node(other)
-        or networkx.has_path(state.nx, other, keep)
-        or networkx.has_path(state.nx, keep, other)
+        or keep in set(state.bfs_nodes(other))
+        or other in set(state.bfs_nodes(keep))
     ):
         raise LayoutError(
             f"zip: tasklets {keep.label!r} and {other.label!r} write one element's parts but depend on each other"
@@ -212,7 +211,7 @@ def zip_state(state: SDFGState, by_part: Mapping[str, tuple[str, int]]) -> None:
             for node in re_nodes[k : k + 1] + im_nodes[k : k + 1]:
                 joined[node] = whole
     joined.update(twin_exchanges(state, by_part))
-    leaves: OrderedDict[tuple, dict[int, MultiConnectorEdge[dace.Memlet]]] = OrderedDict()
+    leaves: OrderedDict[tuple[object, ...], dict[int, MultiConnectorEdge[dace.Memlet]]] = OrderedDict()
     old_edges = []
     for node in [n for n in joined if isinstance(n, nodes.AccessNode)]:
         for edge in list(state.out_edges(node)) + list(state.in_edges(node)):
@@ -258,8 +257,8 @@ def ordering(state: SDFGState, edge: MultiConnectorEdge[dace.Memlet], joined: Ma
 def twin_exchanges(state: SDFGState, by_part: Mapping[str, tuple[str, int]]) -> dict[nodes.Node, nodes.Node]:
     """Each MPI node moving imaginary parts mapped to its twin moving the real parts (same type, label and
     connectors, the same arrays' other parts), so their paths join at the twin."""
-    real: dict[tuple, nodes.Node] = {}
-    imaginary: dict[tuple, nodes.Node] = {}
+    real: dict[tuple[object, ...], nodes.Node] = {}
+    imaginary: dict[tuple[object, ...], nodes.Node] = {}
     for node in state.nodes():
         if not isinstance(node, nodes.LibraryNode) or type(node).__name__ not in MOVING_NODES:
             continue
@@ -291,7 +290,7 @@ def leaf_key(
     leaf: MultiConnectorEdge[dace.Memlet],
     by_part: Mapping[str, tuple[str, int]],
     joined: Mapping[nodes.Node, nodes.Node],
-) -> tuple[tuple, int]:
+) -> tuple[tuple[object, ...], int]:
     """What a leaf's path joins on (its ends, scopes and subsets with the parts named by their complex
     array) and which part it carries."""
     path = state.memlet_path(leaf)
@@ -401,4 +400,4 @@ def connector_type(state: SDFGState, tasklet: nodes.Tasklet, conn: str, output: 
     edges = state.out_edges_by_connector(tasklet, conn) if output else state.in_edges_by_connector(tasklet, conn)
     edge = next(iter(edges))
     desc: data.Data = state.sdfg.arrays[edge.data.data]
-    return desc.dtype.to_string()
+    return str(desc.dtype.to_string())

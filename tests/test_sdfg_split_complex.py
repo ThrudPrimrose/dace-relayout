@@ -70,7 +70,7 @@ def test_split_arrays_compute_what_the_complex_program_computes(
     assert working == {}
     assert sdfg.arrays["A_re"].dtype == {np.complex128: dace.float64, np.complex64: dace.float32}[dtype]
     a, b = draw((5, 5), dtype, 1), draw((5, 5), dtype, 2)
-    c = np.zeros((5, 5), dtype)
+    c: np.ndarray = np.zeros((5, 5), dtype)
     sdfg(A=a, B=b, C=c, N=5)
     np.testing.assert_allclose(c, a * b.T + 2.0, rtol=tolerance)
 
