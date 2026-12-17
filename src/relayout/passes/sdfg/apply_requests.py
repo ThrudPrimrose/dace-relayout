@@ -37,6 +37,13 @@ __all__ = ["SdfgCast", "apply_requests"]
 type SdfgCast = Callable[[dace.SDFG, str, Precision, bool], str]
 
 
+def element(dtype: dace.typeclass) -> str | None:
+    """The numpy name of ``dtype``; None for an opaque C type (e.g. ``MPI_Request``), which has none."""
+    if isinstance(dtype, dace.dtypes.opaque):
+        return None
+    return np.dtype(dtype.as_numpy_dtype()).name
+
+
 def apply_requests(
     sdfg: dace.SDFG, requests: Requests, convert: bool = True, *, cast: SdfgCast | None = None
 ) -> dict[str, str]:
@@ -80,10 +87,7 @@ def apply_requests(
         return {n: d for n, d in sdfg.arrays.items() if isinstance(d, data.Array) and not isinstance(d, data.View)}
 
     state = requests.run(
-        [
-            ArraySpec(name, len(desc.shape), element=np.dtype(desc.dtype.as_numpy_dtype()).name)
-            for name, desc in arrays().items()
-        ]
+        [ArraySpec(name, len(desc.shape), element=element(desc.dtype)) for name, desc in arrays().items()]
     )
     working: dict[str, str] = {}
     stacked: dict[str, int] = {}  # a zipped array's field dimension, which its unzip splits along by default

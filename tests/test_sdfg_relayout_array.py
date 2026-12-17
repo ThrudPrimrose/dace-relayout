@@ -384,3 +384,18 @@ if __name__ == "__main__":
     test_a_library_node_without_a_rule_is_refused()
     for order, flipped in ((("i1", "i0", "i2"), False), (("i0", "i2", "i1"), True)):
         test_a_sliced_operand_flips_its_flag_only_when_the_layout_swaps_the_dimensions_it_spans(order, flipped)
+
+
+def test_an_opaque_array_beside_the_laid_out_one_is_left_alone() -> None:
+    """A program holding an array of an opaque C type (``MPI_Request`` in ICON's solve_nh) still lays out its
+    numeric arrays: the opaque array has no element type and no request names it."""
+    sdfg = stencil.to_sdfg(simplify=True)
+    sdfg.add_array("requests", [4], dace.dtypes.opaque("MPI_Request"), transient=True)
+    request = parse_requests({"operations": [{"action": "permute", "array": "A", "order": ["i1", "i0"]}]})
+    assert apply_requests(sdfg, request) == {"A": "laid_A"}
+    assert "requests" in sdfg.arrays
+    sdfg.remove_data("requests")
+    a = np.random.default_rng(6).standard_normal((3, 8))
+    b = np.zeros((3, 8))
+    sdfg(A=a, B=b, N=3, M=8)
+    np.testing.assert_allclose(b, reference(a))
