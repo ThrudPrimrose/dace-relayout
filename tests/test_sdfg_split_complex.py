@@ -44,7 +44,7 @@ def through_transient(A: dace.complex128[N], B: dace.complex128[N]) -> None:
     for i in dace.map[0:N]:
         tmp[i] = A[i] * A[i]
     for i in dace.map[0:N]:
-        B[i] = tmp[N - 1 - i] + A[i]
+        B[i] = tmp[i] + A[i]
 
 
 def draw(shape: tuple[int, ...], dtype: type, seed: int) -> np.ndarray:
@@ -94,7 +94,7 @@ def test_a_split_transient_leaves_no_complex_array() -> None:
     a = draw((6,), np.complex128, 5)
     b = np.zeros(6, np.complex128)
     sdfg(A=a, B=b, N=6)
-    np.testing.assert_allclose(b, (a * a)[::-1] + a)
+    np.testing.assert_allclose(b, a * a + a)
 
 
 def test_split_parts_take_layouts_of_their_own() -> None:

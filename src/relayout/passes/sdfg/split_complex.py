@@ -19,12 +19,14 @@ from collections.abc import Mapping, Sequence
 import dace
 from dace import data, nodes
 from dace.frontend.operations import detect_reduction_type
+from dace.libraries.comm.nodes.allreduce import Allreduce
+from dace.libraries.comm.nodes.reduce import Reduce
 from dace.properties import CodeBlock
 from dace.sdfg import propagation
 from dace.sdfg.graph import MultiConnectorEdge
 from dace.sdfg.state import SDFGState
 
-from relayout.passes.sdfg.common import LayoutError, is_read, is_written, remove_path_edge
+from relayout.passes.sdfg.common import LayoutError, data_name, is_read, is_written, remove_path_edge
 from relayout.passes.sdfg.complex_arithmetic import lower_complex, part_name
 from relayout.passes.sdfg.complex_gemm import is_complex_gemm, split_gemm
 
@@ -41,8 +43,7 @@ MOVING_NODES = frozenset(
     {"Alltoall", "Allgather", "Gather", "Scatter", "Bcast", "Send", "Recv", "Isend", "Irecv", "Reduce", "Allreduce"}
 )
 
-#: The MPI exchanges that reduce, and the reductions that act on each part alone.
-REDUCING_NODES = frozenset({"Reduce", "Allreduce"})
+#: The MPI reductions that act on each part alone.
 PART_WISE_REDUCTIONS = frozenset({"MPI_SUM"})
 
 
@@ -128,7 +129,7 @@ def check(sdfg: dace.SDFG, parts: Mapping[str, tuple[str, ...]]) -> None:
             raise LayoutError(f"split of {read}: an interstate edge reads them")
     for state in sdfg.states():
         for node in state.nodes():
-            touched = {e.data.data for e in state.all_edges(node)} & set(parts)
+            touched = {e.data.data for e in state.all_edges(node) if e.data.data is not None} & set(parts)
             if not touched or isinstance(node, (nodes.AccessNode, nodes.EntryNode, nodes.ExitNode)):
                 continue
             if isinstance(node, nodes.NestedSDFG):
@@ -161,7 +162,7 @@ def check_library(state: SDFGState, node: nodes.LibraryNode, parts: Mapping[str,
     """A library node is split when it is an MPI exchange whose every data edge is a split array."""
     kind = type(node).__name__
     if is_complex_gemm(node):
-        others = sorted({e.data.data for e in state.all_edges(node) if e.data.data not in parts})
+        others = sorted({data_name(e.data) for e in state.all_edges(node) if not e.data.is_empty()} - set(parts))
         if others:
             raise LayoutError(f"split: matrix product {node.label!r} also reads or writes {others}; split them with it")
         return
@@ -170,7 +171,7 @@ def check_library(state: SDFGState, node: nodes.LibraryNode, parts: Mapping[str,
     others = sorted({e.data.data for e in state.all_edges(node) if e.data.data and e.data.data not in parts})
     if others:
         raise LayoutError(f"split: MPI node {node.label!r} also moves {others}; split them with it")
-    if kind in REDUCING_NODES and node.op not in PART_WISE_REDUCTIONS:
+    if isinstance(node, (Allreduce, Reduce)) and node.op not in PART_WISE_REDUCTIONS:
         raise LayoutError(f"split: MPI node {node.label!r} reduces with {node.op}, which mixes the parts")
 
 
@@ -230,7 +231,7 @@ def rebuild(
     scopes = [e.dst for e in path[:-1]]
     for k in range(2):
         memlet = copy.deepcopy(leaf.data)
-        memlet.data = parts[memlet.data][k]
+        memlet.data = parts[data_name(memlet)][k]
         src_conn, dst_conn = path[0].src_conn, path[-1].dst_conn
         if isinstance(src, nodes.Tasklet):
             writes.setdefault(src, {})[src_conn] = whole

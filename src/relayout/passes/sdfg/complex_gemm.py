@@ -14,7 +14,7 @@ from dace import nodes, subsets
 from dace.libraries.blas.nodes.matmul import MatMul
 from dace.sdfg.state import SDFGState
 
-from relayout.passes.sdfg.common import LayoutError, as_range
+from relayout.passes.sdfg.common import LayoutError, as_range, data_name
 
 __all__ = ["is_complex_gemm", "merge_gemms", "split_gemm"]
 
@@ -49,7 +49,7 @@ def split_gemm(
     if result.wcr is not None:
         raise LayoutError(f"split: {node.label!r} accumulates its product; only an assignment splits")
     sizes = [size for size in as_range(result.subset).size() if size != 1]
-    component = sdfg.arrays[parts[result.data][0]].dtype
+    component = sdfg.arrays[parts[data_name(result)][0]].dtype
     products: list[list[nodes.AccessNode]] = []
     for c, terms in enumerate(PRODUCTS):
         products.append([])
@@ -59,15 +59,20 @@ def split_gemm(
             state.add_node(product)
             for conn, edge, k in (("_a", ins["_a"], a), ("_b", ins["_b"], b)):
                 memlet = copy.deepcopy(edge.data)
-                memlet.data = parts[edge.data.data][k]
+                memlet.data = parts[data_name(edge.data)][k]
                 state.add_edge(twins[edge.src][k], None, product, conn, memlet)
             access = state.add_access(name)
             state.add_edge(product, "_c", access, None, dace.Memlet.from_array(name, desc))
             products[c].append(access)
-    combine(state, node.label, products, result, parts[result.data], twins[outs[0].dst])
+    combine(state, node.label, products, result, parts[data_name(result)], twins[outs[0].dst])
     for edge in edges:
         state.remove_edge(edge)
     state.remove_node(node)
+
+
+def access(node: nodes.Node) -> nodes.AccessNode:
+    assert isinstance(node, nodes.AccessNode), f"{node} is a split array's access node"
+    return node
 
 
 def combine(
@@ -107,7 +112,7 @@ def combine(
         outputs,
         external_edges=True,
         input_nodes={access.data: access for accesses in products for access in accesses},
-        output_nodes={into[c]: targets[c] for c in range(2)},
+        output_nodes={into[c]: access(targets[c]) for c in range(2)},
     )
 
 
@@ -138,17 +143,17 @@ def gemm_group(
         if len(writers) != 1 or not isinstance(writers[0].src, MatMul):
             return None
         product = writers[0].src
-        operands = {e.dst_conn: e.data.data for e in state.in_edges(product)}
+        operands = {e.dst_conn: data_name(e.data) for e in state.in_edges(product) if not e.data.is_empty()}
         if set(operands) != {"_a", "_b"} or any(name not in by_part for name in operands.values()):
             return None
         pair = (by_part[operands["_a"]][1], by_part[operands["_b"]][1])
         products[pair] = product
         inputs[edge.dst_conn] = pair
     outputs = {e.src_conn: state.memlet_path(e)[-1] for e in state.out_edges(tasklet)}
-    targets = {by_part[e.data.data][1]: e.data for e in outputs.values() if e.data.data in by_part}
+    targets = {by_part[data_name(e.data)][1]: e.data for e in outputs.values() if e.data.data in by_part}
     if len(products) != 4 or set(targets) != {0, 1}:
         return None
-    by_output = {by_part[e.data.data][1]: conn for conn, e in outputs.items()}
+    by_output = {by_part[data_name(e.data)][1]: conn for conn, e in outputs.items()}
     names = {pair: conn for conn, pair in inputs.items()}
     expected = "\n".join(
         f"{by_output[c]} = {names[(a0, b0)]} {terms[1][2]} {names[(a1, b1)]}"
@@ -174,15 +179,18 @@ def replace_group(
     state.add_node(whole)
     for conn, edge in operands.items():
         memlet = copy.deepcopy(edge.data)
-        memlet.data = by_part[edge.data.data][0]
+        memlet.data = by_part[data_name(edge.data)][0]
         state.add_edge(edge.src, None, whole, conn, memlet)
     result = state.memlet_path(next(e for e in state.out_edges(tasklet) if e.data.data == targets[0].data))[-1]
     memlet = copy.deepcopy(targets[0])
-    memlet.data = by_part[targets[0].data][0]
+    memlet.data = by_part[data_name(targets[0])][0]
     memlet.subset = combined_subset(state, tasklet, targets[0])
     state.add_edge(whole, "_c", result.dst, None, memlet)
     entry = state.entry_node(tasklet)
-    doomed: list[nodes.Node] = [entry, state.exit_node(entry), tasklet, *products.values()]
+    assert entry is not None, "a combining tasklet sits in its map"
+    exit_node = state.exit_node(entry)
+    assert exit_node is not None, "a map has its exit"
+    doomed: list[nodes.Node] = [entry, exit_node, tasklet, *products.values()]
     for product in products.values():
         doomed.extend(e.dst for e in state.out_edges(product))
     for node in doomed:
@@ -194,6 +202,8 @@ def replace_group(
 
 def combined_subset(state: SDFGState, tasklet: nodes.Tasklet, point: dace.Memlet) -> subsets.Range:
     """The range the combining map writes, its outer memlet's subset."""
-    exit_node = state.exit_node(state.entry_node(tasklet))
+    entry = state.entry_node(tasklet)
+    assert entry is not None, "a combining tasklet sits in its map"
+    exit_node = state.exit_node(entry)
     outer = next(e for e in state.out_edges(exit_node) if e.data.data == point.data)
-    return copy.deepcopy(outer.data.subset)
+    return as_range(copy.deepcopy(outer.data.subset))

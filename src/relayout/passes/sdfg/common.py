@@ -243,6 +243,13 @@ def copy_through_tasklets(
         state.add_edge(tasklet, "__out", edge.dst, edge.dst_conn, outer)
 
 
+def data_name(memlet: dace.Memlet) -> str:
+    """The container ``memlet`` names; an empty memlet (an ordering edge) names none and is refused."""
+    if memlet.data is None:
+        raise LayoutError(f"{memlet} names no container")
+    return str(memlet.data)
+
+
 def remove_path_edge(state: SDFGState, edge: MultiConnectorEdge[dace.Memlet]) -> None:
     """Remove ``edge`` of a replaced memlet path, and the scope connectors it leaves unused; a code node's
     connector stays, for the new path that now uses it."""

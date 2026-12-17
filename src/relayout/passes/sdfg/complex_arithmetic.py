@@ -9,7 +9,7 @@ types one by one (FP-Arena's narrowest type holding both operands).
 """
 
 import ast
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 
 from relayout.passes.sdfg.common import LayoutError
@@ -218,6 +218,19 @@ class Part(ast.expr):
         self.k = k
 
 
+class Expand(ast.NodeTransformer):
+    """Each name read as its :class:`Part` (``parts``) or its definition (``locals``)."""
+
+    def __init__(self, parts: Mapping[str, "Part"], definitions: Mapping[str, ast.expr]) -> None:
+        self.parts = parts
+        self.definitions = definitions
+
+    def visit_Name(self, node: ast.Name) -> ast.AST:
+        if node.id in self.parts:
+            return self.parts[node.id]
+        return self.definitions.get(node.id, node)
+
+
 class Raising:
     """Real arithmetic recognized as complex: each real local expanded into an expression tree over the
     parts of the complex names (:class:`Part` leaves), and the pair of trees a builder joins matched
@@ -230,15 +243,7 @@ class Raising:
     def tree(self, node: ast.expr) -> ast.expr:
         """``node`` with every real local replaced by its definition and every part read as its :class:`Part`."""
 
-        class Expand(ast.NodeTransformer):
-            def visit_Name(inner, name: ast.Name) -> ast.AST:  # noqa: N805
-                if name.id in self.parts:
-                    return self.parts[name.id]
-                if name.id in self.locals:
-                    return self.locals[name.id]
-                return name
-
-        result: ast.expr = Expand().visit(ast.parse(ast.unparse(node), mode="eval").body)
+        result: ast.expr = Expand(self.parts, self.locals).visit(ast.parse(ast.unparse(node), mode="eval").body)
         return result
 
     def match(self, re: ast.expr | None, im: ast.expr | None) -> ast.expr | None:

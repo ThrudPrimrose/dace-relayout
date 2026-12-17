@@ -28,7 +28,7 @@ from dace.sdfg.state import SDFGState
 from dace.sdfg.utils import dfs_topological_sort
 from dace.transformation.dataflow.tasklet_fusion import TaskletFusion
 
-from relayout.passes.sdfg.common import LayoutError, copy_through_tasklets, remove_path_edge
+from relayout.passes.sdfg.common import LayoutError, copy_through_tasklets, data_name, remove_path_edge
 from relayout.passes.sdfg.complex_arithmetic import raise_complex
 from relayout.passes.sdfg.complex_gemm import merge_gemms
 from relayout.passes.sdfg.split_complex import MOVING_NODES
@@ -141,7 +141,7 @@ def gather_part_writers(state: SDFGState, by_part: Mapping[str, tuple[str, int]]
         for edge in state.out_edges(writer):
             leaf = state.memlet_path(edge)[-1]
             if leaf.data.data in by_part:
-                name, k = by_part[leaf.data.data]
+                name, k = by_part[data_name(leaf.data)]
                 key = (state.entry_node(writer), name, str(edge.data.subset))
                 groups.setdefault(key, {})[k] = writer
     for found in groups.values():
@@ -295,7 +295,7 @@ def leaf_key(
     array) and which part it carries."""
     path = state.memlet_path(leaf)
     if leaf.data.data in by_part:
-        name, k = by_part[leaf.data.data]
+        name, k = by_part[data_name(leaf.data)]
     else:  # a merged complex product's memlet, at the real part's access node
         part = next(
             e.data for e in (path[0].src, path[-1].dst) if isinstance(e, nodes.AccessNode) and e.data in by_part
@@ -306,7 +306,7 @@ def leaf_key(
         end_of(path[0].src, path[0].src_conn, joined),
         tuple(e.dst for e in path[:-1]),
         end_of(path[-1].dst, path[-1].dst_conn, joined),
-        by_part[leaf.data.data][0] if leaf.data.data in by_part else leaf.data.data,
+        by_part[data_name(leaf.data)][0] if leaf.data.data in by_part else leaf.data.data,
         str(leaf.data.subset),
         str(other) if other is not None else None,
         str(leaf.data.wcr),
@@ -333,7 +333,7 @@ def rebuild(
         raise LayoutError(f"zip: tasklet {src.label!r} writes one part of {leaf.data}; it needs both")
     memlet = copy.deepcopy(leaf.data)
     if memlet.data in by_part:
-        memlet.data = by_part[memlet.data][0]
+        memlet.data = by_part[data_name(memlet)][0]
     src_conn, dst_conn = path[0].src_conn, path[-1].dst_conn
     if isinstance(src, nodes.Tasklet):
         part_conns = {k: state.memlet_path(e)[0].src_conn for k, e in found.items()}
