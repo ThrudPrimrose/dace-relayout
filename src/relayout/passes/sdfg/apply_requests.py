@@ -41,7 +41,8 @@ def element(dtype: dace.typeclass) -> str | None:
     """The numpy name of ``dtype``; None for an opaque C type (e.g. ``MPI_Request``), which has none."""
     if isinstance(dtype, dace.dtypes.opaque):
         return None
-    return np.dtype(dtype.as_numpy_dtype()).name
+    name: str = np.dtype(dtype.as_numpy_dtype()).name
+    return name
 
 
 def apply_requests(

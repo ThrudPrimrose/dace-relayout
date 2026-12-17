@@ -115,6 +115,7 @@ def fill_rule(state: SDFGState, node: FillLibraryNode, connector: str, perm: tup
     if not output:
         return  # the fill value: one element
     edge = next(e for e in state.out_edges(node) if e.src_conn == connector)
+    assert edge.data.subset is not None, "a fill's output memlet has a subset"
     whole = symbolic.simplify(edge.data.subset.num_elements() - state.sdfg.arrays[edge.data.data].num_elements()) == 0
     if not whole:
         raise LayoutError(f"{state.label}: fill {node.label!r} writes part of a permuted array, maybe not contiguous")
