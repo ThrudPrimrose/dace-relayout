@@ -203,10 +203,12 @@ def constant(value: object) -> int | None:
         return None
 
 
-def copy_through_tasklets(state: SDFGState, name: str, needs: Callable[[dace.Memlet], bool]) -> None:
+def copy_through_tasklets(
+    state: SDFGState, name: str, needs: Callable[[dace.Memlet], bool], other_ok: Callable[[str], bool] = bool
+) -> None:
     """Each copy between ``name`` and another container (its memlet named after either end) whose memlet
-    ``needs`` it goes through a tasklet ``__out = __inp``, which a rewrite of tasklet accesses
-    (:func:`select_part`, :func:`member_access`) can then rewrite."""
+    ``needs`` it and whose other container ``other_ok`` accepts goes through a tasklet ``__out = __inp``, which
+    a rewrite of tasklet accesses (:func:`select_part`, :func:`member_access`) can then rewrite."""
     for edge in list(state.edges()):
         if edge not in state.edges() or edge.data.is_empty():
             continue
@@ -222,6 +224,8 @@ def copy_through_tasklets(state: SDFGState, name: str, needs: Callable[[dace.Mem
             continue
         reads = source.data == name
         other = target if reads else source
+        if not other_ok(other.data):
+            continue
         memlet = edge.data
         own_subset, other_subset = (
             (memlet.subset, memlet.other_subset) if memlet.data == name else (memlet.other_subset, memlet.subset)

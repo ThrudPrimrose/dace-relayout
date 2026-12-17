@@ -35,6 +35,7 @@ from relayout.passes.sdfg.pack_mpi_buffers import MpiBuffer, pack_mpi_buffers
 from relayout.passes.sdfg.relayout_array import relayout_array
 from relayout.passes.sdfg.split_complex import COMPONENT, complex_arrays, split_complex, with_copies
 from relayout.passes.sdfg.unzip_array import unzip_array
+from relayout.passes.sdfg.zip_complex import zip_complex
 from relayout.passes.sdfg.zip_arrays import zip_arrays
 from relayout.passes.sdfg.common import LayoutError, array_desc
 from relayout.passes.sdfg.placement import Laid
@@ -110,7 +111,9 @@ def apply_requests(
             )
             continue
         if isinstance(op, ZipComplex):
-            raise LayoutError("zip_complex on an SDFG is not implemented yet")
+            names = list(op.arrays) if op.arrays is not None else part_pairs(sdfg)
+            zip_complex(sdfg, {name: complex_parts(name) for name in names})
+            continue
         if splits_complex(sdfg, working, op):
             assert isinstance(op, Unzip)
             split_complex(sdfg, with_copies(sdfg, {working.pop(op.array, op.array): op.into}))
@@ -160,6 +163,12 @@ def spec(name: str, desc: data.Array) -> ArraySpec:
     if desc.dtype in COMPONENT:
         return ArraySpec(name, len(desc.shape), members=("re", "im"), native=True, element=element(desc.dtype))
     return ArraySpec(name, len(desc.shape), element=element(desc.dtype))
+
+
+def part_pairs(sdfg: dace.SDFG) -> list[str]:
+    """Every complex array name whose real and imaginary part (:func:`~relayout.ops.complex_parts`) both exist."""
+    stems = sorted(name.removesuffix("_re") for name in sdfg.arrays if name.endswith("_re"))
+    return [stem for stem in stems if complex_parts(stem)[1] in sdfg.arrays]
 
 
 def splits_complex(sdfg: dace.SDFG, working: dict[str, str], op: object) -> bool:

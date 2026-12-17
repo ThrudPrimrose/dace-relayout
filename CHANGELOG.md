@@ -8,7 +8,11 @@
   store them below complex64. Tasklets compute in real arithmetic on the parts (`compute: real`, typed per
   operation by a precision pass) or keep complex arithmetic (`compute: complex`, a storage-only cast). MPI exchanges
   run once per part, and a complex `MatMul` becomes four real ones (BLAS at the parts' precision) and a combining
-  map. `zip_complex` (its inverse) is parsed and checked; its SDFG rewrite is not implemented yet.
+  map.
+- `zip_complex` stores real and imaginary part arrays (default: every `<name>_re`/`<name>_im` pair) as one complex
+  array again. The tasklets computing one element's parts are gathered into one (fused through scalars, siblings
+  merged), split matrix products merge back into one complex `MatMul`, and real arithmetic that is the real form of a
+  complex operation (`+ - * /`, conjugate, real operands) is recognized and written as complex again.
 
 - Python requests honour `resident` (no conversion), `keep_layout` (a called function gets a row-major copy in
   the original element type) and `schedule_cleanup`, as SDFG requests do.

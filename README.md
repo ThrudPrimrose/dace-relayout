@@ -70,7 +70,7 @@ lower(distributed.run([ArraySpec(name, 5) for name in ...], ranks=4))
 | `relayout.convert` | Fused single-pass cast + layout + sparse gather kernels (OpenMP C, CUDA/HIP, NumPy) |
 | `relayout.sparse` | Canonical CSR-based planning and conversion across `csr`, `csc`, `coo`, `bsr`, `dia`, `ell` |
 | `relayout.rules` | Library-node absorption rules for permuted operands (transpose, einsum, BLAS flags) |
-| `relayout.passes.sdfg` / `relayout.passes.py` | Parallel SDFG and Python-AST passes (`prepare`, `relayout_array`, `zip_arrays`, `unzip_array`, `split_complex`, `pack_mpi_buffers`, `unblock_dimensions`, `untile_blocked_loops`, `canonicalize_schedule`, `apply_requests`) |
+| `relayout.passes.sdfg` / `relayout.passes.py` | Parallel SDFG and Python-AST passes (`prepare`, `relayout_array`, `zip_arrays`, `unzip_array`, `split_complex`, `zip_complex`, `pack_mpi_buffers`, `unblock_dimensions`, `untile_blocked_loops`, `canonicalize_schedule`, `apply_requests`) |
 | `relayout.search` | Global layout selection (Viterbi DP over LogGP/measured costs) and per-state SDFG cost ledger |
 | `relayout.softhier` | Block-cyclic `dace.placement.Placement` mapping onto SoftHier HBM nodes |
 

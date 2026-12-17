@@ -168,3 +168,53 @@ def test_a_complex_matrix_product_becomes_four_real_ones(compute: str) -> None:
     c = np.zeros((4, 4), np.complex128)
     sdfg(A=a, B=b, C=c, N=4)
     np.testing.assert_allclose(c, (a @ b) @ a)
+
+
+@pytest.mark.parametrize("program", [conj_mult128, through_transient, chained_products, dot])
+def test_zip_complex_undoes_unzip_complex(program: object) -> None:
+    """Split then zipped back: the complex arrays return, the tasklets compute in complex again, the result holds."""
+    sdfg = program.to_sdfg(simplify=True)  # type: ignore[attr-defined]
+    variant(sdfg, "rezip")
+    before = sorted(complex_arrays(sdfg))
+    apply_requests(sdfg, parse_requests({"operations": [*unzip_all(), {"action": "zip_complex"}]}))
+    sdfg.validate()
+    assert sorted(complex_arrays(sdfg)) == before
+    assert not [n for n in sdfg.arrays if n.endswith(("_re", "_im"))]
+    codes = [n.code.as_string for n, _ in sdfg.all_nodes_recursive() if isinstance(n, dace.nodes.Tasklet)]
+    assert not [code for code in codes if "real(" in code or "__re" in code]
+    assert len([n for n, _ in sdfg.all_nodes_recursive() if type(n).__name__ == "MatMul"]) in (0, 2)
+    arguments = {n: d for n, d in sdfg.arrays.items() if not d.transient}
+    shapes = {n: tuple(int(dace.symbolic.evaluate(s, {N: 4})) for s in d.shape) for n, d in arguments.items()}
+    values = {n: draw(shape, np.complex128, 10 + k) for k, (n, shape) in enumerate(sorted(shapes.items()))}
+    expected = {n: v.copy() for n, v in values.items()}
+    reference = program.to_sdfg(simplify=True)  # type: ignore[attr-defined]
+    variant(reference, "rezip_reference")
+    reference(**expected, N=4)
+    sdfg(**values, N=4)
+    for name in values:
+        np.testing.assert_allclose(values[name], expected[name])
+
+
+@dace.program
+def part_fields(x: dace.float64[N], y: dace.float64[N], out: dace.float64[N]) -> None:
+    z_re = dace.define_local([N], dace.float64)
+    z_im = dace.define_local([N], dace.float64)
+    for i in dace.map[0:N]:
+        z_re[i] = x[i] * x[i] - y[i] * y[i]
+        z_im[i] = 2.0 * x[i] * y[i]
+    for i in dace.map[0:N]:
+        out[i] = z_re[i] + z_im[i]
+
+
+def test_zip_complex_gathers_the_tasklets_of_one_element() -> None:
+    """The real and the imaginary part computed by tasklets of their own become one complex value."""
+    sdfg = part_fields.to_sdfg(simplify=True)
+    variant(sdfg, "gather")
+    apply_requests(sdfg, parse_requests({"operations": [{"action": "zip_complex", "arrays": ["z"]}]}))
+    sdfg.validate()
+    assert sdfg.arrays["z"].dtype == dace.complex128 and "z_re" not in sdfg.arrays
+    rng = np.random.default_rng(11)
+    x, y = rng.random(6), rng.random(6)
+    out = np.zeros(6)
+    sdfg(x=x, y=y, out=out, N=6)
+    np.testing.assert_allclose(out, x * x - y * y + 2.0 * x * y)

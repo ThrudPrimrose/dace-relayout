@@ -14,7 +14,7 @@ from dataclasses import dataclass
 
 from relayout.passes.sdfg.common import LayoutError
 
-__all__ = ["lower_complex"]
+__all__ = ["lower_complex", "raise_complex"]
 
 #: Casts to a complex type: one argument is the value, two are its real and imaginary part.
 COMPLEX_CASTS = frozenset(
@@ -201,3 +201,227 @@ def lower_complex(code: str, inputs: Collection[str], outputs: Collection[str]) 
         lowering.statement(statement)
     module = ast.Module(lowering.body, type_ignores=[])
     return ast.unparse(ast.fix_missing_locations(module))
+
+
+#: Casts that build a complex value from its real and imaginary part (``zip_complex`` writes them).
+BUILDERS = frozenset({"dace.complex64", "dace.complex128"})
+
+
+@dataclass(frozen=True, slots=True)
+class Part:
+    """Part ``k`` (0 real, 1 imaginary) of the complex name ``name``, as an atom of a real expression tree."""
+
+    name: str
+    k: int
+
+
+class Raising:
+    """Real arithmetic recognized as complex: each real local expanded into an expression tree over the
+    parts of the complex names (:class:`Part` leaves), and the pair of trees a builder joins matched
+    against the real forms :class:`Lowering` gives each complex operation."""
+
+    def __init__(self) -> None:
+        self.parts: dict[str, Part] = {}
+        self.locals: dict[str, ast.expr] = {}
+
+    def tree(self, node: ast.expr) -> ast.expr:
+        """``node`` with every real local replaced by its definition and every part read as its :class:`Part`."""
+
+        class Expand(ast.NodeTransformer):
+            def visit_Name(inner, name: ast.Name) -> ast.AST:  # noqa: N805
+                if name.id in self.parts:
+                    return ast.Constant(self.parts[name.id])
+                if name.id in self.locals:
+                    return self.locals[name.id]
+                return name
+
+        result: ast.expr = Expand().visit(ast.parse(ast.unparse(node), mode="eval").body)
+        return result
+
+    def match(self, re: ast.expr | None, im: ast.expr | None) -> ast.expr | None:
+        """The complex expression whose real form is ``(re, im)`` (None: zero), or None when there is none."""
+        if im is None or is_zero(im):
+            return None if re is None or has_part(re) else re
+        if re is None or is_zero(re):
+            return None
+        whole = atom(re, 0)
+        if whole is not None and atom(im, 1) == whole:
+            return ast.Name(whole)
+        if isinstance(re, ast.UnaryOp) and isinstance(re.op, ast.USub):
+            if isinstance(im, ast.UnaryOp) and isinstance(im.op, ast.USub):
+                inner = self.match(re.operand, im.operand)
+                return None if inner is None else ast.UnaryOp(ast.USub(), inner)
+            inner = self.match(re.operand, negated(im))
+            return None if inner is None else ast.UnaryOp(ast.USub(), inner)
+        if isinstance(im, ast.UnaryOp) and isinstance(im.op, ast.USub):
+            inner = self.match(re, im.operand)
+            return None if inner is None else ast.Call(ast.Name("conj"), [inner], [])
+        if isinstance(re, ast.BinOp) and isinstance(im, ast.BinOp):
+            matched = self.binary(re, im)
+            if matched is not None:
+                return matched
+        return self.real_term(re, im)
+
+    def real_term(self, re: ast.expr, im: ast.expr) -> ast.expr | None:
+        """``z + r``, ``r + z`` or ``z - r`` from ``re = zr + r`` (or ``r + zr``, ``zr - r``) and ``im = zi``: ``r``
+        is real, its parts of complex names read through ``real`` and ``imag``."""
+        if not (isinstance(re, ast.BinOp) and isinstance(re.op, (ast.Add, ast.Sub))):
+            return None
+        inner = self.match(re.left, im)
+        if inner is not None:
+            return ast.BinOp(inner, re.op, re.right)
+        if isinstance(re.op, ast.Add):
+            inner = self.match(re.right, im)
+            if inner is not None:
+                return ast.BinOp(re.left, ast.Add(), inner)
+        return None
+
+    def binary(self, re: ast.BinOp, im: ast.BinOp) -> ast.expr | None:
+        if isinstance(re.op, (ast.Add, ast.Sub)) and type(re.op) is type(im.op):
+            product = self.product(re, im) if isinstance(re.op, ast.Sub) and isinstance(im.op, ast.Add) else None
+            if product is not None:
+                return product
+            for left, right in (
+                ((im.left, im.right), (im.right, im.left)) if isinstance(re.op, ast.Add) else ((im.left, im.right),)
+            ):
+                a, b = self.match(re.left, left), self.match(re.right, right)
+                if a is not None and b is not None:
+                    return ast.BinOp(a, re.op, b)
+        if isinstance(re.op, ast.Sub) and isinstance(im.op, ast.Add):
+            return self.product(re, im)
+        if isinstance(re.op, (ast.Mult, ast.Div)) and type(re.op) is type(im.op) and same(re.right, im.right):
+            if not has_part(re.right):
+                inner = self.match(re.left, im.left)
+                return None if inner is None else ast.BinOp(inner, re.op, re.right)
+            if isinstance(re.op, ast.Div):
+                return self.quotient(re, im)
+        return None
+
+    def quotient(self, re: ast.BinOp, im: ast.BinOp) -> ast.expr | None:
+        """``x / y`` from ``re = (xr yr + xi yi) / d`` and ``im = (xi yr - xr yi) / d`` with ``d = yr yr + yi yi``."""
+        d, top, bottom = re.right, re.left, im.left
+        if not (isinstance(d, ast.BinOp) and isinstance(d.op, ast.Add)):
+            return None
+        if not (isinstance(top, ast.BinOp) and isinstance(top.op, ast.Add)):
+            return None
+        if not (isinstance(bottom, ast.BinOp) and isinstance(bottom.op, ast.Sub)):
+            return None
+        for yr, yi in ((d.left, d.right), (d.right, d.left)):
+            if not (isinstance(yr, ast.BinOp) and isinstance(yi, ast.BinOp) and same(yr.left, yr.right)):
+                continue
+            if not same(yi.left, yi.right):
+                continue
+            yr, yi = yr.left, yi.left
+            for first, second in ((top.left, top.right), (top.right, top.left)):
+                for xr in (first.left, first.right) if isinstance(first, ast.BinOp) else ():
+                    xi = (
+                        next((t for t in (second.left, second.right) if not same(t, yi)), None)
+                        if isinstance(second, ast.BinOp)
+                        else None
+                    )
+                    if xi is None or not (same_product(first, xr, yr) and same_product(second, xi, yi)):
+                        continue
+                    if same_product(bottom.left, xi, yr) and same_product(bottom.right, xr, yi):
+                        x, y = self.match(xr, xi), self.match(yr, yi)
+                        if x is not None and y is not None:
+                            return ast.BinOp(x, ast.Div(), y)
+        return None
+
+    def product(self, re: ast.BinOp, im: ast.BinOp) -> ast.expr | None:
+        """``x y`` from ``re = xr yr - xi yi`` and ``im = xr yi + xi yr`` (the terms of ``im`` in either order)."""
+        terms = [re.left, re.right, im.left, im.right]
+        if not all(isinstance(t, ast.BinOp) and isinstance(t.op, ast.Mult) for t in terms):
+            return None
+        rr, ii, a, b = (t for t in terms if isinstance(t, ast.BinOp))
+        for ri, ir in ((a, b), (b, a)):
+            for xr, yr in ((rr.left, rr.right), (rr.right, rr.left)):
+                for xi, yi in ((ii.left, ii.right), (ii.right, ii.left)):
+                    if same_product(ri, xr, yi) and same_product(ir, xi, yr):
+                        x, y = self.match(xr, xi), self.match(yr, yi)
+                        if x is not None and y is not None:
+                            return ast.BinOp(x, ast.Mult(), y)
+        return None
+
+
+def call_name(node: ast.expr) -> str:
+    return ast.unparse(node.func) if isinstance(node, ast.Call) else ""
+
+
+def is_zero(node: ast.expr) -> bool:
+    return isinstance(node, ast.Constant) and not isinstance(node.value, Part) and node.value == 0
+
+
+def atom(node: ast.expr, k: int) -> str | None:
+    """The complex name whose part ``k`` ``node`` is, else None."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, Part) and node.value.k == k:
+        return node.value.name
+    return None
+
+
+def has_part(node: ast.expr) -> bool:
+    return any(isinstance(n, ast.Constant) and isinstance(n.value, Part) for n in ast.walk(node))
+
+
+def negated(node: ast.expr) -> ast.expr:
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
+        return node.operand
+    return ast.UnaryOp(ast.USub(), node)
+
+
+def same(a: ast.expr, b: ast.expr) -> bool:
+    return ast.dump(a) == ast.dump(b)
+
+
+def same_product(term: ast.expr, x: ast.expr, y: ast.expr) -> bool:
+    """Whether ``term`` is ``x * y`` in either order."""
+    if not (isinstance(term, ast.BinOp) and isinstance(term.op, ast.Mult)):
+        return False
+    return (same(term.left, x) and same(term.right, y)) or (same(term.left, y) and same(term.right, x))
+
+
+def with_parts(node: ast.expr) -> ast.expr:
+    """A matched expression with its remaining :class:`Part` leaves read through ``real`` and ``imag``."""
+
+    class Read(ast.NodeTransformer):
+        def visit_Constant(self, constant: ast.Constant) -> ast.AST:
+            if isinstance(constant.value, Part):
+                return ast.Call(ast.Name(("real", "imag")[constant.value.k]), [ast.Name(constant.value.name)], [])
+            return constant
+
+    result: ast.expr = Read().visit(node)
+    return result
+
+
+def raise_complex(code: str, real_outputs: Collection[str] = ()) -> str:
+    """``code`` with its complex arithmetic recognized: when every statement either reads a part of a complex
+    name (``x = real(z)``, ``y = imag(z)``), defines a real local, or builds a complex output from two real
+    values (``c = dace.complex128(r, i)``), and each built pair is the real form of a complex expression
+    (:func:`lower_complex`), the code becomes one complex assignment per output (and one per real output in
+    ``real_outputs``). Otherwise ``code`` unchanged: the real form computes the same."""
+    raising = Raising()
+    outputs: list[tuple[str, ast.expr]] = []
+    for statement in ast.parse(code).body:
+        if not (
+            isinstance(statement, ast.Assign)
+            and len(statement.targets) == 1
+            and isinstance(statement.targets[0], ast.Name)
+        ):
+            return code
+        target, value = statement.targets[0].id, statement.value
+        call = ast.unparse(value.func) if isinstance(value, ast.Call) else ""
+        if call in ("real", "imag") and len(value.args) == 1 and isinstance(value.args[0], ast.Name):
+            raising.parts[target] = Part(value.args[0].id, 0 if call == "real" else 1)
+        elif call in BUILDERS and len(value.args) == 2:
+            re, im = (raising.tree(a) for a in value.args)
+            matched = raising.match(re, im)
+            if matched is None:
+                return code
+            outputs.append((target, ast.Call(value.func, [with_parts(matched)], [])))
+        elif target in real_outputs:
+            outputs.append((target, with_parts(raising.tree(value))))
+        else:
+            raising.locals[target] = raising.tree(value)
+    if not any(call_name(value) in BUILDERS for _, value in outputs):
+        return code
+    body = [ast.Assign([ast.Name(target, ast.Store())], value, lineno=0) for target, value in outputs]
+    return ast.unparse(ast.fix_missing_locations(ast.Module(body, type_ignores=[])))
