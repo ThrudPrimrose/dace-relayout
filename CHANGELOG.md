@@ -4,6 +4,11 @@
 
 ## Unreleased
 
+- `unzip_complex` stores complex arrays (default: all) as real and imaginary part arrays on an SDFG, so a cast can
+  store them below complex64. Tasklets compute in real arithmetic on the parts (`compute: real`, typed per
+  operation by a precision pass) or keep complex arithmetic (`compute: complex`, a storage-only cast). MPI exchanges
+  run once per part. `zip_complex` (its inverse) is parsed and checked; its SDFG rewrite is not implemented yet.
+
 - Python requests honour `resident` (no conversion), `keep_layout` (a called function gets a row-major copy in
   the original element type) and `schedule_cleanup`, as SDFG requests do.
 

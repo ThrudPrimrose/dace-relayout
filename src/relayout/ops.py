@@ -37,10 +37,12 @@ from relayout.layout import Axis, IndexMap, Renumber, substitute
 from relayout.sparse import SparseFormat
 
 __all__ = [
+    "COMPLEX_OF",
     "DIM_DIGIT",
-    "OPERATION_CONFIG",
     "GRID_SYMBOL",
     "OPERATIONS",
+    "OPERATION_CONFIG",
+    "PART_OF",
     "RANKS_SYMBOL",
     "Action",
     "ArrayName",
@@ -53,6 +55,7 @@ __all__ = [
     "Bits",
     "Block",
     "Cast",
+    "ComplexCompute",
     "Digit",
     "DigitName",
     "DigitNames",
@@ -87,10 +90,14 @@ __all__ = [
     "Unpad",
     "Unsplit",
     "Unzip",
+    "UnzipComplex",
     "Width",
     "Zip",
+    "ZipComplex",
     "check_index_expr",
+    "complex_parts",
     "eval_index",
+    "expr_json",
     "gf2_inverse",
     "grid_extents",
     "grid_names",
@@ -101,7 +108,6 @@ __all__ = [
     "normal_split",
     "operation",
     "operations_for_axes",
-    "expr_json",
     "run",
 ]
 
@@ -120,6 +126,8 @@ class Action(enum.Enum):
     FORMAT = "format"
     ZIP = "zip"
     UNZIP = "unzip"
+    UNZIP_COMPLEX = "unzip_complex"
+    ZIP_COMPLEX = "zip_complex"
     BLOCK = "block"
     UNBLOCK = "unblock"
     SPLIT = "split"
@@ -132,6 +140,25 @@ class Action(enum.Enum):
     DISTRIBUTE = "distribute"
     REPLICATE = "replicate"
     PLACE = "place"
+
+
+class ComplexCompute(enum.Enum):
+    """How tasklets compute on a complex array stored as its real and imaginary part."""
+
+    #: Real arithmetic on the parts: a precision pass types each real operation on its own.
+    REAL = "real"
+    #: Complex arithmetic on values built from the parts: a cast of the parts changes storage only.
+    COMPLEX = "complex"
+
+
+#: The complex element type of each real part type, and back.
+COMPLEX_OF = {"float64": "complex128", "float32": "complex64"}
+PART_OF = {whole: part for part, whole in COMPLEX_OF.items()}
+
+
+def complex_parts(name: str) -> tuple[str, str]:
+    """The arrays ``unzip_complex`` stores complex array ``name`` in: its real and its imaginary part."""
+    return f"{name}_re", f"{name}_im"
 
 
 class Scheme(enum.Enum):
@@ -976,6 +1003,77 @@ class Unzip(Operation):
             state.arrays[name] = ArrayState(ArraySpec(name, ndim, element=element), state.grid, state.where)
             state.arrays[name].precision = precision
             state.arrays[name].location = whole.location
+
+
+@operation
+@pydantic_dataclass(frozen=True, slots=True, config=OPERATION_CONFIG)
+class UnzipComplex(Operation):
+    """Store each complex array of ``arrays`` (default: every complex array) as two real arrays of its
+    component precision, ``<name>_re`` and ``<name>_im`` (:func:`complex_parts`): an :class:`Unzip` of the
+    native struct ``(re, im)``, under which the tasklets compute as ``compute`` says. On an SDFG every
+    complex transient a copy connects to them splits with them."""
+
+    action: ClassVar[Action] = Action.UNZIP_COMPLEX
+    lowers: ClassVar[bool] = False
+    arrays: ArrayNames | None = None
+    compute: ComplexCompute = ComplexCompute.REAL
+
+    def chosen(self, state: "State") -> list[str]:
+        """The complex arrays this operation splits."""
+        if self.arrays is None:
+            return [name for name, array in state.arrays.items() if array.element_type in PART_OF]
+        real = [name for name in self.arrays if state.array(name, self).element_type not in PART_OF]
+        if real:
+            raise ValueError(f"{state.where}: unzip_complex splits complex arrays; {real} are not")
+        return list(self.arrays)
+
+    def apply(self, state: "State") -> None:
+        for name in self.chosen(state):
+            Unzip(name, complex_parts(name)).apply(state)
+
+
+@operation
+@pydantic_dataclass(frozen=True, slots=True, config=OPERATION_CONFIG)
+class ZipComplex(Operation):
+    """The inverse of :class:`UnzipComplex`: the real arrays ``<name>_re`` and ``<name>_im`` back into the
+    complex array ``name`` for each ``name`` of ``arrays`` (default: every such pair of one element type).
+    Both parts must be float64 or both float32 (no complex type holds narrower parts). On an SDFG the
+    tasklets compute on complex values again, and real arithmetic forming a complex operation becomes it."""
+
+    action: ClassVar[Action] = Action.ZIP_COMPLEX
+    lowers: ClassVar[bool] = False
+    arrays: ArrayNames | None = None
+
+    def chosen(self, state: "State") -> list[str]:
+        """The complex arrays this operation makes."""
+        if self.arrays is not None:
+            return list(self.arrays)
+        return [
+            name.removesuffix("_re")
+            for name in state.arrays
+            if name.endswith("_re") and complex_parts(name.removesuffix("_re"))[1] in state.arrays
+        ]
+
+    def apply(self, state: "State") -> None:
+        for name in self.chosen(state):
+            re, im = (state.untouched(part, self) for part in complex_parts(name))
+            elements = {re.element_type, im.element_type}
+            if len(elements) != 1 or next(iter(elements)) not in COMPLEX_OF:
+                raise ValueError(
+                    f"{state.where}: zip_complex of {name!r} needs both parts float64 or both float32, "
+                    f"not {sorted(str(e) for e in elements)}"
+                )
+            if re.digits.ndim != im.digits.ndim or re.location != im.location:
+                raise ValueError(f"{state.where}: the parts of {name!r} differ in shape or placement")
+            state.fresh(name)
+            spec = ArraySpec(
+                name, re.digits.ndim, members=("re", "im"), native=True, element=COMPLEX_OF[elements.pop()]
+            )
+            whole = ArrayState(spec, state.grid, state.where)
+            whole.location = re.location
+            for part in complex_parts(name):
+                del state.arrays[part]
+            state.arrays[name] = whole
 
 
 class DigitOperation(Operation):

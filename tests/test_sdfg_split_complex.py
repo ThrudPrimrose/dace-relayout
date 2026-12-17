@@ -1,0 +1,150 @@
+# Copyright 2026 ETH Zurich and the relayout authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""``unzip`` of complex arrays on SDFGs: each complex array is stored as its real and its imaginary part while the
+tasklets keep computing in complex, so the program computes what it computed before, sums keep accumulating, and
+the parts take layouts of their own."""
+
+import math
+
+import dace
+import numpy as np
+import pytest
+
+from relayout.passes.sdfg.apply_requests import apply_requests
+from relayout.passes.sdfg.common import LayoutError
+from relayout.passes.sdfg.complex_arithmetic import lower_complex
+from relayout.passes.sdfg.split_complex import complex_arrays, split_complex
+from relayout.requests import parse_requests
+from tests.conftest import variant
+
+N = dace.symbol("N")
+
+
+@dace.program
+def conj_mult128(A: dace.complex128[N, N], B: dace.complex128[N, N], C: dace.complex128[N, N]) -> None:
+    for i, j in dace.map[0:N, 0:N]:
+        C[i, j] = A[i, j] * B[j, i] + 2.0
+
+
+@dace.program
+def conj_mult64(A: dace.complex64[N, N], B: dace.complex64[N, N], C: dace.complex64[N, N]) -> None:
+    for i, j in dace.map[0:N, 0:N]:
+        C[i, j] = A[i, j] * B[j, i] + 2.0
+
+
+@dace.program
+def dot(A: dace.complex128[N], B: dace.complex128[N], out: dace.complex128[1]) -> None:
+    for i in dace.map[0:N]:
+        out[0] += A[i] * B[i]
+
+
+@dace.program
+def through_transient(A: dace.complex128[N], B: dace.complex128[N]) -> None:
+    tmp = dace.define_local([N], dace.complex128)
+    for i in dace.map[0:N]:
+        tmp[i] = A[i] * A[i]
+    for i in dace.map[0:N]:
+        B[i] = tmp[N - 1 - i] + A[i]
+
+
+def draw(shape: tuple[int, ...], dtype: type, seed: int) -> np.ndarray:
+    rng = np.random.default_rng(seed)
+    return (rng.random(shape) + 1j * rng.random(shape)).astype(dtype)
+
+
+def unzip_all(compute: str = "real") -> list[dict[str, object]]:
+    return [{"action": "unzip_complex", "compute": compute}]
+
+
+@pytest.mark.parametrize(
+    ("program", "dtype", "tolerance"), [(conj_mult128, np.complex128, 1e-12), (conj_mult64, np.complex64, 1e-5)]
+)
+@pytest.mark.parametrize("compute", ["real", "complex"])
+def test_split_arrays_compute_what_the_complex_program_computes(
+    program: object, dtype: type, tolerance: float, compute: str
+) -> None:
+    sdfg = program.to_sdfg(simplify=True)  # type: ignore[attr-defined]
+    variant(sdfg, f"split_{compute}")
+    working = apply_requests(sdfg, parse_requests({"operations": unzip_all(compute)}))
+    assert {"A_re", "A_im", "B_re", "B_im", "C_re", "C_im"} <= set(sdfg.arrays)
+    assert working == {}
+    assert sdfg.arrays["A_re"].dtype == {np.complex128: dace.float64, np.complex64: dace.float32}[dtype]
+    a, b = draw((5, 5), dtype, 1), draw((5, 5), dtype, 2)
+    c = np.zeros((5, 5), dtype)
+    sdfg(A=a, B=b, C=c, N=5)
+    np.testing.assert_allclose(c, a * b.T + 2.0, rtol=tolerance)
+
+
+def test_a_sum_into_a_split_array_keeps_accumulating() -> None:
+    sdfg = dot.to_sdfg(simplify=True)
+    variant(sdfg, "split_dot")
+    split_complex(sdfg, {name: (f"{name}_re", f"{name}_im") for name in complex_arrays(sdfg)})
+    a, b = draw((7,), np.complex128, 3), draw((7,), np.complex128, 4)
+    out = np.full(1, 1 + 1j)
+    sdfg(A=a, B=b, out=out, N=7)
+    np.testing.assert_allclose(out[0], 1 + 1j + np.sum(a * b))
+
+
+def test_a_split_transient_leaves_no_complex_array() -> None:
+    sdfg = through_transient.to_sdfg(simplify=True)
+    variant(sdfg, "split_tmp")
+    names = complex_arrays(sdfg)
+    split_complex(sdfg, {name: (f"{name}_re", f"{name}_im") for name in names})
+    assert not any(sdfg.arrays[n].transient for n in complex_arrays(sdfg))
+    a = draw((6,), np.complex128, 5)
+    b = np.zeros(6, np.complex128)
+    sdfg(A=a, B=b, N=6)
+    np.testing.assert_allclose(b, (a * a)[::-1] + a)
+
+
+def test_split_parts_take_layouts_of_their_own() -> None:
+    sdfg = conj_mult128.to_sdfg(simplify=True)
+    variant(sdfg, "split_permute")
+    operations = [
+        *unzip_all(),
+        {"action": "permute", "array": "B_re", "order": ["i1", "i0"]},
+        {"action": "permute", "array": "B_im", "order": ["i1", "i0"]},
+    ]
+    apply_requests(sdfg, parse_requests({"operations": operations}))
+    a, b = draw((4, 4), np.complex128, 6), draw((4, 4), np.complex128, 7)
+    c = np.zeros((4, 4), np.complex128)
+    sdfg(A=a, B=b, C=c, N=4)
+    np.testing.assert_allclose(c, a * b.T + 2.0)
+
+
+@dace.program
+def copy_whole(A: dace.complex128[N], B: dace.complex128[N]) -> None:
+    B[:] = A
+
+
+def test_a_copy_to_a_complex_array_left_whole_is_refused() -> None:
+    sdfg = copy_whole.to_sdfg(simplify=True)
+    with pytest.raises(LayoutError, match="split both"):
+        split_complex(sdfg, {"A": ("A_re", "A_im")})
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "out = a * b + 2.0",
+        "out = a / b - b / 2.0",
+        "out = conj(a) * a.imag + b.conjugate()",
+        "t = a * b\nout = t * t - 1j",
+        "out = abs(a / b) + dace.complex128(a.real, 3.0)",
+        "out = -a\nout += b",
+    ],
+)
+def test_real_arithmetic_on_the_parts_computes_the_complex_result(code: str) -> None:
+    """The lowered code run on floats gives the parts of what the complex code gives."""
+    a, b = 0.3 - 1.7j, -2.1 + 0.4j
+    names = {"conj": np.conj, "abs": abs, "dace": dace, "sqrt": math.sqrt}
+    whole = dict(names, a=a, b=b)
+    exec(code.replace("dace.complex128", "complex"), whole)
+    parts = dict(names, a__re=a.real, a__im=a.imag, b__re=b.real, b__im=b.imag)
+    exec(lower_complex(code, ["a", "b"], ["out"]), parts)
+    assert complex(parts["out__re"], parts["out__im"]) == pytest.approx(whole["out"])
+
+
+def test_a_complex_value_reaching_an_unknown_call_is_refused() -> None:
+    with pytest.raises(LayoutError, match="no real form"):
+        lower_complex("out = exp(a)", ["a"], ["out"])

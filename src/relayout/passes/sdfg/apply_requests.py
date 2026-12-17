@@ -18,10 +18,22 @@ from dace import data, nodes
 from dace.sdfg import propagation
 
 from relayout.layout import IndexMap
-from relayout.ops import ArraySpec, Cast, DigitOperation, Precision, Requests, Unzip, Zip
+from relayout.ops import (
+    ArraySpec,
+    Cast,
+    DigitOperation,
+    Precision,
+    Requests,
+    Unzip,
+    UnzipComplex,
+    Zip,
+    ZipComplex,
+    complex_parts,
+)
 from ordered_set import OrderedSet
 from relayout.passes.sdfg.pack_mpi_buffers import MpiBuffer, pack_mpi_buffers
 from relayout.passes.sdfg.relayout_array import relayout_array
+from relayout.passes.sdfg.split_complex import COMPONENT, complex_arrays, split_complex, with_copies
 from relayout.passes.sdfg.unzip_array import unzip_array
 from relayout.passes.sdfg.zip_arrays import zip_arrays
 from relayout.passes.sdfg.common import LayoutError, array_desc
@@ -87,12 +99,22 @@ def apply_requests(
     def arrays() -> dict[str, data.Array]:
         return {n: d for n, d in sdfg.arrays.items() if isinstance(d, data.Array) and not isinstance(d, data.View)}
 
-    state = requests.run(
-        [ArraySpec(name, len(desc.shape), element=element(desc.dtype)) for name, desc in arrays().items()]
-    )
+    state = requests.run([spec(name, desc) for name, desc in arrays().items()])
     working: dict[str, str] = {}
     stacked: dict[str, int] = {}  # a zipped array's field dimension, which its unzip splits along by default
     for op in requests.operations:
+        if isinstance(op, UnzipComplex):
+            names = list(op.arrays) if op.arrays is not None else complex_arrays(sdfg)
+            split_complex(
+                sdfg, with_copies(sdfg, {working.pop(n, n): complex_parts(n) for n in names}), op.compute.value
+            )
+            continue
+        if isinstance(op, ZipComplex):
+            raise LayoutError("zip_complex on an SDFG is not implemented yet")
+        if splits_complex(sdfg, working, op):
+            assert isinstance(op, Unzip)
+            split_complex(sdfg, with_copies(sdfg, {working.pop(op.array, op.array): op.into}))
+            continue
         if isinstance(op, Cast):
             if cast is None:  # refused above; the local guard narrows the callback for the type checkers
                 raise LayoutError(needs_callback)
@@ -131,6 +153,20 @@ def apply_requests(
 
         canonicalize_schedule(sdfg, {working[name] for name in laid_out})
     return working
+
+
+def spec(name: str, desc: data.Array) -> ArraySpec:
+    """The request's view of array ``name``: a complex array is the native struct ``(re, im)``."""
+    if desc.dtype in COMPONENT:
+        return ArraySpec(name, len(desc.shape), members=("re", "im"), native=True, element=element(desc.dtype))
+    return ArraySpec(name, len(desc.shape), element=element(desc.dtype))
+
+
+def splits_complex(sdfg: dace.SDFG, working: dict[str, str], op: object) -> bool:
+    """Whether ``op`` is an unzip of a complex array into its real and imaginary part."""
+    if not isinstance(op, Unzip) or op.dim is not None:
+        return False
+    return sdfg.arrays[working.get(op.array, op.array)].dtype in COMPONENT
 
 
 def keep_precision(sdfg: dace.SDFG, kept: list[Kept], original: data.Array, op: Cast) -> None:

@@ -18,7 +18,7 @@ import ast
 from collections.abc import Mapping, Sequence
 
 from relayout.layout import IndexMap
-from relayout.ops import ArraySpec, Cast, DigitOperation, Requests, Unzip, Zip
+from relayout.ops import ArraySpec, Cast, DigitOperation, Requests, Unzip, UnzipComplex, Zip, ZipComplex
 from relayout.passes.py.canonicalize_schedule import canonicalize_schedule
 from relayout.passes.py.cast_array import cast_array, cast_element
 from relayout.passes.py.common import (
@@ -62,6 +62,9 @@ def apply_requests(
     refusal = unapplied(requests)
     if refusal is not None:
         raise LayoutError(refusal)
+    sdfg_only = sorted({op.action.value for op in requests.operations if isinstance(op, (UnzipComplex, ZipComplex))})
+    if sdfg_only:
+        raise LayoutError(f"{sdfg_only} rewrite tasklets; apply them to the SDFG (relayout.passes.sdfg.apply_requests)")
     func = kernel(tree, function)
     laid_out = {op.array for op in requests.operations if isinstance(op, DigitOperation)}
     regrouped = {op.array for op in requests.operations if isinstance(op, Unzip)}
