@@ -2,7 +2,7 @@
 
 # Changelog
 
-## Unreleased
+## 0.6.0 (2026-12-25)
 
 - The extras carry the PyPI name of the DaCe they install: `dace-relayout[dace]` (was `main`) and
   `dace-relayout[dace-extended]` (was `extended`). The old names are gone.
