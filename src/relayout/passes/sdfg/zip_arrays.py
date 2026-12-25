@@ -157,7 +157,9 @@ def member_access(state: SDFGState, node: nodes.AccessNode, into: str, member: s
             element = dace.Memlet(data=into, subset=copy.deepcopy(leaf.data.subset), dynamic=leaf.data.dynamic)
             code = tasklet.code.as_string
             cpp = tasklet.language is dace.Language.CPP
-            ctype = state.sdfg.arrays[into].dtype.fields[member].ctype
+            struct = state.sdfg.arrays[into].dtype
+            assert isinstance(struct, dace.dtypes.struct), "a zipped array holds structs"
+            ctype = struct.fields[member].ctype
             if reads:
                 tasklet.remove_in_connector(conn)
                 tasklet.add_in_connector(f"{conn}__z")

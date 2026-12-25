@@ -27,7 +27,7 @@ import dace
 import sympy
 from dace import SDFG, symbolic
 from dace.sdfg import nodes
-from relayout.passes.sdfg.common import SymbolicLike, as_basic, as_expr, as_range
+from relayout.passes.sdfg.common import SymbolicLike, as_basic, as_expr, as_range, data_name
 from dace.sdfg.state import LoopRegion
 from dace.transformation import pass_pipeline as ppl
 from dace.transformation.passes.analysis import loop_analysis
@@ -61,7 +61,7 @@ def match_block_memlet(
 ) -> tuple[list[bool], list[int]] | None:
     """``(masks, factors)`` unblocking ``memlet``'s array if it reads ``A[..., py_floor(i, K), ii]`` with the last
     extent ``K`` and no leading axis naming ``i`` or ``ii``; else ``None``."""
-    arr = sdfg.arrays.get(memlet.data)
+    arr = sdfg.arrays.get(data_name(memlet))
     ranges = as_range(memlet.subset).ranges
     rank = len(ranges)
     if arr is None or rank < 2 or len(arr.shape) != rank:

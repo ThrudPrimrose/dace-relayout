@@ -376,7 +376,7 @@ def rebuild(
     ends by their twin of that part, a nested SDFG end by the connector of that part, a tasklet end too
     (recorded in ``reads`` or ``writes`` with its complex type)."""
     path = state.memlet_path(leaf)
-    whole = state.sdfg.arrays[leaf.data.data].dtype.to_string()
+    whole = state.sdfg.arrays[data_name(leaf.data)].dtype.to_string()
     src, dst = path[0].src, path[-1].dst
     scopes = [e.dst for e in path[:-1]]
     for k in range(2):

@@ -24,7 +24,9 @@ def double(A: dace.float64[N], B: dace.float64[N]) -> None:
 
 def test_a_strided_argument_is_refused_before_the_sdfg_changes() -> None:
     sdfg = double.to_sdfg(simplify=True)
-    sdfg.arrays["A"].set_shape(sdfg.arrays["A"].shape, strides=(2,), total_size=2 * N)
+    desc = sdfg.arrays["A"]
+    assert isinstance(desc, dace.data.Array)
+    desc.set_shape(desc.shape, strides=(2,), total_size=2 * N)
     before = json.dumps(sdfg.to_json(), sort_keys=True)
     with pytest.raises(LayoutError, match="lay out packed arrays only"):
         prepare(sdfg)

@@ -22,6 +22,7 @@ from relayout.layout import IndexMap
 from relayout.passes.sdfg.common import (
     CONVERSION,
     LayoutError,
+    array_desc,
     as_range,
     fully_written,
     is_read,
@@ -103,9 +104,7 @@ def rewrite_accesses(
     in logical order is rewritten like any access and recorded there for :func:`pack_mpi_buffers`; without
     it, it is packed at once. A nested SDFG or library node in ``keep`` that ``name`` flows into is not rewritten
     (the caller :func:`isolate`d it); inside a nested SDFG, ``keep`` nodes are isolated and bridged the same way."""
-    target_desc = sdfg.arrays[target]
-    if not isinstance(target_desc, data.Array):
-        raise LayoutError(f"{target!r} is no array")
+    target_desc = array_desc(sdfg, target)
     rank = len(sdfg.arrays[name].shape) if rank is None else rank
     for inner_sdfg, inner in list(nested_uses(sdfg, name, states)):
         inner_desc = inner_sdfg.arrays[inner]
@@ -115,7 +114,7 @@ def rewrite_accesses(
                 f"a slice of the rank-{rank} array; pass it whole (prepare widens nested inputs)"
             )
         inner_shape = [str(s) for s in inner_desc.shape]
-        kept = isolate(inner_sdfg, inner, inner_desc, keep)
+        kept = isolate(inner_sdfg, inner, array_desc(inner_sdfg, inner), keep)
         inner_target = copy.deepcopy(target_desc)
         inner_target.transient = False
         inner_sdfg.arrays[inner] = inner_target
@@ -134,7 +133,7 @@ def rewrite_accesses_in(
     pending: list[MpiBuffer] | None = None,
 ) -> None:
     """:func:`rewrite_accesses` within ``sdfg`` itself (its nested SDFGs done)."""
-    target_desc = sdfg.arrays[target]
+    target_desc = array_desc(sdfg, target)
     for state in sdfg.states() if states is None else states:
         for copy_node in [n for n in state.nodes() if isinstance(n, CopyLibraryNode)]:
             if any(e.data.data == name for e in state.all_edges(copy_node)):
@@ -187,6 +186,8 @@ def restride_view(
     ranges = as_range(subset).ranges
     varying = [d for d, (begin, end, _) in enumerate(ranges) if not symbolic.equal_valued(begin, end)]
     desc = sdfg.arrays[view]
+    if not isinstance(desc, data.Array):
+        raise LayoutError(f"{view!r} is a {type(desc).__name__}, which has no strides")
     if len(desc.shape) != len(varying):
         raise LayoutError(
             f"{view!r} reshapes its slice ({len(varying)} varying dimensions, view rank {len(desc.shape)})"
