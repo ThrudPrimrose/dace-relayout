@@ -383,10 +383,10 @@ def rebuild(
         src_conn, dst_conn = path[0].src_conn, path[-1].dst_conn
         if src in nested and src_conn in nested[src]:
             src_conn = nested[src][src_conn][k]
-            src.add_out_connector(src_conn)
+            src.add_out_connector(src_conn, force=True)  # an array read and written is both connectors
         if dst in nested and dst_conn in nested[dst]:
             dst_conn = nested[dst][dst_conn][k]
-            dst.add_in_connector(dst_conn)
+            dst.add_in_connector(dst_conn, force=True)
         if isinstance(src, nodes.Tasklet):
             writes.setdefault(src, {})[src_conn] = whole
             src_conn = part_connector(src_conn, k)
