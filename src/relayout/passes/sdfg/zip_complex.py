@@ -20,7 +20,7 @@ from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 
 import dace
-from dace import data, nodes
+from dace import nodes
 from dace.properties import CodeBlock
 from dace.sdfg import propagation
 from dace.sdfg.graph import MultiConnectorEdge
@@ -404,5 +404,4 @@ def zip_tasklet(
 def connector_type(state: SDFGState, tasklet: nodes.Tasklet, conn: str, output: bool) -> str:
     edges = state.out_edges_by_connector(tasklet, conn) if output else state.in_edges_by_connector(tasklet, conn)
     edge = next(iter(edges))
-    desc: data.Data = state.sdfg.arrays[edge.data.data]
-    return str(desc.dtype.to_string())
+    return str(state.sdfg.arrays[data_name(edge.data)].dtype.to_string())

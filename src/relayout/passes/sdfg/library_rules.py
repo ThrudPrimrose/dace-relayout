@@ -20,7 +20,7 @@ from dace.sdfg.graph import MultiConnectorEdge
 from dace.sdfg.state import SDFGState
 
 from relayout.flavour import EXTENDED
-from relayout.passes.sdfg.common import LayoutError, as_expr, as_range
+from relayout.passes.sdfg.common import LayoutError, as_expr, as_range, data_name
 from relayout.passes.sdfg.placement import Placement
 from relayout.rules import einsum_operand, flips_transpose, transpose_axes
 
@@ -116,7 +116,7 @@ def fill_rule(state: SDFGState, node: FillLibraryNode, connector: str, perm: tup
         return  # the fill value: one element
     edge = next(e for e in state.out_edges(node) if e.src_conn == connector)
     assert edge.data.subset is not None, "a fill's output memlet has a subset"
-    written, stored = edge.data.subset.num_elements(), state.sdfg.arrays[edge.data.data].num_elements()
+    written, stored = edge.data.subset.num_elements(), state.sdfg.arrays[data_name(edge.data)].num_elements()
     if symbolic.simplify(as_expr(written) - as_expr(stored)) != 0:
         raise LayoutError(f"{state.label}: fill {node.label!r} writes part of a permuted array, maybe not contiguous")
 
@@ -161,6 +161,6 @@ def library_rule(state: SDFGState, edge: MultiConnectorEdge[dace.Memlet], placem
             raise LayoutError(
                 f"{state.label}: library node {node.label!r} ({type(node).__name__}) has no rule for this layout"
             )
-        perm = operand_permutation(perm, edge.data, state.sdfg.arrays[edge.data.data].shape)
+        perm = operand_permutation(perm, edge.data, state.sdfg.arrays[data_name(edge.data)].shape)
         if perm != tuple(range(len(perm))):
             rule(state, node, connector, perm, node is edge.src)
