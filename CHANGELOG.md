@@ -9,17 +9,26 @@
 - `unzip_complex` stores complex arrays (default: all) as real and imaginary part arrays on an SDFG, so a cast can
   store them below complex64. Tasklets compute in real arithmetic on the parts (`compute: real`, typed per
   operation by a precision pass) or keep complex arithmetic (`compute: complex`, a storage-only cast). MPI exchanges
-  run once per part, and a complex `MatMul` becomes four real ones (BLAS at the parts' precision) and a combining
-  map.
+  run once per part, and a complex `MatMul` becomes four real ones (BLAS at the parts' precision).
 - `zip_complex` stores real and imaginary part arrays (default: every `<name>_re`/`<name>_im` pair) as one complex
   array again. The tasklets computing one element's parts are gathered into one (fused through scalars, siblings
   merged), split matrix products merge back into one complex `MatMul`, and real arithmetic that is the real form of a
   complex operation (`+ - * /`, conjugate, real operands) is recognized and written as complex again.
-
 - A default `zip_complex` takes only the `_re`/`_im` pairs a complex type can hold, and leaves others alone.
 - Python requests honour `resident` (no conversion), `keep_layout` (a called function gets a row-major copy in
   the original element type) and `schedule_cleanup`, as SDFG requests do.
   The calls in one statement share one copy of an array; an array the statement also uses beside them is refused.
+- Complex products split for `Gemm`, `BatchedMatMul`, `Gemv` and `Dot` besides `MatMul`, with real or complex
+  `alpha` and `beta`, accumulation, a sum into the result and one real operand. `unzip_complex` refuses every complex
+  value without a split form before it changes anything, and takes complex `exp`, `abs`, `real()` and `imag()`.
+  Fixes: a product reduction ran once per part, a partly written argument lost its other elements, an in-place `beta`
+  was dropped, `zip_complex` turned a real product on a part into a complex one or failed on an unrelated integer
+  `_re`/`_im` pair, a real start value of a sum also started its imaginary part, and a tasklet assigning a complex
+  name from its own parts read an overwritten one.
+- An argument keeps the elements a nested SDFG does not write, and the old values that a `Reduce` without identity or
+  a library node with `beta` adds to, in every pass that converts arguments.
+- Runs on dace-extended 1.2.0 as well as 1.1.13: block indices are recognized where DaCe moves them out of a floor, and
+  `UntileBlockedLoops` no longer relies on hooks that 1.2.0 removed.
 
 ## 0.5.0 (2026-12-15)
 

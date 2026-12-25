@@ -30,7 +30,7 @@ from dace.transformation.dataflow.tasklet_fusion import TaskletFusion
 
 from relayout.passes.sdfg.common import LayoutError, copy_through_tasklets, data_name, remove_path_edge
 from relayout.passes.sdfg.complex_arithmetic import raise_complex
-from relayout.passes.sdfg.complex_gemm import merge_gemms
+from relayout.passes.sdfg.complex_gemm import PRODUCT_NODES, merge_gemms, mergeable_products
 from relayout.passes.sdfg.split_complex import MOVING_NODES
 
 __all__ = ["zip_complex"]
@@ -89,8 +89,13 @@ def check(sdfg: dace.SDFG, pairs: Mapping[str, tuple[str, ...]]) -> None:
         read = sorted(named & {str(s) for s in edge.data.read_symbols()})
         if read:
             raise LayoutError(f"zip of {read}: an interstate edge reads them")
+    by_part = {part: (name, k) for name, pair in pairs.items() for k, part in enumerate(pair)}
     for state in sdfg.states():
+        merged = {node for group in mergeable_products(state, by_part) for node in group.products.values()}
         for node in state.nodes():
+            if type(node).__name__ in PRODUCT_NODES and node not in merged:
+                if {e.data.data for e in state.all_edges(node)} & named:
+                    raise LayoutError(f"zip: {node.label!r} is a real product on a part, no part of a complex one")
             if isinstance(node, nodes.NestedSDFG) and {e.data.data for e in state.all_edges(node)} & named:
                 raise LayoutError(f"zip: parts flow into nested SDFG {node.label!r}; inline it")
 

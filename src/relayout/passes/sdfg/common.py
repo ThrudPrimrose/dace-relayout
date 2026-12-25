@@ -10,6 +10,7 @@ from collections.abc import Callable, Sequence
 import dace
 import sympy
 from dace import data, nodes, subsets, symbolic
+from dace.libraries.standard.nodes.reduce import Reduce
 from dace.sdfg.graph import MultiConnectorEdge
 from dace.sdfg.state import SDFGState
 
@@ -139,16 +140,35 @@ def covers_dimension(begin: object, end: object, step: object, extent: object) -
     )
 
 
+#: MPI library nodes that fill their receive buffer on the root rank alone.
+ROOT_ONLY = frozenset({"Gather", "Reduce"})
+
+
+def overwrites(node: nodes.Node, conn: str | None) -> bool:
+    """Whether ``node`` writes every element of its output memlet at ``conn``, keeping no old value of it."""
+    if isinstance(node, nodes.NestedSDFG):
+        inner = node.sdfg.arrays[conn]
+        return not isinstance(inner, data.View) and fully_written(node.sdfg, str(conn))
+    if isinstance(node, Reduce):
+        return node.identity is not None
+    if isinstance(node, nodes.LibraryNode):
+        return bool(getattr(node, "beta", 0) == 0) and type(node).__name__ not in ROOT_ONLY
+    return True
+
+
 def covers(state: SDFGState, name: str) -> bool:
     """Whether ``state`` provably writes every element of ``name``: through one unconditional point write
     whose every dimension is whole or a distinct parameter of a surrounding map that runs over the whole
-    dimension, or through one whole-array memlet. False whenever unprovable."""
-    extents = array_desc(state.sdfg, name).shape
+    dimension, or through one whole-array memlet of a node that :func:`overwrites` it. False whenever unprovable."""
+    desc = state.sdfg.arrays[name]
+    extents = desc.shape if isinstance(desc, data.Scalar) else array_desc(state.sdfg, name).shape
     for sink in [n for n in state.data_nodes() if n.data == name and state.in_degree(n) > 0]:
         for edge in state.in_edges(sink):
             for leaf in state.memlet_tree(edge).leaves():
                 memlet = leaf.data
                 if memlet.data != name or memlet.wcr is not None or memlet.dynamic:
+                    continue
+                if not overwrites(leaf.src, leaf.src_conn):
                     continue
                 ranges = as_range(memlet.subset).ranges
                 if len(ranges) != len(extents):
