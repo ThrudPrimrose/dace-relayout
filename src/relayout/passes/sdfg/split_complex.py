@@ -94,15 +94,12 @@ def split_complex(
     if compute not in COMPUTE:
         raise LayoutError(f"split computes {compute!r}; choose one of {list(COMPUTE)}")
     parts = {name: (pair[0], pair[-1]) for name, pair in into.items()}
-    taken = sorted(p for pair in parts.values() for p in pair if p in sdfg.arrays or p in sdfg.symbols)
-    if taken:
-        raise LayoutError(f"split: the parts {taken} are names the program has already")
     check(sdfg, into, compute)
     converted = [n for n in parts if not sdfg.arrays[n].transient and n not in passed]
     if converted and any(isinstance(b, ReturnBlock) for b in sdfg.all_control_flow_blocks()):
         raise LayoutError(f"split of {converted}: the program returns early, past the conversion back")
     everything = set(complex_arrays(sdfg)) <= set(parts)
-    accumulated = rewrite(sdfg, parts, compute, everything)
+    rewrite(sdfg, parts, compute, everything)
     for name, (re, im) in parts.items():
         desc = sdfg.arrays[name]
         if desc.transient:
@@ -116,7 +113,7 @@ def split_complex(
             written = is_written(sdfg, re) or is_written(sdfg, im)
             # An argument written only in part keeps its other elements, so it is converted in too
             partly = written and not (fully_written(sdfg, re) and fully_written(sdfg, im))
-            if partly or name in accumulated or is_read(sdfg, re) or is_read(sdfg, im):
+            if partly or is_read(sdfg, re) or is_read(sdfg, im):
                 start = sdfg.add_state_before(sdfg.start_block, f"split_in_{name}", is_start_block=True)
                 convert(start, name, (re, im), desc, inward=False)
             if written:
@@ -257,9 +254,8 @@ def check_library(state: SDFGState, node: Any, parts: Mapping[str, Sequence[str]
         raise LayoutError(f"split: transpose {node.label!r} has a complex alpha or beta")
 
 
-def rewrite(sdfg: dace.SDFG, parts: Mapping[str, tuple[str, str]], compute: str, everything: bool) -> set[str]:
-    """Split the states of ``sdfg`` and of its nested SDFGs, the parts as transients. Returns the split arrays a
-    product adds to in place, whose old values it reads."""
+def rewrite(sdfg: dace.SDFG, parts: Mapping[str, tuple[str, str]], compute: str, everything: bool) -> None:
+    """Split the states of ``sdfg`` and of its nested SDFGs, the parts as transients."""
     for name, pair in parts.items():
         desc = sdfg.arrays[name]
         for part in pair:
@@ -267,7 +263,6 @@ def rewrite(sdfg: dace.SDFG, parts: Mapping[str, tuple[str, str]], compute: str,
             piece.dtype = COMPONENT[desc.dtype]
             piece.transient = True
             sdfg.add_datadesc(part, piece, find_new_name=False)
-    accumulated: set[str] = set()
     for state in sdfg.states():
         nested: dict[nodes.Node, dict[str, tuple[str, str]]] = {}
         for node in [n for n in state.nodes() if isinstance(n, nodes.NestedSDFG)]:
@@ -275,20 +270,14 @@ def rewrite(sdfg: dace.SDFG, parts: Mapping[str, tuple[str, str]], compute: str,
             if not inner:
                 continue
             bound = [n for n in inner if not node.sdfg.arrays[n].transient]
-            added = rewrite(node.sdfg, inner, compute, everything)
+            rewrite(node.sdfg, inner, compute, everything)
             for name in inner:
                 if name in bound:
                     for part in inner[name]:
                         node.sdfg.arrays[part].transient = False
                 node.sdfg.remove_data(name, validate=False)
             nested[node] = {name: inner[name] for name in bound}
-            accumulated |= {
-                data_name(e.data)
-                for e in state.all_edges(node)
-                if not e.data.is_empty() and (e.dst_conn if e.dst is node else e.src_conn) in added
-            }
-        accumulated |= split_state(state, parts, compute, nested)
-    return accumulated
+        split_state(state, parts, compute, nested)
 
 
 def split_state(
@@ -296,13 +285,13 @@ def split_state(
     parts: Mapping[str, tuple[str, str]],
     compute: str,
     nested: Mapping[nodes.Node, Mapping[str, tuple[str, str]]],
-) -> set[str]:
+) -> None:
     """Every access node of a split array of ``state`` replaced by one per part, every memlet path through
     it rebuilt once per part, and the tasklets, library nodes and nested SDFG connectors at its ends
     rewritten."""
     old = [n for n in state.data_nodes() if n.data in parts]
     if not old:
-        return set()
+        return
     twins: dict[nodes.Node, tuple[nodes.Node, nodes.Node]] = {
         node: (state.add_access(parts[node.data][0]), state.add_access(parts[node.data][1])) for node in old
     }
@@ -315,14 +304,10 @@ def split_state(
     ordering = [(e.src, e.dst) for e in state.edges() if e.data.is_empty() and {e.src, e.dst} & replaced]
     entering: dict[nodes.Node, list[nodes.Node]] = {node: list(pair) for node, pair in twins.items()}
     leaving = dict(entering)
-    accumulated: set[str] = set()
     for node in libraries:
         if type(node).__name__ not in PRODUCT_NODES:
             continue
-        product = product_of(state, node, parts)
-        if product.beta != 0:
-            accumulated.add(data_name(product.out.data))
-        entering[node], leaving[node] = split_gemm(state, product, parts, twins)
+        entering[node], leaving[node] = split_gemm(state, product_of(state, node, parts), parts, twins)
     for node in libraries:
         if type(node).__name__ in PRODUCT_NODES:
             continue
@@ -366,14 +351,13 @@ def split_state(
         n for n in state.data_nodes() if state.degree(n) == 0 and n.data in {p for v in parts.values() for p in v}
     ]:
         state.remove_node(node)
-    return accumulated
 
 
 def part_properties(node: Any, k: int) -> None:
     """The properties of a library node that hold complex values, for its twin of part ``k``."""
     if type(node).__name__ == "Transpose" and node.dtype in COMPONENT:
         node.dtype = COMPONENT[node.dtype]
-    if isinstance(node, SumReduce) and isinstance(node.identity, complex):
+    if isinstance(node, SumReduce) and node.identity is not None:  # a real identity starts the imaginary part at 0
         node.identity = node.identity.imag if k else node.identity.real
 
 

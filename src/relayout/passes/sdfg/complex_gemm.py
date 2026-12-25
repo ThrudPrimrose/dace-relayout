@@ -380,7 +380,7 @@ def mergeable_products(state: SDFGState, by_part: Mapping[str, tuple[str, int]])
     """The groups of real products of ``state`` that are one plain complex ``MatMul`` on the parts of
     ``by_part`` (part -> complex array, part index).
 
-    All four read the parts of the two operands through the same access nodes and subsets, both parts of the result
+    All four read the parts of the two operands through the same access nodes, subsets and transpositions, both parts of the result
     have one subset, and only the second product reads what the first wrote."""
     chains: dict[object, list[tuple[int, dict[tuple[int, int], MatMul], nodes.AccessNode]]] = {}
     products: list[ProductNode] = [n for n in state.nodes() if isinstance(n, MatMul)]
@@ -395,7 +395,8 @@ def mergeable_products(state: SDFGState, by_part: Mapping[str, tuple[str, int]])
             continue
         name, c = by_part[between.data]
         found: dict[tuple[int, int], MatMul] = {}
-        operands: set[tuple[str, str]] = set()
+        #: The operands and their transposition flags.
+        operands: set[tuple[str, str, bool, bool]] = set()
         #: (side, part) -> the access nodes and subsets it is read through; then the subsets written.
         read: dict[tuple[str, int], set[tuple[nodes.Node, str]]] = {}
         written: set[str] = set()
@@ -412,7 +413,7 @@ def mergeable_products(state: SDFGState, by_part: Mapping[str, tuple[str, int]])
             if by_part.get(data_name(outs[0].data)) != (name, c):
                 break
             found[(i, j)] = node
-            operands.add((a[0], b[0]))
+            operands.add((a[0], b[0], node.transA, node.transB))
             read.setdefault(("a", i), set()).add((ins["_a"].src, str(ins["_a"].data.subset)))
             read.setdefault(("b", j), set()).add((ins["_b"].src, str(ins["_b"].data.subset)))
             written.add(str(outs[0].data.subset))
@@ -420,9 +421,8 @@ def mergeable_products(state: SDFGState, by_part: Mapping[str, tuple[str, int]])
             continue
         if any(len(reads) != 1 for reads in read.values()):
             continue
-        a_name, b_name = operands.pop()
         sides = tuple(next(iter(read[side, k])) for side in "ab" for k in (0, 1))
-        chains.setdefault((a_name, b_name, name, sides, written.pop()), []).append((c, found, between))
+        chains.setdefault((operands.pop(), name, sides, written.pop()), []).append((c, found, between))
     groups: list[Group] = []
     for chain in chains.values():
         by_c = {c: (found, between) for c, found, between in chain}

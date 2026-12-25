@@ -441,6 +441,50 @@ def test_a_partly_written_complex_argument_keeps_its_other_elements() -> None:
     np.testing.assert_allclose(b, expected)
 
 
+@pytest.mark.parametrize("identity", [None, 1])
+def test_a_reduction_keeps_what_it_starts_from(identity: int | None) -> None:
+    # Reproducer (never remove): without an identity the old values were lost, and a real one seeded both parts.
+    sdfg = dace.SDFG("reduction_start")
+    sdfg.add_array("A", [4, 3], dace.complex128)
+    sdfg.add_array("out", [3], dace.complex128)
+    state = sdfg.add_state()
+    node = state.add_reduce("lambda x, y: x + y", [0], identity=identity)
+    # a DaCe that declares the node's connectors names them
+    into, out = next(iter(node.in_connectors), None), next(iter(node.out_connectors), None)
+    state.add_edge(state.add_read("A"), None, node, into, dace.Memlet("A[0:4, 0:3]"))
+    state.add_edge(node, out, state.add_write("out"), None, dace.Memlet("out[0:3]"))
+    variant(sdfg, f"split_reduction_{identity}")
+    split_all(sdfg)
+    a, result = draw((4, 3), np.complex128, 43), draw((3,), np.complex128, 44)
+    expected = a.sum(axis=0) + (result if identity is None else identity)
+    sdfg(A=a, out=result)
+    np.testing.assert_allclose(result, expected)
+
+
+def test_a_nested_partial_write_keeps_the_other_elements() -> None:
+    # Reproducer (never remove): the whole-array memlet out of a nested SDFG was taken for a full write.
+    inner = dace.SDFG("writes_one")
+    outer = dace.SDFG("nested_partial")
+    for sdfg in (inner, outer):
+        for name in ("a", "b"):
+            sdfg.add_array(name, [4], dace.complex128)
+    state = inner.add_state()
+    tasklet = state.add_tasklet("double", {"x"}, {"y"}, "y = x * 2")
+    state.add_edge(state.add_read("a"), None, tasklet, "x", dace.Memlet("a[1]"))
+    state.add_edge(tasklet, "y", state.add_write("b"), None, dace.Memlet("b[1]"))
+    state = outer.add_state()
+    nested = state.add_nested_sdfg(inner, {"a"}, {"b"})
+    state.add_edge(state.add_read("a"), None, nested, "a", dace.Memlet("a[0:4]"))
+    state.add_edge(nested, "b", state.add_write("b"), None, dace.Memlet("b[0:4]"))
+    variant(outer, "split_nested_partial")
+    split_all(outer)
+    a, b = draw((4,), np.complex128, 45), draw((4,), np.complex128, 46)
+    expected = b.copy()
+    expected[1] = 2 * a[1]
+    outer(a=a, b=b)
+    np.testing.assert_allclose(b, expected)
+
+
 def test_parts_passed_by_the_caller_replace_the_argument() -> None:
     sdfg = conj_mult128.to_sdfg(simplify=True)
     variant(sdfg, "split_passed")
@@ -527,17 +571,19 @@ def two_products() -> dace.SDFG:
     return sdfg
 
 
-@pytest.mark.parametrize("change", ["subset", "reader"])
+@pytest.mark.parametrize("change", ["subset", "reader", "transposed"])
 def test_products_that_are_not_one_complex_product_are_not_merged(change: str) -> None:
     # Reproducer (never remove): four products were merged by their part indices alone.
     sdfg = two_products()
     by_part = {f"{name}_{part}": (name, k) for name in ("A", "B", "C") for k, part in enumerate(("re", "im"))}
     state = next(s for s in sdfg.states() if any(isinstance(n, MatMul) for n in s.nodes()))
     assert len(mergeable_products(state, by_part)) == 1
-    second = next(n for n in state.nodes() if isinstance(n, MatMul) and n.label.endswith("_re1"))
+    second: Any = next(n for n in state.nodes() if isinstance(n, MatMul) and n.label.endswith("_re1"))
     if change == "subset":
         edge = next(e for e in state.in_edges(second) if e.dst_conn == "_a")
         edge.data.subset = dace.subsets.Range([(1, 1, 1), (0, 2, 1)])
+    elif change == "transposed":
+        second.transA = True
     else:
         between = next(e.src for e in state.in_edges(second) if e.data.is_empty())
         sdfg.add_array("seen", [3, 3], dace.float64)

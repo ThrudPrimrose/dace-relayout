@@ -24,7 +24,10 @@
   value without a split form before it changes anything, and takes complex `exp`, `abs`, `real()` and `imag()`.
   Fixes: a product reduction ran once per part, a partly written argument lost its other elements, an in-place `beta`
   was dropped, `zip_complex` turned a real product on a part into a complex one or failed on an unrelated integer
-  `_re`/`_im` pair, and a tasklet assigning a complex name from its own parts read an overwritten one.
+  `_re`/`_im` pair, a real start value of a sum also started its imaginary part, and a tasklet assigning a complex
+  name from its own parts read an overwritten one.
+- An argument keeps the elements a nested SDFG does not write, and the old values that a `Reduce` without identity or
+  a library node with `beta` adds to, in every pass that converts arguments.
 
 ## 0.5.0 (2026-12-15)
 
