@@ -151,7 +151,7 @@ def check(sdfg: dace.SDFG, parts: Mapping[str, Sequence[str]], compute: str) -> 
             raise LayoutError(f"split of {name!r} into {list(pair)}: name the real and the imaginary part")
         taken = [p for p in pair if p in sdfg.arrays or p in sdfg.symbols]
         if taken:
-            raise LayoutError(f"split of {name!r}: {taken} name existing arrays")
+            raise LayoutError(f"split of {name!r}: the parts {taken} are names the program has already")
     for edge in sdfg.all_interstate_edges(recursive=False):
         read = sorted(set(parts) & {str(s) for s in edge.data.read_symbols()})
         if read:
