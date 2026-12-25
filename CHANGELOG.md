@@ -20,6 +20,8 @@
 - Python requests honour `resident` (no conversion), `keep_layout` (a called function gets a row-major copy in
   the original element type) and `schedule_cleanup`, as SDFG requests do.
   The calls in one statement share one copy of an array; an array the statement also uses beside them is refused.
+- Runs on dace-extended 1.2.0 as well as 1.1.13: block indices are recognized where DaCe moves them out of a floor, and
+  `UntileBlockedLoops` no longer relies on hooks that 1.2.0 removed.
 
 ## 0.5.0 (2026-12-15)
 
