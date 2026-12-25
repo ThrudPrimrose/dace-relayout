@@ -118,29 +118,31 @@ def multiple_of(expression: sympy.Basic, width: int) -> bool:
     return all(isinstance(c, sympy.Integer) and int(c) % width == 0 for c in poly.coeffs())
 
 
-def simplify_blocks(expression: sympy.Basic, outer: sympy.Symbol, inner: sympy.Symbol, width: int) -> sympy.Basic:
-    """``expression`` with ``(width*outer + inner) // width`` as ``outer`` and ``(width*outer + inner) %
-    width`` (any multiple of ``width`` plus ``inner``, modulo ``width``) as ``inner``, knowing ``0 <= inner <
-    width``. The parameters are integers, whether or not their symbols say so, and a symbol is matched by name
+def simplify_blocks(expression: sympy.Basic, inner: sympy.Symbol, width: int) -> sympy.Basic:
+    """``expression`` with ``(width*q + inner) // width`` as ``q`` and ``(width*q + inner) % width`` as ``inner``,
+    knowing ``0 <= inner < width``: ``q`` is the block index of a tile, or 0 where dace moved the block index out of
+    the floor. The parameters are integers, whether or not their symbols say so, and a symbol is matched by name
     (dace's symbols carry their declaration's assumptions, so one made here need not equal the memlet's)."""
     by_name = {str(symbol): symbol for symbol in expression.free_symbols if isinstance(symbol, sympy.Symbol)}
-    outer, inner = by_name.get(str(outer), outer), by_name.get(str(inner), inner)
-    tiled = width * outer + inner
+    inner = by_name.get(str(inner), inner)
     replacements = {}
     for atom in expression.atoms(sympy.Function, sympy.Mod):
         if len(atom.args) != 2 or atom.args[1] != width:
             continue
-        if isinstance(atom, MODULOS) and multiple_of(atom.args[0] - inner, width):
+        blocks = atom.args[0] - inner
+        if not multiple_of(blocks, width):
+            continue
+        if isinstance(atom, MODULOS):
             replacements[atom] = inner
-        elif type(atom).__name__ in FLOORS and sympy.simplify(atom.args[0] - tiled) == 0:
-            replacements[atom] = outer
+        elif type(atom).__name__ in FLOORS:
+            replacements[atom] = sympy.expand(blocks / width)
     return expression.xreplace(replacements)
 
 
-def simplified(subset: subsets.Subset | None, outer: sympy.Symbol, inner: sympy.Symbol, width: int) -> subsets.Range:
+def simplified(subset: subsets.Subset | None, inner: sympy.Symbol, width: int) -> subsets.Range:
     """``subset`` with its blocks read off (:func:`simplify_blocks`)."""
     return subsets.Range(
-        [tuple(simplify_blocks(sympy.sympify(v), outer, inner, width) for v in r) for r in as_range(subset).ranges]
+        [tuple(simplify_blocks(sympy.sympify(v), inner, width) for v in r) for r in as_range(subset).ranges]
     )
 
 
@@ -168,32 +170,30 @@ def tile_by_block(sdfg: dace.SDFG, state: SDFGState, entry: nodes.MapEntry, para
     ranges[k] = (0, symbolic.int_ceil(as_expr(end) + 1, width) - 1, 1)
     outer_entry.map.range = dace.subsets.Range(ranges)
     state.replace(tile, f"{width}*{block}")
-    outer, inner = symbolic.symbol(block), symbolic.symbol(param)
+    inner = symbolic.symbol(param)
     for edge in leaf_edges(state, outer_entry):
-        edge.data.subset = simplified(edge.data.subset, outer, inner, width)
+        edge.data.subset = simplified(edge.data.subset, inner, width)
     return outer_entry
 
 
-def tile_pairs(state: SDFGState, entry: nodes.MapEntry) -> list[tuple[sympy.Symbol, sympy.Symbol, int]]:
-    """``(outer, inner, width)`` for each parameter of ``entry`` that iterates ``0:width`` (a constant
-    block) and each parameter of an enclosing map it may tile."""
+def block_params(entry: nodes.MapEntry) -> list[tuple[sympy.Symbol, int]]:
+    """``(param, width)`` for each parameter of ``entry`` that iterates ``0:width``, a constant block."""
     out = []
     for param, (begin, end, step) in zip(entry.map.params, entry.map.range, strict=True):
         width = sympy.sympify(as_expr(end)) + 1
         if begin == 0 and step == 1 and width.is_Integer:
-            inner = symbolic.symbol(param)
-            out += [(symbolic.symbol(o), inner, int(width)) for o in enclosing_params(state, entry)]
+            out.append((symbolic.symbol(param), int(width)))
     return out
 
 
 def simplify_tiles(sdfg: dace.SDFG) -> None:
-    """Every point access through a tile (``width*outer + inner``, the inner in ``0:width``) read as its
-    block index and offset: ``(width*outer + inner) // width`` is ``outer``, ``% width`` is ``inner``."""
+    """Every point access through a tile (``width*q + inner``, the inner in ``0:width``) read as its block index and
+    offset: ``(width*q + inner) // width`` is ``q``, ``% width`` is ``inner``."""
     for state in sdfg.states():
         for entry in [n for n in state.nodes() if isinstance(n, nodes.MapEntry)]:
-            for outer, inner, width in tile_pairs(state, entry):
+            for inner, width in block_params(entry):
                 for edge in leaf_edges(state, entry):
-                    edge.data.subset = simplified(edge.data.subset, outer, inner, width)
+                    edge.data.subset = simplified(edge.data.subset, inner, width)
 
 
 def untile(sdfg: dace.SDFG) -> int:
@@ -227,7 +227,7 @@ def untile(sdfg: dace.SDFG) -> int:
                     outer = by_name.get(outer_name, symbolic.symbol(outer_name))
                     inner = by_name.get(inner_name, symbolic.symbol(inner_name))
                     # A blocked access reads the tile's block and offset (``// width``, ``% width``) and keeps it.
-                    blocks = [simplify_blocks(v, outer, inner, int(width)) for v in values]
+                    blocks = [simplify_blocks(v, inner, int(width)) for v in values]
                     ranges.append(tuple(v.subs(int(width) * outer + inner, flat) for v in blocks))
                 names = {outer_name, inner_name}
                 if any(sym is not flat and str(sym) in names for r in ranges for v in r for sym in v.free_symbols):
@@ -367,16 +367,16 @@ def tile_loop(loop: LoopRegion, width: int) -> None:
     for state in loop.states():
         for edge in state.edges():
             if not edge.data.is_empty():
-                edge.data.subset = simplified(edge.data.subset, outer, inner, width)
+                edge.data.subset = simplified(edge.data.subset, inner, width)
     for edge in loop.all_interstate_edges(recursive=True):
         edge.data.assignments = {
-            k: symbolic.symstr(simplify_blocks(symbolic.pystr_to_symbolic(v), outer, inner, width)) if var in v else v
+            k: symbolic.symstr(simplify_blocks(symbolic.pystr_to_symbolic(v), inner, width)) if var in v else v
             for k, v in edge.data.assignments.items()
         }
         if var in edge.data.condition.as_string:
             edge.data.condition = CodeBlock(
                 symbolic.symstr(
-                    simplify_blocks(symbolic.pystr_to_symbolic(edge.data.condition.as_string), outer, inner, width)
+                    simplify_blocks(symbolic.pystr_to_symbolic(edge.data.condition.as_string), inner, width)
                 )
             )
 

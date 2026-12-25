@@ -111,7 +111,8 @@ def test_an_interstate_subscript_follows_the_layout() -> None:
         "laid_A[(i + 1) // 4, (i + 1) % 4] * B[i] + laid_A[j // 4, j % 4]"
     )
     box = dace.subsets.Range.from_string("0:N")
-    assert str(physical_subset(box, blocked)) == "0:__int_floor(N + 3, 4), 0:4"
+    blocks = dace.symbolic.pystr_to_symbolic("(N + 3) // 4")
+    assert str(physical_subset(box, blocked)) == f"0:{blocks}, 0:4"
 
 
 if __name__ == "__main__":

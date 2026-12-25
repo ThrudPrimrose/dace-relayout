@@ -4,7 +4,7 @@
 r"""Untile a tiled loop nest whose body reads an array blocked to match the tile, unblocking the array.
 
 :class:`UntileBlockedLoops` is dace's :class:`~dace.transformation.passes.canonicalize.untile_loops.UntileLoops`
-that also admits a case-A body reading ``A[..., py_floor(i, K), ii]`` (last extent ``K``): before the
+that also admits a body reading ``A[..., py_floor(i, K), ii]`` (last extent ``K``): before the
 substitution it flattens that array with :class:`UnblockDimensions`, the inverse of blocking, which merges each
 blocked (outer, inner) dimension pair back into one, ``outer*factor + inner``. It assumes a packed blocked
 array and single-tile outer accesses; multi-tile outer accesses raise. :func:`relayout.passes.sdfg.prepare.prepare`
@@ -16,7 +16,8 @@ An interstate assignment holds a whole expression, so its accesses are located s
 expression as it parses (``0.5 * (A + B)`` prints as ``0.5*A + 0.5*B``); that is accepted.
 """
 
-from typing import Any
+import copy
+from dataclasses import dataclass
 
 from relayout.flavour import extended_only
 
@@ -29,9 +30,11 @@ from dace.sdfg import nodes
 from relayout.passes.sdfg.common import SymbolicLike, as_basic, as_expr, as_range
 from dace.sdfg.state import LoopRegion
 from dace.transformation import pass_pipeline as ppl
+from dace.transformation.passes.analysis import loop_analysis
 from dace.transformation.passes.canonicalize.untile_loops import (
     UntileLoops,
-    _audit_combined_access,
+    _iter_candidate_inners,
+    _tile_size,
     diff_is_zero,
     free_symbol_names,
     memlet_bound_texts,
@@ -79,55 +82,78 @@ def match_block_memlet(
     return [False] * (rank - 2) + [True], [1] * (rank - 2) + [K_const]
 
 
-def blocked_arrays_of(
-    inner: LoopRegion,
-    outer_var: str,
-    inner_var: str,
-    case: str,
-    K_expr: symbolic.SymbolicType,
-    K_const: int | None,
-    sdfg: SDFG,
-    aligned: bool,
-) -> BlockedArrays | None:
-    """:func:`_audit_combined_access` that also admits a case-A read of an array blocked to match the tile, and
-    (tiles starting at multiples of ``K``: ``aligned``) one unblocked already, ``K*py_floor(i, K) + ii``.
-
-    :returns: ``None`` to refuse, else the arrays to unblock before the substitution.
-    """
-    if case == "B":
-        return {} if _audit_combined_access(inner, outer_var, inner_var, case) else None
-    blocked: BlockedArrays = {}
-    for st in inner.states():
-        for e in st.edges():
-            if e.data is None or e.data.data is None:
-                continue
-            # Naming both tile variables is not enough: ``2*i + ii`` collapses to ``k`` as well.
-            texts = memlet_bound_texts(e.data)
-            if aligned:
-                texts = [fold_tile_origin(text, outer_var, K_expr) for text in texts]
-            if all(reads_only_through_sum(text, outer_var, inner_var) for text in texts):
-                continue
-            # A copy reading the array (a scalar the frontend reads it into) keeps its other side as it is.
-            if K_const is None or e.data.subset is None:
-                return None
-            spec = match_block_memlet(sdfg, e.data, outer_var, inner_var, K_expr, K_const)
-            if spec is None or blocked.setdefault(e.data.data, spec) != spec:
-                return None
-    return blocked
-
-
-def fold_tile_origin(text: str, outer_var: str, K_expr: symbolic.SymbolicType) -> str:
+def folded_origin(text: str, outer_var: str, K_expr: symbolic.SymbolicType) -> str:
     """``text`` with ``py_floor(i, K)`` as ``i / K``: exact for a tile origin ``i`` that is a multiple of ``K``, so
     ``K*py_floor(i, K)`` reads as ``i`` and a lone block index stays fractional (and is refused)."""
     block_index = symbolic.pystr_to_symbolic(f"py_floor({outer_var}, {symbolic.symstr(K_expr)})")
     origin = symbolic.pystr_to_symbolic(outer_var)
-    return str(
-        symbolic.symstr(
-            sympy.expand(
-                as_basic(symbolic.pystr_to_symbolic(text)).subs(block_index, as_expr(origin) / as_expr(K_expr))
-            )
-        )
-    )
+    expression = as_basic(symbolic.pystr_to_symbolic(text))
+    return str(symbolic.symstr(sympy.expand(expression.subs(block_index, as_expr(origin) / as_expr(K_expr)))))
+
+
+@dataclass(frozen=True)
+class BlockedTile:
+    """A loop over the points of one tile whose body reads arrays blocked to the tile."""
+
+    points: LoopRegion
+    outer_var: str
+    K_expr: symbolic.SymbolicType
+    arrays: BlockedArrays
+
+
+def tile_memlets(points: LoopRegion) -> list[dace.Memlet]:
+    """The memlets of ``points``' body that name data."""
+    return [
+        e.data for state in points.states() for e in state.edges() if e.data is not None and e.data.data is not None
+    ]
+
+
+def blocked_reads(
+    points: LoopRegion, outer_var: str, K_expr: symbolic.SymbolicType, K_const: int | None, sdfg: SDFG
+) -> BlockedArrays | None:
+    """The arrays to unblock before every memlet of ``points`` reads the tile variables through their sum alone (none
+    for arrays unblocked already, read at ``K*py_floor(i, K) + ii``); ``None`` when some memlet never does."""
+    blocked: BlockedArrays = {}
+    for memlet in tile_memlets(points):
+        # Naming both tile variables is not enough: ``2*i + ii`` collapses to ``k`` as well.
+        texts = [folded_origin(text, outer_var, K_expr) for text in memlet_bound_texts(memlet)]
+        if all(reads_only_through_sum(text, outer_var, points.loop_variable) for text in texts):
+            continue
+        # A copy reading the array (a scalar the frontend reads it into) keeps its other side as it is.
+        if K_const is None or memlet.data is None or memlet.subset is None:
+            return None
+        spec = match_block_memlet(sdfg, memlet, outer_var, points.loop_variable, K_expr, K_const)
+        if spec is None or blocked.setdefault(memlet.data, spec) != spec:
+            return None
+    return blocked
+
+
+def blocked_tile(outer: LoopRegion, sdfg: SDFG) -> BlockedTile | None:
+    """The tile of ``outer`` to flatten, or ``None``. Every tile origin must be a multiple of ``K``, else each element
+    would shift by ``start mod K``."""
+    start, stride = loop_analysis.get_init_assignment(outer), loop_analysis.get_loop_stride(outer)
+    tile = _tile_size(stride) if stride is not None else None
+    if start is None or tile is None or symbolic.simplify(sympy.Mod(start, tile[0])) != 0:
+        return None
+    for points in _iter_candidate_inners(outer):
+        if points.loop_variable:
+            arrays = blocked_reads(points, outer.loop_variable, tile[0], tile[1], sdfg)
+            if arrays is not None and unblock_is_safe(sdfg, arrays):
+                return BlockedTile(points, outer.loop_variable, tile[0], arrays)
+    return None
+
+
+def flatten_tile(sdfg: SDFG, tile: BlockedTile) -> None:
+    """Unblock ``tile``'s arrays and write each block origin ``K*py_floor(i, K)`` of its body as ``i``."""
+    UnblockDimensions(unblock_map=tile.arrays).apply_pass(sdfg, {})
+    for memlet in tile_memlets(tile.points):
+        for subset in (memlet.subset, memlet.other_subset):
+            if subset is not None:
+                folded = as_range(subset)
+                folded.ranges = [
+                    tuple(symbolic.pystr_to_symbolic(folded_origin(str(b), tile.outer_var, tile.K_expr)) for b in r)
+                    for r in folded.ranges
+                ]
 
 
 def unblock_is_safe(sdfg: SDFG, blocked_arrays: BlockedArrays) -> bool:
@@ -161,54 +187,33 @@ def unblock_is_safe(sdfg: SDFG, blocked_arrays: BlockedArrays) -> bool:
     return True
 
 
-def unblock_before_untile(
-    sdfg: SDFG, outer_start: symbolic.SymbolicType, K_expr: symbolic.SymbolicType, blocked_arrays: BlockedArrays
-) -> bool:
-    """Unblock ``blocked_arrays`` so the case-A substitution folds ``py_floor(i, K)*K + ii`` to ``k``.
-
-    :returns: ``False``, with the SDFG untouched, when that fold would move elements.
-    """
-    if not blocked_arrays:
-        return True
-    # Every tile origin must be a multiple of K, else each element shifts by ``start mod K``.
-    if symbolic.simplify(sympy.Mod(outer_start, K_expr)) != 0 or not unblock_is_safe(sdfg, blocked_arrays):
-        return False
-    UnblockDimensions(unblock_map=blocked_arrays).apply_pass(sdfg, {})
-    return True
+def loop_position(sdfg: SDFG, loop: LoopRegion) -> int:
+    """``loop``'s position among the control-flow regions of ``sdfg``, the same in a copy of it."""
+    return next(k for k, region in enumerate(sdfg.all_control_flow_regions()) if region is loop)
 
 
 class UntileBlockedLoops(UntileLoops):
-    """:class:`UntileLoops` that also untiles a case-A nest whose body reads an array blocked to match the tile
-    (``A[..., py_floor(i, K), ii]`` with extent ``K``), unblocking that array in the same rewrite. Needs a
-    concrete ``K``; refuses clamped nests. Takes the Map round trip only when forced: the layout preparation
-    canonicalizes right after, and canonicalize takes the trip there."""
+    """:class:`UntileLoops` that also untiles a nest whose body reads an array blocked to match the tile
+    (``A[..., py_floor(i, K), ii]`` with extent ``K``), unblocking that array in the same rewrite. The array is
+    unblocked only where :class:`UntileLoops` then collapses the nest, which a copy of the SDFG decides."""
 
     def modifies(self) -> ppl.Modifies:
         # Descriptors: an unblocked array changes rank.
         return super().modifies() | ppl.Modifies.Descriptors
 
-    def auto_roundtrip(self, sdfg: SDFG) -> bool:
-        return False
-
-    def audit_candidate(
-        self,
-        candidate: LoopRegion,
-        outer_var: str,
-        case: str,
-        clamped: bool,
-        K_expr: symbolic.SymbolicType,
-        K_const: int | None,
-        sdfg: SDFG,
-        outer_start: symbolic.SymbolicType,
-    ) -> BlockedArrays | None:
-        """The arrays to unblock before collapsing ``candidate`` with its outer tile loop, or ``None`` to refuse."""
-        # The unblock rewrite has no remainder-tile form; canonicalize collapses a clamped nest later.
-        if clamped:
-            return None
-        aligned = symbolic.simplify(sympy.Mod(outer_start, K_expr)) == 0
-        return blocked_arrays_of(candidate, outer_var, candidate.loop_variable, case, K_expr, K_const, sdfg, aligned)
-
-    def prepare_untile(
-        self, sdfg: SDFG, outer_start: symbolic.SymbolicType, K_expr: symbolic.SymbolicType, audit: dict[str, Any]
-    ) -> bool:
-        return unblock_before_untile(sdfg, outer_start, K_expr, audit)
+    def untile_loop(self, outer: LoopRegion, sdfg: SDFG) -> bool:
+        if super().untile_loop(outer, sdfg):
+            return True
+        tile = blocked_tile(outer, sdfg)
+        if tile is None:
+            return False
+        trial = copy.deepcopy(sdfg)
+        trial_outer = list(trial.all_control_flow_regions())[loop_position(sdfg, outer)]
+        assert isinstance(trial_outer, LoopRegion)
+        trial_tile = blocked_tile(trial_outer, trial)
+        assert trial_tile is not None
+        flatten_tile(trial, trial_tile)
+        if not super().untile_loop(trial_outer, trial):
+            return False
+        flatten_tile(sdfg, tile)
+        return bool(super().untile_loop(outer, sdfg))
