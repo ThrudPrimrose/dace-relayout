@@ -5,7 +5,7 @@ its refusals, and the JSON Schema generated from the registry."""
 
 import pytest
 
-from relayout.ops import OPERATIONS, Block, Cast, Distribute, Precision, Requests, Scheme, Startup
+from relayout.ops import OPERATIONS, ArraySpec, Block, Cast, Distribute, Precision, Requests, Scheme, Startup
 from relayout.requests import operation_json, parse_operation, parse_requests, requests_json, requests_schema
 
 REQUEST = {
@@ -125,6 +125,23 @@ def test_the_json_schema_has_one_branch_per_action() -> None:
     assert schema["$defs"]["Precision"]["enum"] == ["fp64", "fp32", "fp16", "bf16", "fp8_e4m3", "fp8_e5m2"]  # type: ignore[index]
     assert by_action["distribute"]["required"] == ["action", "array", "grid_dim"]
     assert by_action["block"]["additionalProperties"] is False
+
+
+# Reproducer: an int32 pair named x_re, x_im made a default zip_complex fail for every array (0.6.0 review)
+def test_a_default_zip_complex_takes_only_the_pairs_a_complex_type_holds() -> None:
+    elements = {
+        "a_re": "float64",
+        "a_im": "float64",
+        "n_re": "int32",
+        "n_im": "int32",
+        "m_re": "float32",
+        "m_im": "float64",
+    }
+    requests = parse_requests({"operations": [{"action": "zip_complex"}]})
+
+    state = requests.run([ArraySpec(name, 1, element=element) for name, element in elements.items()])
+
+    assert set(state.arrays) == {"a", "n_re", "n_im", "m_re", "m_im"}
 
 
 if __name__ == "__main__":
