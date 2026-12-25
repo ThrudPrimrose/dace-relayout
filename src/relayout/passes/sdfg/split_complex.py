@@ -1,34 +1,37 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """``unzip`` of complex arrays: each complex array stored as two real arrays, its real and its imaginary
-part, so a later cast can store each part at any real precision (no complex type exists below complex64).
+part, so a later cast can store each part at any real precision (no complex type exists below complex64)
+and BLAS and vector units work on real data.
 
 The tasklets compute in one of two ways. ``compute="real"`` (the default) writes their complex arithmetic as
 real arithmetic on the parts (:func:`~relayout.passes.sdfg.complex_arithmetic.lower_complex`), so a precision
 pass types each real operation on its own. ``compute="complex"`` keeps the complex arithmetic: a read builds
 the complex value of the array's type from its parts, a write stores its parts, so a cast of the parts
 changes storage only. Every complex array a copy or an MPI exchange connects must be split in the same
-call, as both ends of a copy change type together; a copy runs once per part, an MPI exchange once per part, and
-a complex matrix product becomes four real ones (:mod:`~relayout.passes.sdfg.complex_gemm`).
+call, as both ends of a copy change type together; a copy runs once per part, as does an MPI exchange, a
+transpose, a sum reduction and a memory fill. A matrix, batched, matrix-vector or dot product becomes real
+ones (:mod:`~relayout.passes.sdfg.complex_gemm`). A nested SDFG is split with the arrays flowing into it.
+Every other library node on a split array refuses the split, before anything changes.
 """
 
 import copy
 from collections import OrderedDict
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
+from typing import Any
 
 import dace
 from dace import data, nodes
 from dace.frontend.operations import detect_reduction_type
-from dace.libraries.comm.nodes.allreduce import Allreduce
-from dace.libraries.comm.nodes.reduce import Reduce
+from dace.libraries.standard.nodes.reduce import Reduce as SumReduce
 from dace.properties import CodeBlock
 from dace.sdfg import propagation
 from dace.sdfg.graph import MultiConnectorEdge
-from dace.sdfg.state import SDFGState
+from dace.sdfg.state import ReturnBlock, SDFGState
 
-from relayout.passes.sdfg.common import LayoutError, data_name, is_read, is_written, remove_path_edge
+from relayout.passes.sdfg.common import LayoutError, data_name, fully_written, is_read, is_written, remove_path_edge
 from relayout.passes.sdfg.complex_arithmetic import lower_complex, part_name
-from relayout.passes.sdfg.complex_gemm import is_complex_gemm, split_gemm
+from relayout.passes.sdfg.complex_gemm import PRODUCT_NODES, product_of, split_gemm
 
 __all__ = ["complex_arrays", "split_complex", "with_copies"]
 
@@ -42,6 +45,9 @@ COMPONENT = {dace.complex128: dace.float64, dace.complex64: dace.float32}
 MOVING_NODES = frozenset(
     {"Alltoall", "Allgather", "Gather", "Scatter", "Bcast", "Send", "Recv", "Isend", "Irecv", "Reduce", "Allreduce"}
 )
+
+#: Library nodes that rearrange, fill or sum elements: one per part does it.
+PART_WISE_NODES = frozenset({"Transpose", "TensorTranspose", "CopyLibraryNode", "MemsetLibraryNode"})
 
 #: The MPI reductions that act on each part alone.
 PART_WISE_REDUCTIONS = frozenset({"MPI_SUM"})
@@ -75,143 +81,286 @@ def with_copies(sdfg: dace.SDFG, into: Mapping[str, Sequence[str]]) -> dict[str,
 
 
 def split_complex(
-    sdfg: dace.SDFG, into: Mapping[str, Sequence[str]], compute: str = "real"
+    sdfg: dace.SDFG, into: Mapping[str, Sequence[str]], compute: str = "real", passed: Collection[str] = ()
 ) -> dict[str, tuple[str, str]]:
     """Store each complex array ``name`` of ``into`` as the two real arrays ``into[name]`` (real part,
     imaginary part) of its shape and component precision, the tasklets computing as ``compute`` says
-    (see the module). An argument keeps its descriptor and converts
-    into the parts at the start and back at the end. Refused: a split array in a nested SDFG, on an
-    interstate edge, or copied to or from a complex array not split with it; a tasklet that is not Python or
-    takes a range of it; a reduction other than a sum; a library node other than an MPI exchange or a
-    matrix product."""
+    (see the module). An argument keeps its descriptor and converts into the parts at the start and back
+    at the end, unless it is in ``passed``: then the caller passes the two parts in its place. Refused: a
+    split array on an interstate edge or in a condition, or copied to or from a complex array not split
+    with it; a tasklet that is not Python, takes a range of it, mixes it with an unsplit complex value
+    (``compute="real"``) or has arithmetic with no real form; a reduction other than a sum; a library node
+    with no split form."""
     if compute not in COMPUTE:
         raise LayoutError(f"split computes {compute!r}; choose one of {list(COMPUTE)}")
-    parts = {name: tuple(pair) for name, pair in into.items()}
-    check(sdfg, parts)
-    for name, (re, im) in parts.items():
-        desc = sdfg.arrays[name]
-        for part in (re, im):
-            piece = copy.deepcopy(desc)
-            piece.dtype = COMPONENT[desc.dtype]
-            piece.transient = True
-            sdfg.add_datadesc(part, piece, find_new_name=False)
-    for state in sdfg.states():
-        split_state(state, parts, compute)
+    parts = {name: (pair[0], pair[-1]) for name, pair in into.items()}
+    check(sdfg, into, compute)
+    converted = [n for n in parts if not sdfg.arrays[n].transient and n not in passed]
+    if converted and any(isinstance(b, ReturnBlock) for b in sdfg.all_control_flow_blocks()):
+        raise LayoutError(f"split of {converted}: the program returns early, past the conversion back")
+    everything = set(complex_arrays(sdfg)) <= set(parts)
+    rewrite(sdfg, parts, compute, everything)
     for name, (re, im) in parts.items():
         desc = sdfg.arrays[name]
         if desc.transient:
             sdfg.remove_data(name, validate=False)
-            continue
-        if is_read(sdfg, re) or is_read(sdfg, im):
-            start = sdfg.add_state_before(sdfg.start_block, f"split_in_{name}")
-            convert(start, name, (re, im), desc, inward=False)
-        if is_written(sdfg, re) or is_written(sdfg, im):
-            sinks = [b for b in sdfg.nodes() if sdfg.out_degree(b) == 0]
-            end = sdfg.add_state_after(sinks[0], f"split_out_{name}")
-            convert(end, name, (re, im), desc, inward=True)
+        elif name in passed:
+            for part in (re, im):
+                sdfg.arrays[part].transient = False
+            sdfg.arg_names = [a for n in sdfg.arg_names for a in ((re, im) if n == name else (n,))]
+            sdfg.remove_data(name, validate=False)
+        else:
+            written = is_written(sdfg, re) or is_written(sdfg, im)
+            # An argument written only in part keeps its other elements, so it is converted in too
+            partly = written and not (fully_written(sdfg, re) and fully_written(sdfg, im))
+            if partly or is_read(sdfg, re) or is_read(sdfg, im):
+                start = sdfg.add_state_before(sdfg.start_block, f"split_in_{name}", is_start_block=True)
+                convert(start, name, (re, im), desc, inward=False)
+            if written:
+                sinks = [block for block in sdfg.nodes() if sdfg.out_degree(block) == 0]
+                end = sdfg.add_state(f"split_out_{name}")
+                for sink in sinks:
+                    sdfg.add_edge(sink, end, dace.InterstateEdge())
+                convert(end, name, (re, im), desc, inward=True)
     propagation.propagate_memlets_sdfg(sdfg)
-    return {name: (re, im) for name, (re, im) in parts.items()}
+    return parts
 
 
-def check(sdfg: dace.SDFG, parts: Mapping[str, tuple[str, ...]]) -> None:
+def nested_parts(
+    state: SDFGState, node: nodes.NestedSDFG, parts: Mapping[str, Sequence[str]], everything: bool
+) -> dict[str, tuple[str, str]]:
+    """The arrays of ``node``'s SDFG to split: those bound to a split array, and with them (or when every
+    array splits) its complex transients."""
+    bound = {
+        (e.dst_conn if e.dst is node else e.src_conn)
+        for e in state.all_edges(node)
+        if not e.data.is_empty() and e.data.data in parts
+    }
+    names = sorted(c for c in bound if c is not None)
+    if everything or names:
+        names += [n for n in complex_arrays(node.sdfg) if node.sdfg.arrays[n].transient]
+    return {name: (f"{name}_re", f"{name}_im") for name in names}
+
+
+def check(sdfg: dace.SDFG, parts: Mapping[str, Sequence[str]], compute: str) -> None:
     """Refuse the split before anything changes (see :func:`split_complex`)."""
     for name, pair in parts.items():
         if name not in sdfg.arrays or sdfg.arrays[name].dtype not in COMPONENT:
             raise LayoutError(f"split of {name!r}: no complex array of {sdfg.name!r}")
         if len(pair) != 2:
             raise LayoutError(f"split of {name!r} into {list(pair)}: name the real and the imaginary part")
-        taken = [p for p in pair if p in sdfg.arrays]
+        taken = [p for p in pair if p in sdfg.arrays or p in sdfg.symbols]
         if taken:
-            raise LayoutError(f"split of {name!r}: {taken} name existing arrays")
-    for edge in sdfg.all_interstate_edges():
+            raise LayoutError(f"split of {name!r}: the parts {taken} are names the program has already")
+    for edge in sdfg.all_interstate_edges(recursive=False):
         read = sorted(set(parts) & {str(s) for s in edge.data.read_symbols()})
         if read:
             raise LayoutError(f"split of {read}: an interstate edge reads them")
+    for block in sdfg.all_control_flow_blocks():
+        if isinstance(block, SDFGState):  # holds no condition
+            continue
+        for code in block.get_meta_codeblocks():
+            read = sorted(set(parts) & {str(s) for s in code.get_free_symbols()})
+            if read:
+                raise LayoutError(f"split of {read}: the condition {code.as_string!r} reads them")
+    everything = set(complex_arrays(sdfg)) <= set(parts)
     for state in sdfg.states():
         for node in state.nodes():
             touched = {e.data.data for e in state.all_edges(node) if e.data.data is not None} & set(parts)
+            if isinstance(node, nodes.NestedSDFG):
+                inner = nested_parts(state, node, parts, everything)
+                if inner:
+                    check_nested(state, node, parts, inner, compute)
             if not touched or isinstance(node, (nodes.AccessNode, nodes.EntryNode, nodes.ExitNode)):
                 continue
-            if isinstance(node, nodes.NestedSDFG):
-                raise LayoutError(f"split of {sorted(touched)}: they flow into nested SDFG {node.label!r}; inline it")
             if isinstance(node, nodes.LibraryNode):
                 check_library(state, node, parts)
-            elif isinstance(node, nodes.Tasklet) and node.language is not dace.Language.Python:
-                raise LayoutError(f"split of {sorted(touched)}: tasklet {node.label!r} is not Python")
+            elif isinstance(node, nodes.Tasklet):
+                check_tasklet(state, node, parts, compute)
         for edge in state.edges():
+            if edge.data.is_empty():
+                continue
             ends = [e.data for e in (edge.src, edge.dst) if isinstance(e, nodes.AccessNode)]
             split = next((name for name in [edge.data.data, *ends] if name in parts), None)
             if split is None:
                 continue
             for end in ends:
-                if end not in parts:
+                # A product reads a real operand beside a complex one; a copy changes both its ends together
+                copies = isinstance(edge.src, nodes.AccessNode) and isinstance(edge.dst, nodes.AccessNode)
+                if end not in parts and (copies or end == edge.data.data and sdfg.arrays[end].dtype in COMPONENT):
                     if sdfg.arrays[end].dtype in COMPONENT:
                         raise LayoutError(f"split of {split!r}: it is copied to or from complex {end!r}; split both")
                     raise LayoutError(f"split of {split!r}: {end!r} reinterprets it as real")
             if edge.data.wcr is not None and detect_reduction_type(edge.data.wcr) != dace.dtypes.ReductionType.Sum:
                 raise LayoutError(f"split of {edge.data.data!r}: the reduction {edge.data.wcr} is no sum")
-            for end, conn in ((edge.src, edge.src_conn), (edge.dst, edge.dst_conn)):
-                if isinstance(end, nodes.Tasklet) and edge.data.volume != 1:
-                    raise LayoutError(
-                        f"split of {edge.data.data!r}: tasklet {end.label!r} takes the range {edge.data.subset} "
-                        f"on {conn!r}; a part needs a point access"
-                    )
 
 
-def check_library(state: SDFGState, node: nodes.LibraryNode, parts: Mapping[str, tuple[str, ...]]) -> None:
-    """A library node is split when it is an MPI exchange whose every data edge is a split array."""
+def check_nested(
+    state: SDFGState,
+    node: nodes.NestedSDFG,
+    parts: Mapping[str, tuple[str, ...]] | Mapping[str, Sequence[str]],
+    inner: Mapping[str, tuple[str, str]],
+    compute: str,
+) -> None:
+    for edge in state.all_edges(node):
+        conn = edge.dst_conn if edge.dst is node else edge.src_conn
+        if conn in inner and not edge.data.is_empty() and edge.data.data not in parts:
+            raise LayoutError(f"split: {conn!r} of nested SDFG {node.label!r} also takes {edge.data.data!r}")
+    check(node.sdfg, inner, compute)
+
+
+def check_tasklet(state: SDFGState, node: nodes.Tasklet, parts: Collection[str], compute: str) -> None:
+    reads: list[str] = []
+    writes: list[str] = []
+    for edge in [*state.in_edges(node), *state.out_edges(node)]:
+        conn, names = (edge.dst_conn, reads) if edge.dst is node else (edge.src_conn, writes)
+        if edge.data.is_empty() or conn is None:
+            continue
+        name = data_name(edge.data)
+        if name in parts:
+            names.append(conn)
+            if edge.data.volume != 1:
+                raise LayoutError(
+                    f"split of {name!r}: tasklet {node.label!r} takes the range {edge.data.subset} "
+                    f"on {conn!r}; a part needs a point access"
+                )
+        elif compute == "real" and state.sdfg.arrays[name].dtype in COMPONENT:
+            raise LayoutError(f"split: tasklet {node.label!r} also takes complex {name!r}; split it with the others")
+    if node.language is not dace.Language.Python:
+        raise LayoutError(f"split: tasklet {node.label!r} is not Python")
+    if compute == "real":
+        lower_complex(node.code.as_string, reads, writes)
+
+
+def check_library(state: SDFGState, node: Any, parts: Mapping[str, Sequence[str]]) -> None:
+    """A library node is split when one node per part does its work, or when it is a product."""
     kind = type(node).__name__
-    if is_complex_gemm(node):
-        others = sorted({data_name(e.data) for e in state.all_edges(node) if not e.data.is_empty()} - set(parts))
-        if others:
-            raise LayoutError(f"split: matrix product {node.label!r} also reads or writes {others}; split them with it")
+    if kind in PRODUCT_NODES:
+        product_of(state, node, {name: (pair[0], pair[-1]) for name, pair in parts.items()})
         return
-    if kind not in MOVING_NODES:
-        raise LayoutError(f"split: library node {node.label!r} ({kind}) computes on complex values; expand it first")
+    summing = issubclass(type(node), SumReduce)  # DaCe's standard Reduce shares its name with the MPI node
+    moves = kind in MOVING_NODES and not summing
+    if not (moves or kind in PART_WISE_NODES or summing):
+        raise LayoutError(
+            f"split: library node {node.label!r} ({kind}) computes on complex values and has no split form"
+        )
     others = sorted({e.data.data for e in state.all_edges(node) if e.data.data and e.data.data not in parts})
     if others:
-        raise LayoutError(f"split: MPI node {node.label!r} also moves {others}; split them with it")
-    if isinstance(node, (Allreduce, Reduce)) and node.op not in PART_WISE_REDUCTIONS:
+        raise LayoutError(f"split: library node {node.label!r} also moves {others}; split them with it")
+    if moves and kind in ("Allreduce", "Reduce") and node.op not in PART_WISE_REDUCTIONS:
         raise LayoutError(f"split: MPI node {node.label!r} reduces with {node.op}, which mixes the parts")
+    if summing and detect_reduction_type(node.wcr) != dace.dtypes.ReductionType.Sum:
+        raise LayoutError(f"split: reduction {node.label!r} with {node.wcr} is no sum")
+    properties = {p.attr_name: value for p, value in node.properties()}
+    if kind == "TensorTranspose" and any(complex(properties[k]).imag != 0 for k in ("alpha", "beta")):
+        raise LayoutError(f"split: transpose {node.label!r} has a complex alpha or beta")
 
 
-def split_state(state: SDFGState, parts: Mapping[str, tuple[str, ...]], compute: str) -> None:
+def rewrite(sdfg: dace.SDFG, parts: Mapping[str, tuple[str, str]], compute: str, everything: bool) -> None:
+    """Split the states of ``sdfg`` and of its nested SDFGs, the parts as transients."""
+    for name, pair in parts.items():
+        desc = sdfg.arrays[name]
+        for part in pair:
+            piece = copy.deepcopy(desc)
+            piece.dtype = COMPONENT[desc.dtype]
+            piece.transient = True
+            sdfg.add_datadesc(part, piece, find_new_name=False)
+    for state in sdfg.states():
+        nested: dict[nodes.Node, dict[str, tuple[str, str]]] = {}
+        for node in [n for n in state.nodes() if isinstance(n, nodes.NestedSDFG)]:
+            inner = nested_parts(state, node, parts, everything)
+            if not inner:
+                continue
+            bound = [n for n in inner if not node.sdfg.arrays[n].transient]
+            rewrite(node.sdfg, inner, compute, everything)
+            for name in inner:
+                if name in bound:
+                    for part in inner[name]:
+                        node.sdfg.arrays[part].transient = False
+                node.sdfg.remove_data(name, validate=False)
+            nested[node] = {name: inner[name] for name in bound}
+        split_state(state, parts, compute, nested)
+
+
+def split_state(
+    state: SDFGState,
+    parts: Mapping[str, tuple[str, str]],
+    compute: str,
+    nested: Mapping[nodes.Node, Mapping[str, tuple[str, str]]],
+) -> None:
     """Every access node of a split array of ``state`` replaced by one per part, every memlet path through
-    it rebuilt once per part, and the tasklets and MPI nodes at its ends rewritten (:func:`split_tasklet`)."""
+    it rebuilt once per part, and the tasklets, library nodes and nested SDFG connectors at its ends
+    rewritten."""
     old = [n for n in state.data_nodes() if n.data in parts]
     if not old:
         return
     twins: dict[nodes.Node, tuple[nodes.Node, nodes.Node]] = {
         node: (state.add_access(parts[node.data][0]), state.add_access(parts[node.data][1])) for node in old
     }
-    for node in [n for n in state.nodes() if is_complex_gemm(n)]:
-        if any(e.data.data in parts for e in state.all_edges(node)):
-            split_gemm(state, node, parts, twins)
-    for node in [n for n in state.nodes() if isinstance(n, nodes.LibraryNode)]:
-        if any(e.data.data in parts for e in state.all_edges(node)):
-            twins[node] = (node, copy.deepcopy(node))
-            state.add_node(twins[node][1])
+    libraries = [
+        n
+        for n in state.nodes()
+        if isinstance(n, nodes.LibraryNode) and any(e.data.data in parts for e in state.all_edges(n))
+    ]
+    replaced = {*old, *libraries}
+    ordering = [(e.src, e.dst) for e in state.edges() if e.data.is_empty() and {e.src, e.dst} & replaced]
+    entering: dict[nodes.Node, list[nodes.Node]] = {node: list(pair) for node, pair in twins.items()}
+    leaving = dict(entering)
+    for node in libraries:
+        if type(node).__name__ not in PRODUCT_NODES:
+            continue
+        entering[node], leaving[node] = split_gemm(state, product_of(state, node, parts), parts, twins)
+    for node in libraries:
+        if type(node).__name__ in PRODUCT_NODES:
+            continue
+        twins[node] = (node, copy.deepcopy(node))
+        state.add_node(twins[node][1])
+        for k, twin in enumerate(twins[node]):
+            part_properties(twin, k)
+        entering[node] = leaving[node] = list(twins[node])
     reads: dict[nodes.Tasklet, dict[str, str]] = {}
     writes: dict[nodes.Tasklet, dict[str, str]] = {}
     done: set[MultiConnectorEdge[dace.Memlet]] = set()
     for node in old:
         for edge in list(state.out_edges(node)) + list(state.in_edges(node)):
-            if edge in done or edge not in state.edges():
+            if edge in done or edge not in state.edges() or edge.data.is_empty():
                 continue
             tree = state.memlet_tree(edge)
             for leaf in list(tree.leaves()):
-                rebuild(state, leaf, parts, twins, reads, writes)
+                rebuild(state, leaf, parts, twins, nested, reads, writes)
             for old_edge in list(tree):
                 done.add(old_edge)
                 remove_path_edge(state, old_edge)
-    for library, (_, twin) in twins.items():
-        if isinstance(library, nodes.LibraryNode):
-            for edge in [e for e in state.all_edges(library) if e.data.is_empty()]:
-                rewire_twin(state, edge, library, twin)
+    for node, connectors in nested.items():
+        for conn in connectors:
+            node.remove_in_connector(conn)
+            node.remove_out_connector(conn)
+    for source, target in ordering:
+        for before in leaving.get(source, [source]):
+            for after in entering.get(target, [target]):
+                if before is not after:
+                    state.add_nedge(before, after, dace.Memlet())
     for tasklet in OrderedDict.fromkeys([*reads, *writes]):
         split_tasklet(tasklet, reads.get(tasklet, {}), writes.get(tasklet, {}), compute)
+    for node, pair in twins.items():
+        if isinstance(node, nodes.LibraryNode):
+            for edge in [e for e in state.all_edges(node) if e.data.is_empty()]:
+                if edge in state.edges() and (edge.src in pair and edge.dst in pair):
+                    state.remove_edge(edge)
     for node in old:
         state.remove_node(node)
+    for node in [
+        n for n in state.data_nodes() if state.degree(n) == 0 and n.data in {p for v in parts.values() for p in v}
+    ]:
+        state.remove_node(node)
+
+
+def part_properties(node: Any, k: int) -> None:
+    """The properties of a library node that hold complex values, for its twin of part ``k``."""
+    if type(node).__name__ == "Transpose" and node.dtype in COMPONENT:
+        node.dtype = COMPONENT[node.dtype]
+    if isinstance(node, SumReduce) and node.identity is not None:  # a real identity starts the imaginary part at 0
+        node.identity = node.identity.imag if k else node.identity.real
 
 
 def rebuild(
@@ -219,12 +368,13 @@ def rebuild(
     leaf: MultiConnectorEdge[dace.Memlet],
     parts: Mapping[str, tuple[str, ...]],
     twins: Mapping[nodes.Node, tuple[nodes.Node, nodes.Node]],
+    nested: Mapping[nodes.Node, Mapping[str, tuple[str, str]]],
     reads: dict[nodes.Tasklet, dict[str, str]],
     writes: dict[nodes.Tasklet, dict[str, str]],
 ) -> None:
     """The memlet path of ``leaf`` once per part: split arrays named by their part, access and library
-    ends by their twin of that part, a tasklet end by the connector of that part (recorded in ``reads``
-    or ``writes`` with its complex type)."""
+    ends by their twin of that part, a nested SDFG end by the connector of that part, a tasklet end too
+    (recorded in ``reads`` or ``writes`` with its complex type)."""
     path = state.memlet_path(leaf)
     whole = state.sdfg.arrays[leaf.data.data].dtype.to_string()
     src, dst = path[0].src, path[-1].dst
@@ -233,6 +383,12 @@ def rebuild(
         memlet = copy.deepcopy(leaf.data)
         memlet.data = parts[data_name(memlet)][k]
         src_conn, dst_conn = path[0].src_conn, path[-1].dst_conn
+        if src in nested and src_conn in nested[src]:
+            src_conn = nested[src][src_conn][k]
+            src.add_out_connector(src_conn, force=True)  # an array read and written is both connectors
+        if dst in nested and dst_conn in nested[dst]:
+            dst_conn = nested[dst][dst_conn][k]
+            dst.add_in_connector(dst_conn, force=True)
         if isinstance(src, nodes.Tasklet):
             writes.setdefault(src, {})[src_conn] = whole
             src_conn = part_connector(src_conn, k)
@@ -250,14 +406,6 @@ def rebuild(
             memlet=memlet,
             propagate=False,  # the state is half rebuilt; split_complex propagates once at the end
         )
-
-
-def rewire_twin(state: SDFGState, edge: MultiConnectorEdge[dace.Memlet], library: nodes.Node, twin: nodes.Node) -> None:
-    """An edge of an MPI node that carries no split array (an empty ordering edge) given to its twin too."""
-    if edge.src is library:
-        state.add_edge(twin, edge.src_conn, edge.dst, edge.dst_conn, copy.deepcopy(edge.data))
-    else:
-        state.add_edge(edge.src, edge.src_conn, twin, edge.dst_conn, copy.deepcopy(edge.data))
 
 
 def part_connector(conn: str, k: int) -> str:
@@ -287,12 +435,13 @@ def convert(state: SDFGState, name: str, pair: tuple[str, ...], desc: data.Data,
     index = [f"__s{k}" for k in range(len(desc.shape))]
     ranges = {i: f"0:{extent}" for i, extent in zip(index, desc.shape, strict=True)}
     point = ", ".join(index)
-    whole = {"v": dace.Memlet(f"{name}[{point}]")}
-    split = {"r": dace.Memlet(f"{pair[0]}[{point}]"), "i": dace.Memlet(f"{pair[1]}[{point}]")}
+    # connectors no array may be named after
+    whole = {"__v": dace.Memlet(f"{name}[{point}]")}
+    split = {"__re": dace.Memlet(f"{pair[0]}[{point}]"), "__im": dace.Memlet(f"{pair[1]}[{point}]")}
     if inward:
-        build = f"v = dace.{desc.dtype.to_string()}(r, i)"
+        build = f"__v = dace.{desc.dtype.to_string()}(__re, __im)"
         state.add_mapped_tasklet(f"split_out_{name}", ranges, split, build, whole, external_edges=True)
     else:
         state.add_mapped_tasklet(
-            f"split_in_{name}", ranges, whole, "r = real(v)\ni = imag(v)", split, external_edges=True
+            f"split_in_{name}", ranges, whole, "__re = real(__v)\n__im = imag(__v)", split, external_edges=True
         )

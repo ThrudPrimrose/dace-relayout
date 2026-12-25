@@ -24,6 +24,12 @@ COMPLEX_CASTS = frozenset(
     if not (prefix in ("np.", "numpy.") and name == "complex")
 )
 
+#: Calls of one complex argument that give its real part, its imaginary part, its magnitude and its exponential.
+REALS = frozenset({"real", "np.real", "numpy.real"})
+IMAGS = frozenset({"imag", "np.imag", "numpy.imag"})
+ABSOLUTES = frozenset({"abs", "Abs", "np.abs", "np.absolute", "numpy.abs", "numpy.absolute"})
+EXPONENTIALS = frozenset({"exp", "np.exp", "numpy.exp", "cmath.exp"})
+
 #: Calls of one complex argument that conjugate it.
 CONJUGATES = frozenset({"conj", "conjugate", "np.conj", "numpy.conj", "np.conjugate", "numpy.conjugate"})
 
@@ -94,10 +100,12 @@ class Lowering:
         target = node.targets[0].id
         value = self.expression(node.value)
         if target in self.outputs:
+            value = self.before_assigning(target, value)
             for k, part in enumerate((value.re, value.im)):
                 self.body.append(ast.Assign([ast.Name(part_name(target, k), ast.Store())], part or zero(), lineno=0))
             self.env[target] = Pair(ast.Name(part_name(target, 0)), ast.Name(part_name(target, 1)))
         elif value.im is not None or target in self.env:
+            value = self.before_assigning(target, value)
             stored = []
             for k, part in enumerate((value.re, value.im)):
                 name = part_name(target, k)
@@ -106,6 +114,17 @@ class Lowering:
             self.env[target] = Pair(stored[0], stored[1])
         else:
             self.body.append(ast.Assign([ast.Name(target, ast.Store())], value.re or zero(), lineno=0))
+
+    def before_assigning(self, target: str, value: Pair) -> Pair:
+        """``value`` with its imaginary part computed ahead of the two assignments to ``target``, when it reads the
+        real part that the first of them overwrites."""
+        overwritten = part_name(target, 0)
+        if value.im is None or not any(isinstance(n, ast.Name) and n.id == overwritten for n in ast.walk(value.im)):
+            return value
+        name = part_name(f"__z{self.count}", 1)
+        self.count += 1
+        self.body.append(ast.Assign([ast.Name(name, ast.Store())], value.im, lineno=0))
+        return Pair(value.re, ast.Name(name))
 
     def touches(self, node: ast.AST) -> bool:
         return any(isinstance(n, ast.Name) and (n.id in self.env or n.id in self.outputs) for n in ast.walk(node))
@@ -181,7 +200,18 @@ class Lowering:
         if name in CONJUGATES and len(node.args) == 1:
             value = self.expression(node.args[0])
             return Pair(value.re, negate(value.im))
-        if name == "abs" and len(node.args) == 1:
+        if name in REALS | IMAGS and len(node.args) == 1:
+            value = self.expression(node.args[0])
+            return Pair((value.re if name in REALS else value.im) or zero(), None)
+        if name in EXPONENTIALS and len(node.args) == 1:
+            value = self.temporary(self.expression(node.args[0]))
+            if value.im is None:
+                return Pair(ast.Call(node.func, [value.re or zero()], []), None)
+            scale = self.temporary(Pair(ast.Call(ast.Name("exp"), [value.re or zero()], []), None)).re
+            cosine = ast.Call(ast.Name("cos"), [value.im], [])
+            sine = ast.Call(ast.Name("sin"), [value.im], [])
+            return self.temporary(Pair(binary(scale, ast.Mult(), cosine), binary(scale, ast.Mult(), sine)))
+        if name in ABSOLUTES and len(node.args) == 1:
             value = self.temporary(self.expression(node.args[0]))
             if value.im is None:
                 return Pair(ast.Call(ast.Name("abs"), [value.re or zero()], []), None)

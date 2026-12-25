@@ -29,6 +29,7 @@ from relayout.ops import (
     Zip,
     ZipComplex,
     complex_parts,
+    run,
 )
 from ordered_set import OrderedSet
 from relayout.passes.sdfg.pack_mpi_buffers import MpiBuffer, pack_mpi_buffers
@@ -69,7 +70,9 @@ def apply_requests(
     :param convert: If ``True``, convert non-resident arguments at program entry/exit; if ``False``, assume
         laid-out arguments are passed directly by the caller.
     :param cast: Optional callback implementing SDFG precision casts (required if ``requests`` contains a ``Cast``).
-    :return: Mapping from each requested array name to its active working container name in ``sdfg``.
+    :return: Mapping from each cast or laid-out array name to its working container name in ``sdfg``. An array
+        ``unzip`` or ``unzip_complex`` splits has two containers and no entry: its parts are the names of the
+        ``unzip``, or :func:`~relayout.ops.complex_parts` of the array.
     :raises LayoutError: If any request operation is unsupported, a ``cast`` lacks a callback, or ``resident`` /
         ``keep_layout`` names invalid targets.
     """
@@ -106,9 +109,8 @@ def apply_requests(
     for op in requests.operations:
         if isinstance(op, UnzipComplex):
             names = list(op.arrays) if op.arrays is not None else complex_arrays(sdfg)
-            split_complex(
-                sdfg, with_copies(sdfg, {working.pop(n, n): complex_parts(n) for n in names}), op.compute.value
-            )
+            sources = {working.pop(n, n): complex_parts(n) for n in names}
+            split_complex(sdfg, with_copies(sdfg, sources), op.compute.value, () if convert else tuple(sources))
             continue
         if isinstance(op, ZipComplex):
             names = list(op.arrays) if op.arrays is not None else part_pairs(sdfg)
@@ -116,7 +118,8 @@ def apply_requests(
             continue
         if splits_complex(sdfg, working, op):
             assert isinstance(op, Unzip)
-            split_complex(sdfg, with_copies(sdfg, {working.pop(op.array, op.array): op.into}))
+            source = working.pop(op.array, op.array)
+            split_complex(sdfg, with_copies(sdfg, {source: op.into}), passed=() if convert else (source,))
             continue
         if isinstance(op, Cast):
             if cast is None:  # refused above; the local guard narrows the callback for the type checkers
@@ -166,9 +169,10 @@ def spec(name: str, desc: data.Array) -> ArraySpec:
 
 
 def part_pairs(sdfg: dace.SDFG) -> list[str]:
-    """Every complex array name whose real and imaginary part (:func:`~relayout.ops.complex_parts`) both exist."""
-    stems = sorted(name.removesuffix("_re") for name in sdfg.arrays if name.endswith("_re"))
-    return [stem for stem in stems if complex_parts(stem)[1] in sdfg.arrays]
+    """The complex arrays a default ``zip_complex`` makes of ``sdfg``'s arrays (:meth:`~relayout.ops.ZipComplex.chosen`)."""
+    # a part may be an array or a scalar
+    specs = [spec(name, desc) for name, desc in sdfg.arrays.items() if name.endswith(("_re", "_im"))]
+    return sorted(ZipComplex().chosen(run((), specs, None, sdfg.name)))
 
 
 def splits_complex(sdfg: dace.SDFG, working: dict[str, str], op: object) -> bool:
