@@ -161,7 +161,7 @@ def apply_requests(
     return working
 
 
-def spec(name: str, desc: data.Array) -> ArraySpec:
+def spec(name: str, desc: data.Data) -> ArraySpec:
     """The request's view of array ``name``: a complex array is the native struct ``(re, im)``."""
     if desc.dtype in COMPONENT:
         return ArraySpec(name, len(desc.shape), members=("re", "im"), native=True, element=element(desc.dtype))

@@ -15,7 +15,7 @@ import sympy
 from dace import symbolic
 from dace.transformation import pass_pipeline as ppl
 
-from relayout.passes.sdfg.common import SymbolicLike, as_basic, as_expr, as_range, simplified
+from relayout.passes.sdfg.common import SymbolicLike, array_desc, as_basic, as_expr, as_range, simplified
 
 __all__ = ["UnblockDimensions", "rewrite_expression", "rewrite_subscript_indices"]
 
@@ -86,8 +86,7 @@ class UnblockDimensions(ppl.Pass):
 
     # Descriptor / memlet / interstate rewrites (recurse into nested SDFGs)
     def replace_array(self, sdfg: dace.SDFG, arr_name: str, new_shape: list[SymbolicLike]) -> None:
-        arr = sdfg.arrays[arr_name]
-        datadesc = copy.deepcopy(arr)
+        datadesc = copy.deepcopy(array_desc(sdfg, arr_name))
         sdfg.remove_data(arr_name, validate=False)
         sdfg.add_array(
             name=arr_name,

@@ -22,7 +22,7 @@ from dace import symbolic
 from dace.sdfg import propagation
 
 from relayout.passes.sdfg.canonicalize_schedule import canonicalize_schedule
-from relayout.passes.sdfg.common import CONVERSION, covers, laid_out_descriptor
+from relayout.passes.sdfg.common import CONVERSION, array_desc, covers, laid_out_descriptor
 from relayout.passes.sdfg.placement import Laid
 from relayout.passes.sdfg.rewrite_accesses import rewrite_accesses, transfer
 from relayout.layout import IndexMap
@@ -284,7 +284,7 @@ def relayout_costs(
 ) -> dict[EdgeKey, float]:
     out = {}
     for array, options in layouts.items():
-        seconds = float(symbolic.evaluate(relayout_time(sdfg.arrays[array], p), symbol_values(symbols)))
+        seconds = float(symbolic.evaluate(relayout_time(array_desc(sdfg, array), p), symbol_values(symbols)))
         out.update({(array, a.tag, b.tag): seconds for a, b in itertools.permutations(options, 2)})
     return out
 
@@ -497,7 +497,7 @@ def plan(sdfg: dace.SDFG, kernels: list[Kernel], array: str, trajectory: list[La
     another gets a buffer of its own layout, converted from the latest one unless its first kernel
     provably overwrites the array before reading it. A write leaves its buffer the only one current; at
     the end the program's buffer must be current."""
-    desc = sdfg.arrays[array]
+    desc = array_desc(sdfg, array)
     shape = [str(extent) for extent in desc.shape]
     identity_map = IndexMap.identity(shape)
     current = {array: identity_map}

@@ -147,8 +147,8 @@ ROOT_ONLY = frozenset({"Gather", "Reduce"})
 def overwrites(node: nodes.Node, conn: str | None) -> bool:
     """Whether ``node`` writes every element of its output memlet at ``conn``, keeping no old value of it."""
     if isinstance(node, nodes.NestedSDFG):
-        inner = node.sdfg.arrays[conn]
-        return not isinstance(inner, data.View) and fully_written(node.sdfg, str(conn))
+        assert conn is not None, "a nested SDFG's output edge names its connector"
+        return not isinstance(node.sdfg.arrays[conn], data.View) and fully_written(node.sdfg, conn)
     if isinstance(node, Reduce):
         return node.identity is not None
     if isinstance(node, nodes.LibraryNode):
