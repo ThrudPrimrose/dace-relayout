@@ -13,9 +13,9 @@ requires-python = ">=3.12"
 license = "GPL-3.0-or-later"
 license-files = ["LICENSE"]
 authors = [{ name = "Yakup Budanaz", email = "budanaz.yakup@gmail.com" }]
-# DaCe comes through one of two extras, never both and never neither (each installs the `dace` package): `main`
-# (spcl's dace, a subset: the features built on modules only dace-extended has raise an error naming `extended`)
-# or `extended` (dace-extended, every feature). Importing relayout with neither raises an ImportError saying so.
+# DaCe comes through one of two extras, never both and never neither (each installs the `dace` package): `dace`
+# (spcl's dace, a subset: the features built on modules only dace-extended has raise an error naming `dace-extended`)
+# or `dace-extended` (every feature). Importing relayout with neither raises an ImportError saying so.
 # hpcagent-bench depends on relayout, so relayout never depends on it.
 dependencies = [
     "ml-dtypes>=0.7.0",
