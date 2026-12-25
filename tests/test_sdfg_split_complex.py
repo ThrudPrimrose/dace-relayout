@@ -5,14 +5,22 @@ tasklets keep computing in complex, so the program computes what it computed bef
 the parts take layouts of their own."""
 
 import math
+from collections.abc import Callable
+from typing import Any
 
 import dace
 import numpy as np
 import pytest
+from dace.libraries.blas.nodes.batched_matmul import BatchedMatMul
+from dace.libraries.blas.nodes.dot import Dot
+from dace.libraries.blas.nodes.gemm import Gemm
+from dace.libraries.blas.nodes.gemv import Gemv
+from dace.libraries.blas.nodes.matmul import MatMul
 
-from relayout.passes.sdfg.apply_requests import apply_requests
+from relayout.passes.sdfg.apply_requests import apply_requests, part_pairs
 from relayout.passes.sdfg.common import LayoutError
 from relayout.passes.sdfg.complex_arithmetic import lower_complex
+from relayout.passes.sdfg.complex_gemm import mergeable_products
 from relayout.passes.sdfg.split_complex import complex_arrays, split_complex
 from relayout.requests import parse_requests
 from tests.conftest import variant
@@ -132,12 +140,14 @@ def test_a_copy_to_a_complex_array_left_whole_is_refused() -> None:
         "t = a * b\nout = t * t - 1j",
         "out = abs(a / b) + dace.complex128(a.real, 3.0)",
         "out = -a\nout += b",
+        "out = exp(a * 1j) + abs(b) + real(a) * imag(b)",
     ],
 )
 def test_real_arithmetic_on_the_parts_computes_the_complex_result(code: str) -> None:
     """The lowered code run on floats gives the parts of what the complex code gives."""
     a, b = 0.3 - 1.7j, -2.1 + 0.4j
-    names = {"conj": np.conj, "abs": abs, "dace": dace, "sqrt": math.sqrt}
+    names = {"conj": np.conj, "abs": abs, "dace": dace, "sqrt": math.sqrt, "exp": np.exp, "cos": math.cos}
+    names |= {"sin": math.sin, "real": np.real, "imag": np.imag}
     whole = dict(names, a=a, b=b)
     exec(code.replace("dace.complex128", "complex"), whole)
     parts = dict(names, a__re=a.real, a__im=a.imag, b__re=b.real, b__im=b.imag)
@@ -147,7 +157,19 @@ def test_real_arithmetic_on_the_parts_computes_the_complex_result(code: str) -> 
 
 def test_a_complex_value_reaching_an_unknown_call_is_refused() -> None:
     with pytest.raises(LayoutError, match="no real form"):
-        lower_complex("out = exp(a)", ["a"], ["out"])
+        lower_complex("out = log(a)", ["a"], ["out"])
+
+
+@pytest.mark.parametrize(
+    "code", ["c = a\nc = complex(c.imag, c.real)\nout = c", "c = a\nc = conj(complex(c.imag, c.real))\nout = c"]
+)
+def test_a_name_assigned_from_its_own_parts_reads_both_before_writing_either(code: str) -> None:
+    # Reproducer (never remove): the real part was overwritten before the imaginary part read it.
+    parts = {"a__re": 1.0, "a__im": 2.0}
+    exec(lower_complex(code, ["a"], ["out"]), parts)
+    expected = {"a": 1 + 2j, "conj": np.conj}
+    exec(code, expected)
+    assert complex(parts["out__re"], parts["out__im"]) == expected["out"]
 
 
 @dace.program
@@ -218,3 +240,306 @@ def test_zip_complex_gathers_the_tasklets_of_one_element() -> None:
     out = np.zeros(6)
     sdfg(x=x, y=y, out=out, N=6)
     np.testing.assert_allclose(out, x * x - y * y + 2.0 * x * y)
+
+
+def operand(values: np.ndarray, op: str) -> np.ndarray:
+    return values if op == "N" else values.T if op == "T" else values.conj().T
+
+
+def split_all(sdfg: dace.SDFG, passed: tuple[str, ...] = ()) -> None:
+    split_complex(sdfg, {n: (f"{n}_re", f"{n}_im") for n in complex_arrays(sdfg)}, passed=passed)
+    sdfg.validate()
+
+
+def add_arrays(sdfg: dace.SDFG, values: dict[str, np.ndarray]) -> None:
+    for name, value in values.items():
+        sdfg.add_array(name, value.shape, dace.typeclass(value.dtype.type))
+
+
+def node_graph(
+    node: dace.nodes.LibraryNode,
+    values: dict[str, np.ndarray],
+    reads: dict[str, str],
+    write: tuple[str, str],
+    wcr: str | None = None,
+) -> dace.SDFG:
+    """One state: ``node`` reading ``reads`` (connector -> array) and writing ``write``."""
+    sdfg = dace.SDFG(node.label)
+    add_arrays(sdfg, values)
+    state = sdfg.add_state()
+    state.add_node(node)
+    for conn, name in reads.items():
+        node.add_in_connector(conn, force=True)
+        state.add_edge(state.add_read(name), None, node, conn, dace.Memlet.from_array(name, sdfg.arrays[name]))
+    conn, name = write
+    node.add_out_connector(conn, force=True)
+    memlet = dace.Memlet.from_array(name, sdfg.arrays[name])
+    memlet.wcr = wcr
+    state.add_edge(node, conn, state.add_write(name), None, memlet)
+    return sdfg
+
+
+def real_draw(shape: tuple[int, ...], seed: int) -> np.ndarray:
+    return np.random.default_rng(seed).random(shape) - 0.5
+
+
+@pytest.mark.parametrize("op_a", ["N", "T", "C"])
+@pytest.mark.parametrize("op_b", ["N", "T", "C"])
+@pytest.mark.parametrize(("alpha", "beta"), [(1, 0), (2.5, -1.5), (0.5 - 2j, 0), (1.5, 0.25 + 1j), (-1j, 2.0)])
+def test_a_complex_gemm_splits_for_every_op_and_coefficient(
+    op_a: str, op_b: str, alpha: complex, beta: complex
+) -> None:
+    """``C = alpha op(A) op(B) + beta C``; a conjugate transpose arrives as a conjugating map and a transposed read."""
+    m, k, n = 3, 4, 5
+    shape_a = (m, k) if op_a == "N" else (k, m)
+    shape_b = (k, n) if op_b == "N" else (n, k)
+    values = {
+        "A": draw(shape_a, np.complex128, 20),
+        "B": draw(shape_b, np.complex128, 21),
+        "C": draw((m, n), np.complex128, 22),
+    }
+    sdfg = dace.SDFG(f"gemm_{op_a}{op_b}")
+    add_arrays(sdfg, values)
+    state = sdfg.add_state()
+    coefficients: dict[str, Any] = {"alpha": alpha, "beta": beta}
+    node = Gemm("gemm", transA=op_a != "N", transB=op_b != "N", **coefficients)
+    state.add_node(node)
+    for conn, name, op, shape in (("_a", "A", op_a, shape_a), ("_b", "B", op_b, shape_b)):
+        source = state.add_read(name)
+        if op == "C":
+            conjugated, _ = sdfg.add_transient(f"conj_{name}", shape, dace.complex128)
+            written = state.add_access(conjugated)
+            state.add_mapped_tasklet(
+                f"conj_{name}",
+                {"i": f"0:{shape[0]}", "j": f"0:{shape[1]}"},
+                {"v": dace.Memlet(f"{name}[i,j]")},
+                "o = conj(v)",
+                {"o": dace.Memlet(f"{conjugated}[i,j]")},
+                input_nodes={name: source},
+                output_nodes={conjugated: written},
+                external_edges=True,
+            )
+            source, name = written, conjugated
+        state.add_edge(source, None, node, conn, dace.Memlet.from_array(name, sdfg.arrays[name]))
+    if beta != 0:
+        state.add_edge(state.add_read("C"), None, node, "_c", dace.Memlet.from_array("C", sdfg.arrays["C"]))
+    state.add_edge(node, "_c", state.add_write("C"), None, dace.Memlet.from_array("C", sdfg.arrays["C"]))
+    variant(sdfg, f"split_{op_a}{op_b}_{alpha}_{beta}".translate(str.maketrans(" .+-()", "______")))
+    expected = alpha * operand(values["A"], op_a) @ operand(values["B"], op_b) + beta * values["C"]
+    split_all(sdfg)
+    sdfg(**values)
+    np.testing.assert_allclose(values["C"], expected)
+
+
+@pytest.mark.parametrize("node_type", [MatMul, Gemm])
+@pytest.mark.parametrize(
+    ("alpha", "beta", "wcr", "real_operand"),
+    [
+        # Reproducer (never remove): beta of an in-place MatMul was dropped by the split.
+        (1, 1, None, None),
+        # Reproducer (never remove): a complex alpha reached the real products and failed to compile.
+        (1j, 2, None, None),
+        (3 - 1j, 0, "lambda x, y: x + y", None),
+        (1, 0, None, "A"),
+        (2, 1, None, "B"),
+        # Reproducer (never remove): beta=1 reached fresh transients, which hold nothing to add to.
+        (1j, 1, None, "A"),
+    ],
+)
+def test_coefficients_sums_and_real_operands_of_a_matrix_product(
+    node_type: type, alpha: complex, beta: complex, wcr: str | None, real_operand: str | None
+) -> None:
+    values = {
+        "A": draw((3, 4), np.complex128, 23),
+        "B": draw((4, 5), np.complex128, 24),
+        "C": draw((3, 5), np.complex128, 25),
+    }
+    if real_operand is not None:
+        values[real_operand] = np.real(values[real_operand]).copy()
+    keywords: dict[str, Any] = {"alpha": alpha, "beta": beta} | ({"cin": False} if node_type is Gemm else {})
+    node = node_type("product", **keywords)
+    sdfg = node_graph(node, values, {"_a": "A", "_b": "B"}, ("_c", "C"), wcr)
+    variant(sdfg, f"split_coefficients_{node_type.__name__}_{real_operand}_{beta}".replace(" ", "_"))
+    expected = alpha * values["A"] @ values["B"] + (1 if wcr else beta) * values["C"]
+    split_all(sdfg)
+    sdfg(**values)
+    np.testing.assert_allclose(values["C"], expected)
+
+
+@pytest.mark.parametrize(("alpha", "beta", "transposed"), [(1, 0, False), (1 - 1j, 0.5j, False), (2, 1, True)])
+def test_a_batched_product_splits(alpha: complex, beta: complex, transposed: bool) -> None:
+    values = {
+        "A": draw((2, 4, 3) if transposed else (2, 3, 4), np.complex128, 26),
+        "B": draw((2, 5, 4) if transposed else (2, 4, 5), np.complex128, 27),
+        "C": draw((2, 3, 5), np.complex128, 28),
+    }
+    node = BatchedMatMul("batched")
+    node.alpha, node.beta, node.transA, node.transB = alpha, beta, transposed, transposed
+    sdfg = node_graph(node, values, {"_a": "A", "_b": "B"}, ("_c", "C"))
+    variant(sdfg, f"split_batched_{int(transposed)}_{int(beta != 0)}")
+    a, b = (v.swapaxes(1, 2) if transposed else v for v in (values["A"], values["B"]))
+    expected = alpha * a @ b + beta * values["C"]
+    split_all(sdfg)
+    sdfg(**values)
+    np.testing.assert_allclose(values["C"], expected)
+
+
+@pytest.mark.parametrize(("alpha", "beta", "transposed"), [(1, 0, False), (2, 1, True), (3, -2, False)])
+def test_a_matrix_vector_product_splits(alpha: float, beta: float, transposed: bool) -> None:
+    values = {
+        "A": draw((3, 4), np.complex128, 29),
+        "x": draw((3 if transposed else 4,), np.complex128, 30),
+        "y": draw((4 if transposed else 3,), np.complex128, 31),
+    }
+    node = Gemv("gemv", transA=transposed)
+    node.alpha, node.beta = alpha, beta
+    reads = {"_A": "A", "_x": "x"} | ({"_y": "y"} if beta else {})
+    sdfg = node_graph(node, values, reads, ("_y", "y"))
+    variant(sdfg, f"split_gemv_{int(transposed)}_{int(beta != 0)}_{int(alpha)}")
+    a = values["A"].T if transposed else values["A"]
+    expected = alpha * a @ values["x"] + beta * values["y"]
+    split_all(sdfg)
+    sdfg(**values)
+    np.testing.assert_allclose(values["y"], expected)
+
+
+@pytest.mark.parametrize("conjugate", [False, True])
+@pytest.mark.parametrize("real_operand", [None, "x", "y"])
+def test_a_dot_splits(conjugate: bool, real_operand: str | None) -> None:
+    # Reproducer (never remove): an array named like a connector of the conversion maps ("r") did not validate.
+    values = {
+        "x": draw((4,), np.complex128, 32),
+        "y": draw((4,), np.complex128, 33),
+        "r": draw((1,), np.complex128, 34),
+    }
+    if real_operand is not None:
+        values[real_operand] = np.real(values[real_operand]).copy()
+    sdfg = node_graph(Dot("dot", conjugate=conjugate), values, {"_x": "x", "_y": "y"}, ("_result", "r"))
+    variant(sdfg, f"split_dot_{int(conjugate)}_{real_operand}")
+    x = values["x"].conj() if conjugate else values["x"]
+    expected = x @ values["y"]
+    split_all(sdfg)
+    sdfg(**values)
+    np.testing.assert_allclose(values["r"][0], expected)
+
+
+@dace.program
+def partial_write(A: dace.complex128[N], B: dace.complex128[N]) -> None:
+    for i in dace.map[0:N:2]:
+        B[i] = A[i]
+
+
+def test_a_partly_written_complex_argument_keeps_its_other_elements() -> None:
+    # Reproducer (never remove): the elements the program never wrote came back as garbage.
+    sdfg = partial_write.to_sdfg(simplify=True)
+    variant(sdfg, "split_partial")
+    split_all(sdfg)
+    a, b = draw((6,), np.complex128, 35), draw((6,), np.complex128, 36)
+    expected = b.copy()
+    expected[::2] = a[::2]
+    sdfg(A=a, B=b, N=6)
+    np.testing.assert_allclose(b, expected)
+
+
+def test_parts_passed_by_the_caller_replace_the_argument() -> None:
+    sdfg = conj_mult128.to_sdfg(simplify=True)
+    variant(sdfg, "split_passed")
+    split_all(sdfg, passed=("A", "B", "C"))
+    assert sorted(sdfg.arglist())[:6] == ["A_im", "A_re", "B_im", "B_re", "C_im", "C_re"]
+    a, b = draw((4, 4), np.complex128, 37), draw((4, 4), np.complex128, 38)
+    c_re, c_im = np.zeros((4, 4)), np.zeros((4, 4))
+    parts = {f"{n}_{s}": f(v).copy() for n, v in (("A", a), ("B", b)) for s, f in (("re", np.real), ("im", np.imag))}
+    sdfg(**parts, C_re=c_re, C_im=c_im, N=4)
+    np.testing.assert_allclose(c_re + 1j * c_im, a * b.T + 2.0)
+
+
+def product_reduction(sdfg: dace.SDFG) -> None:
+    sdfg.add_array("A", [4], dace.complex128)
+    sdfg.add_array("out", [1], dace.complex128)
+    state = sdfg.add_state()
+    node = state.add_reduce("lambda x, y: x * y", None, identity=1)
+    # a DaCe that declares the node's connectors names them
+    into, out = next(iter(node.in_connectors), None), next(iter(node.out_connectors), None)
+    state.add_edge(state.add_read("A"), None, node, into, dace.Memlet("A[0:4]"))
+    state.add_edge(node, out, state.add_write("out"), None, dace.Memlet("out[0]"))
+
+
+def mixed_tasklet(sdfg: dace.SDFG) -> None:
+    for name in ("A", "B", "C"):
+        sdfg.add_array(name, [1], dace.complex128)
+    state = sdfg.add_state()
+    tasklet = state.add_tasklet("t", {"a", "b"}, {"c"}, "c = a * b")
+    for conn, name in (("a", "A"), ("b", "B")):
+        state.add_edge(state.add_read(name), None, tasklet, conn, dace.Memlet(f"{name}[0]"))
+    state.add_edge(tasklet, "c", state.add_write("C"), None, dace.Memlet("C[0]"))
+
+
+def taken_part_name(sdfg: dace.SDFG) -> None:
+    sdfg.add_array("A", [4], dace.complex128)
+    sdfg.add_array("A_re", [4], dace.float64)
+
+
+@pytest.mark.parametrize(
+    ("build", "split", "reason"),
+    [
+        # Reproducer (never remove): a product reduction ran once per part and returned a wrong result.
+        (product_reduction, ("A", "out"), "is no sum"),
+        # Reproducer (never remove): a split and an unsplit complex operand failed only at compile time.
+        (mixed_tasklet, ("A", "C"), "also takes complex 'B'"),
+        # Reproducer (never remove): an array named like a part failed in the middle of the rewrite.
+        (taken_part_name, ("A",), "names the program has already"),
+    ],
+)
+def test_what_has_no_split_form_is_refused_before_any_change(
+    build: Callable[[dace.SDFG], None], split: tuple[str, ...], reason: str
+) -> None:
+    sdfg = dace.SDFG(build.__name__)
+    build(sdfg)
+    before = sdfg.hash_sdfg()
+    with pytest.raises(LayoutError, match=reason):
+        split_complex(sdfg, {name: (f"{name}_re", f"{name}_im") for name in split})
+    assert sdfg.hash_sdfg() == before
+
+
+def test_zip_complex_refuses_a_real_product_on_one_part() -> None:
+    # Reproducer (never remove): a real product on a part became a complex product.
+    values = {"A_re": real_draw((3, 3), 39), "B": real_draw((3, 3), 40), "A_im": real_draw((3, 3), 41)}
+    sdfg = node_graph(MatMul("product"), values, {"_a": "A_re", "_b": "B"}, ("_c", "A_im"))
+    sdfg.arrays["A_re"].transient = sdfg.arrays["A_im"].transient = True
+    with pytest.raises(LayoutError, match="no part of a complex one"):
+        apply_requests(sdfg, parse_requests({"operations": [{"action": "zip_complex", "arrays": ["A"]}]}))
+
+
+def test_zip_complex_takes_only_pairs_a_complex_type_holds() -> None:
+    # Reproducer (never remove): an unrelated int32 pair made a default zip_complex fail.
+    sdfg = dace.SDFG("pairs")
+    for name, dtype in (("z", dace.float64), ("count", dace.int32)):
+        for part in ("re", "im"):
+            sdfg.add_array(f"{name}_{part}", [4], dtype)
+    assert part_pairs(sdfg) == ["z"]
+
+
+def two_products() -> dace.SDFG:
+    """``C = A B`` on the parts, as the split of a complex ``MatMul`` writes it."""
+    values = {name: draw((3, 3), np.complex128, 42) for name in ("A", "B", "C")}
+    sdfg = node_graph(MatMul("product"), values, {"_a": "A", "_b": "B"}, ("_c", "C"))
+    split_all(sdfg)
+    return sdfg
+
+
+@pytest.mark.parametrize("change", ["subset", "reader"])
+def test_products_that_are_not_one_complex_product_are_not_merged(change: str) -> None:
+    # Reproducer (never remove): four products were merged by their part indices alone.
+    sdfg = two_products()
+    by_part = {f"{name}_{part}": (name, k) for name in ("A", "B", "C") for k, part in enumerate(("re", "im"))}
+    state = next(s for s in sdfg.states() if any(isinstance(n, MatMul) for n in s.nodes()))
+    assert len(mergeable_products(state, by_part)) == 1
+    second = next(n for n in state.nodes() if isinstance(n, MatMul) and n.label.endswith("_re1"))
+    if change == "subset":
+        edge = next(e for e in state.in_edges(second) if e.dst_conn == "_a")
+        edge.data.subset = dace.subsets.Range([(1, 1, 1), (0, 2, 1)])
+    else:
+        between = next(e.src for e in state.in_edges(second) if e.data.is_empty())
+        sdfg.add_array("seen", [3, 3], dace.float64)
+        state.add_nedge(between, state.add_access("seen"), dace.Memlet("C_re[0:3,0:3]"))
+    assert mergeable_products(state, by_part) == []
