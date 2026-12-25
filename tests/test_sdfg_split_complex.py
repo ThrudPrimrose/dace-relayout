@@ -485,6 +485,25 @@ def test_a_nested_partial_write_keeps_the_other_elements() -> None:
     np.testing.assert_allclose(b, expected)
 
 
+@dace.program
+def updated_in_a_nested_loop(A: dace.complex128[N, N], B: dace.complex128[N, N]) -> None:
+    for i in dace.map[0:N]:
+        for j in range(N):
+            B[i, j] = B[i, j] * A[i, j]
+
+
+def test_an_array_a_nested_sdfg_reads_and_writes_splits() -> None:
+    # Reproducer (never remove): the part had the input connector only, and the split failed on the output.
+    sdfg = updated_in_a_nested_loop.to_sdfg(simplify=True)
+    variant(sdfg, "split_nested_inout")
+    assert any(isinstance(n, dace.nodes.NestedSDFG) for n, _ in sdfg.all_nodes_recursive())
+    split_all(sdfg)
+    a, b = draw((4, 4), np.complex128, 43), draw((4, 4), np.complex128, 44)
+    expected = a * b
+    sdfg(A=a, B=b, N=4)
+    np.testing.assert_allclose(b, expected)
+
+
 def test_parts_passed_by_the_caller_replace_the_argument() -> None:
     sdfg = conj_mult128.to_sdfg(simplify=True)
     variant(sdfg, "split_passed")
