@@ -366,7 +366,15 @@ def test_coefficients_sums_and_real_operands_of_a_matrix_product(
     np.testing.assert_allclose(values["C"], expected)
 
 
-@pytest.mark.parametrize(("alpha", "beta", "transposed"), [(1, 0, False), (1 - 1j, 0.5j, False), (2, 1, True)])
+@pytest.mark.parametrize(
+    ("alpha", "beta", "transposed"),
+    [
+        (1, 0, False),
+        (1 - 1j, 0.5j, False),
+        # spcl's dace does not validate a transposed batched product, split or not
+        pytest.param(2, 1, True, marks=pytest.mark.extended),
+    ],
+)
 def test_a_batched_product_splits(alpha: complex, beta: complex, transposed: bool) -> None:
     values = {
         "A": draw((2, 4, 3) if transposed else (2, 3, 4), np.complex128, 26),
@@ -488,7 +496,7 @@ def test_a_nested_partial_write_keeps_the_other_elements() -> None:
 @dace.program
 def updated_in_a_nested_loop(A: dace.complex128[N, N], B: dace.complex128[N, N]) -> None:
     for i in dace.map[0:N]:
-        for j in range(N):
+        for j in range(N):  # pyright: ignore[reportArgumentType]  # symbolic bound
             B[i, j] = B[i, j] * A[i, j]
 
 

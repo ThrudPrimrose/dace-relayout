@@ -157,6 +157,8 @@ def check(sdfg: dace.SDFG, parts: Mapping[str, Sequence[str]], compute: str) -> 
         if read:
             raise LayoutError(f"split of {read}: an interstate edge reads them")
     for block in sdfg.all_control_flow_blocks():
+        if isinstance(block, SDFGState):  # holds no condition
+            continue
         for code in block.get_meta_codeblocks():
             read = sorted(set(parts) & {str(s) for s in code.get_free_symbols()})
             if read:

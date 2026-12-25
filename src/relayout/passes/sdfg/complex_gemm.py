@@ -7,7 +7,7 @@
 flips the sign of the two terms holding ``A_im``. A real operand has no imaginary part, so its terms go.
 With real ``alpha`` and ``beta`` the products write the parts of ``C`` in turn: the first takes ``beta``,
 the second runs after it and adds to it (``beta = 1``). With a complex coefficient, a sum into ``C``
-(``wcr``) or a ``Dot`` (which takes no ``beta``), the products fill transients first and one map combines
+(``wcr``) or a product that takes no ``beta`` (:data:`WRITE_ONLY`), the products fill transients first and one map combines
 them with the coefficients. ``MatMul``, ``Gemm``, ``BatchedMatMul``, ``Gemv`` and ``Dot`` split.
 """
 
@@ -22,6 +22,7 @@ from dace.libraries.blas.nodes.matmul import MatMul
 from dace.sdfg.graph import MultiConnectorEdge
 from dace.sdfg.state import SDFGState
 
+from relayout.flavour import EXTENDED
 from relayout.passes.sdfg.common import LayoutError, as_range, data_name
 
 __all__ = ["PRODUCT_NODES", "Product", "merge_gemms", "mergeable_products", "product_of", "split_gemm"]
@@ -44,6 +45,10 @@ PRODUCT_NODES = {
     "Gemv": Connectors("_A", "_x", "_y", "_y"),
     "Dot": Connectors("_x", "_y", None, "_result"),
 }
+
+#: The products that only write their result: ``Dot`` takes no ``beta``, and spcl's ``BatchedMatMul`` drops ``alpha`` and
+#: ``beta`` on the CPU and takes no ordering edge. Each term gets a transient of its own.
+WRITE_ONLY = frozenset({"Dot"} if EXTENDED else {"Dot", "BatchedMatMul"})
 
 #: Per part of the result, its terms: the parts of A and B (0 real, 1 imaginary) multiplied and the sign.
 TERMS = (((0, 0, 1.0), (1, 1, -1.0)), ((0, 1, 1.0), (1, 0, 1.0)))
@@ -73,10 +78,13 @@ class Product:
     wcr: str | None
 
     @property
+    def write_only(self) -> bool:
+        return type(self.node).__name__ in WRITE_ONLY
+
+    @property
     def staged(self) -> bool:
         """Whether the products fill transients that a map then combines."""
-        dot = type(self.node).__name__ == "Dot"
-        return dot or self.wcr is not None or self.alpha.imag != 0 or self.beta.imag != 0
+        return self.write_only or self.wcr is not None or self.alpha.imag != 0 or self.beta.imag != 0
 
 
 def access_end(state: SDFGState, edge: Edge, node: nodes.Node) -> nodes.AccessNode | None:
@@ -154,7 +162,7 @@ def split_gemm(
     old = None if product.into is None else state.memlet_path(product.into)[0].src
     firsts: list[nodes.Node] = []
     lasts: list[nodes.Node] = []
-    dot = kind == "Dot"
+    apart = product.write_only
     staged: list[list[tuple[nodes.AccessNode, float]]] = []
     for c, part in enumerate(terms):
         name = parts[whole][c]
@@ -178,7 +186,7 @@ def split_gemm(
                     source, *[e.dst for e in path[:-1]], real, dst_conn=conn, memlet=memlet, propagate=False
                 )
             adds = previous is not None
-            coefficient = sign if product.staged else sign * product.alpha.real
+            coefficient = 1.0 if apart else sign if product.staged else sign * product.alpha.real
             keep = 1.0 if adds else 0.0 if product.staged else product.beta.real
             set_coefficients(real, coefficient, keep)
             accumulator = product.connectors.into
@@ -206,15 +214,15 @@ def split_gemm(
                 )  # fmt: skip
             if kind == "Gemm":
                 real.cin = accumulator in real.in_connectors
-            last = dot or t + 1 == len(part)
+            last = apart or t + 1 == len(part)
             if product.staged:
                 shared = previous.data if previous is not None else transient(state, product, parts, c, t)
                 access = state.add_access(shared)
                 memlet = dace.Memlet.from_array(shared, state.sdfg.arrays[shared])
                 state.add_edge(real, product.connectors.out, access, None, memlet)
-                previous = None if dot else access
+                previous = None if apart else access
                 if last:
-                    staged[c].append((access, sign if dot else 1.0))
+                    staged[c].append((access, sign if apart else 1.0))
                 continue
             memlet = copy.deepcopy(product.out.data)
             memlet.data = name
