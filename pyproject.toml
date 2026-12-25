@@ -47,6 +47,9 @@ fortran = ["dace-fortran", "nanobind"]
 [tool.uv.sources]
 # dace-extended resolves from PyPI, the release pip installs; dace-fortran has no release.
 
+[tool.uv.sources]
+dace-extended = { git = "https://github.com/spcl/dace", rev = "0cb624607d5fe40c4b9c3c2df2475ee949ebcd41" }
+
 [tool.uv]
 # `dace` and `dace-extended` both install the `dace` package: never both.
 conflicts = [[{ extra = "dace" }, { extra = "dace-extended" }]]
