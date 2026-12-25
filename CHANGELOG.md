@@ -14,7 +14,6 @@
   array again. The tasklets computing one element's parts are gathered into one (fused through scalars, siblings
   merged), split matrix products merge back into one complex `MatMul`, and real arithmetic that is the real form of a
   complex operation (`+ - * /`, conjugate, real operands) is recognized and written as complex again.
-
 - A default `zip_complex` takes only the `_re`/`_im` pairs a complex type can hold, and leaves others alone.
 - Python requests honour `resident` (no conversion), `keep_layout` (a called function gets a row-major copy in
   the original element type) and `schedule_cleanup`, as SDFG requests do.
@@ -28,6 +27,8 @@
   name from its own parts read an overwritten one.
 - An argument keeps the elements a nested SDFG does not write, and the old values that a `Reduce` without identity or
   a library node with `beta` adds to, in every pass that converts arguments.
+- Runs on dace-extended 1.2.0 as well as 1.1.13: block indices are recognized where DaCe moves them out of a floor, and
+  `UntileBlockedLoops` no longer relies on hooks that 1.2.0 removed.
 
 ## 0.5.0 (2026-12-15)
 

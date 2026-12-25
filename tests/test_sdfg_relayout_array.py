@@ -298,8 +298,10 @@ def test_reduce_absorbs_a_transposed_operand() -> None:
     sdfg.add_array("R", (3,), dace.float64)
     state = sdfg.add_state()
     reduce = state.add_reduce("lambda x, y: x + y", axes=[0], identity=0)
-    state.add_edge(state.add_read("A"), None, reduce, None, dace.Memlet("A[0:4, 0:3]"))
-    state.add_edge(reduce, None, state.add_write("R"), None, dace.Memlet("R[0:3]"))
+    # The node declares its connectors from dace-extended 1.2.0 on
+    source, target = (next(iter(names), None) for names in (reduce.in_connectors, reduce.out_connectors))
+    state.add_edge(state.add_read("A"), None, reduce, source, dace.Memlet("A[0:4, 0:3]"))
+    state.add_edge(reduce, target, state.add_write("R"), None, dace.Memlet("R[0:3]"))
     relayout_array(sdfg, "A", transposed("A", (4, 3)))
     assert reduce.axes == [1]
     r = np.zeros(3)
