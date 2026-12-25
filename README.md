@@ -8,19 +8,19 @@ and distributed; `relayout` rewrites the SDFG or Python AST and generates fused 
 
 ## Install
 
-`dace-relayout` (imported as `relayout`) requires selecting exactly one DaCe flavor extra (`main` for upstream DaCe or
-`extended` for `dace-extended`), plus optional `mpi`:
+`dace-relayout` (imported as `relayout`) requires selecting exactly one DaCe flavor extra (`dace` for upstream DaCe or
+`dace-extended` for DaCe extended), plus optional `mpi`:
 
 ```bash
-pip install "dace-relayout[main]"          # upstream DaCe (core layout passes)
-pip install "dace-relayout[extended]"      # dace-extended (all features: schedule cleanup, search, SoftHier)
-pip install "dace-relayout[extended,mpi]"  # add MPI passes
+pip install "dace-relayout[dace]"               # upstream DaCe (core layout passes)
+pip install "dace-relayout[dace-extended]"      # dace-extended (all features: schedule cleanup, search, SoftHier)
+pip install "dace-relayout[dace-extended,mpi]"  # add MPI passes
 ```
 
 From a checkout:
 
 ```bash
-uv sync --extra extended --extra mpi --group dev   # add --group fortran for Fortran kernels (needs LLVM flang)
+uv sync --extra dace-extended --extra mpi --group dev   # add --group fortran for Fortran kernels (needs LLVM flang)
 ```
 
 SDFG precision casts accept a caller-injected callback on `apply_requests`; cast requests without one are refused.
@@ -79,7 +79,7 @@ lower(distributed.run([ArraySpec(name, 5) for name in ...], ranks=4))
 Sphinx reStructuredText documentation lives in `docs/` (configured for Read the Docs via `.readthedocs.yaml`):
 
 ```bash
-uv run --extra extended --group docs sphinx-build -b html docs docs/_build/html
+uv run --extra dace-extended --group docs sphinx-build -b html docs docs/_build/html
 ```
 
 Key pages: [Requests & Algebra](docs/layout.rst) · [SDFG Cost Analysis](docs/sdfg_cost_analysis.rst) ·

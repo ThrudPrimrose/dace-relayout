@@ -28,8 +28,8 @@ def test_importing_relayout_without_dace_names_both_extras() -> None:
     )
     assert result.returncode != 0
     assert "ImportError" in result.stderr
-    assert "dace-relayout[main]" in result.stderr
-    assert "dace-relayout[extended]" in result.stderr
+    assert "dace-relayout[dace]" in result.stderr
+    assert "dace-relayout[dace-extended]" in result.stderr
 
 
 @pytest.mark.skipif(EXTENDED, reason="the error fires on spcl's dace only")

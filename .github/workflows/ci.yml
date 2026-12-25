@@ -17,14 +17,14 @@ concurrency:
   cancel-in-progress: true
 jobs:
   test:
-    # `main` is spcl's dace (the tests marked `extended` skip), `extended` is dace-extended (every test)
+    # `dace` is spcl's (the tests marked `extended` skip), `dace-extended` is DaCe extended (every test)
     name: tests (no MPI), ${{ matrix.flavour }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        flavour: [main, extended]
+        flavour: [dace, dace-extended]
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -34,13 +34,13 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y ninja-build
       - run: uv sync --locked --group dev --extra ${{ matrix.flavour }}
       # linting and typing run once, on the flavour every module imports; mypy and pyright run as their own steps
-      - if: matrix.flavour == 'extended'
+      - if: matrix.flavour == 'dace-extended'
         run: uv run --no-sync pre-commit run --all-files
         env:
           SKIP: mypy,pyright
-      - if: matrix.flavour == 'extended'
+      - if: matrix.flavour == 'dace-extended'
         run: uv run --no-sync mypy
-      - if: matrix.flavour == 'extended'
+      - if: matrix.flavour == 'dace-extended'
         run: uv run --no-sync pyright
       - run: uv run --no-sync pytest -q -rfEs tests
         env:
@@ -55,7 +55,7 @@ jobs:
         with:
           python-version: "3.14"
       - run: sudo apt-get update && sudo apt-get install -y ninja-build libopenmpi-dev openmpi-bin
-      - run: uv sync --locked --extra mpi --extra extended
+      - run: uv sync --locked --extra mpi --extra dace-extended
       # Pack / unpack of every layout case around an Alltoall, and OMEN SSE end to end (laid out and not).
       - run: mpirun -n 2 --oversubscribe .venv/bin/python -m pytest -q -rfEs -m mpi tests
         env:

@@ -1,7 +1,7 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Which DaCe is installed. relayout runs on spcl's ``dace`` (extra ``main``) or on ``dace-extended`` (extra
-``extended``), never both and never neither. The features built on a module only DaCe extended has call
+"""Which DaCe is installed. relayout runs on spcl's ``dace`` (extra ``dace``) or on ``dace-extended`` (extra
+``dace-extended``), never both and never neither. The features built on a module only DaCe extended has call
 :func:`extended_only` first, so spcl's ``dace`` gets one error that names the extra.
 """
 
@@ -22,8 +22,8 @@ def installed(distribution: str) -> bool:
 EXTENDED = installed("dace-extended")
 if not EXTENDED and not installed("dace"):
     raise ImportError(
-        "relayout needs DaCe and installs none by itself: install `dace-relayout[main]` (spcl's dace) or "
-        "`dace-relayout[extended]` (dace-extended)"
+        "relayout needs DaCe and installs none by itself: install `dace-relayout[dace]` (spcl's dace) or "
+        "`dace-relayout[dace-extended]` (dace-extended)"
     )
 
 
@@ -35,6 +35,6 @@ def extended_only(feature: str) -> None:
     """Raise :class:`ExtendedOnlyError` naming ``feature`` unless dace-extended is installed."""
     if not EXTENDED:
         raise ExtendedOnlyError(
-            f"{feature} needs dace-extended, but spcl's dace is installed: install `dace-relayout[extended]` "
-            "instead of `dace-relayout[main]`"
+            f"{feature} needs dace-extended, but spcl's dace is installed: install `dace-relayout[dace-extended]` "
+            "instead of `dace-relayout[dace]`"
         )

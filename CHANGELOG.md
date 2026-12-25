@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- The extras carry the PyPI name of the DaCe they install: `dace-relayout[dace]` (was `main`) and
+  `dace-relayout[dace-extended]` (was `extended`). The old names are gone.
 - `unzip_complex` stores complex arrays (default: all) as real and imaginary part arrays on an SDFG, so a cast can
   store them below complex64. Tasklets compute in real arithmetic on the parts (`compute: real`, typed per
   operation by a precision pass) or keep complex arithmetic (`compute: complex`, a storage-only cast). MPI exchanges

@@ -30,8 +30,8 @@ Repository = "https://github.com/ThrudPrimrose/dace-relayout"
 Changelog = "https://github.com/ThrudPrimrose/dace-relayout/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
-main = ["dace>=2.0.0b2"]
-extended = ["dace-extended>=1.1.13"]
+dace = ["dace>=2.0.0b2"]
+dace-extended = ["dace-extended>=1.1.13"]
 mpi = ["mpi4py>=4.1.2"]
 
 # Checkout-only: dace-fortran is not on PyPI, so naming it in the published metadata (an extra) would let whoever
@@ -48,11 +48,11 @@ fortran = ["dace-fortran", "nanobind"]
 # dace-extended resolves from PyPI, the release pip installs; dace-fortran has no release.
 
 [tool.uv]
-# `main` and `extended` both install the `dace` package: never both.
-conflicts = [[{ extra = "main" }, { extra = "extended" }]]
+# `dace` and `dace-extended` both install the `dace` package: never both.
+conflicts = [[{ extra = "dace" }, { extra = "dace-extended" }]]
 # dace-fortran names plain `dace`, which would install upstream DaCe into the same dace/ folder as dace-extended.
 # Its metadata is restated without `dace` (the flavour extra brings one), unlike an override, which would also
-# drop the `main` extra's `dace`. Keep the version equal to the one in uv.lock.
+# drop the `dace` extra's `dace`. Keep the version equal to the one in uv.lock.
 dependency-metadata = [
     { name = "dace-fortran", version = "1.5.0", requires-dist = ["fparser", "nanobind", "networkx", "numpy"] },
 ]
