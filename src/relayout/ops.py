@@ -1045,7 +1045,7 @@ class UnzipComplex(Operation):
 @pydantic_dataclass(frozen=True, slots=True, config=OPERATION_CONFIG)
 class ZipComplex(Operation):
     """The inverse of :class:`UnzipComplex`: the real arrays ``<name>_re`` and ``<name>_im`` back into the
-    complex array ``name`` for each ``name`` of ``arrays`` (default: every such pair of one element type).
+    complex array ``name`` for each ``name`` of ``arrays`` (default: every such pair a complex type can hold).
     Both parts must be float64 or both float32 (no complex type holds narrower parts). On an SDFG the
     tasklets compute on complex values again, and real arithmetic forming a complex operation becomes it."""
 
@@ -1057,11 +1057,16 @@ class ZipComplex(Operation):
         """The complex arrays this operation makes."""
         if self.arrays is not None:
             return list(self.arrays)
-        return [
-            name.removesuffix("_re")
-            for name in state.arrays
-            if name.endswith("_re") and complex_parts(name.removesuffix("_re"))[1] in state.arrays
-        ]
+        stems = [name.removesuffix("_re") for name in state.arrays if name.endswith("_re")]
+        return [stem for stem in stems if self.element(state, stem) is not None]
+
+    @staticmethod
+    def element(state: "State", name: str) -> str | None:
+        """The part type of the pair of ``name``, None when a part is missing or no complex type holds the two."""
+        parts = [state.arrays.get(part) for part in complex_parts(name)]
+        elements = {None if part is None else part.element_type for part in parts}
+        element = elements.pop()
+        return element if not elements and element in COMPLEX_OF else None
 
     def apply(self, state: "State") -> None:
         for name in self.chosen(state):

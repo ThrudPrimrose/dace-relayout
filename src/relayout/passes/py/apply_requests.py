@@ -119,44 +119,53 @@ def apply_requests(
 SIMPLE_STATEMENTS = (ast.Assign, ast.AugAssign, ast.AnnAssign, ast.Expr)
 
 
+def own_calls(stmt: ast.stmt, keep: Sequence[str]) -> list[ast.Call]:
+    """The calls of the functions ``keep`` in ``stmt`` itself, not in the statements of its body."""
+    parts = [part for part in ast.iter_child_nodes(stmt) if not isinstance(part, ast.stmt)]
+    return [n for part in parts for n in ast.walk(part) if isinstance(n, ast.Call) and ast.unparse(n.func) in keep]
+
+
 def keep_calls(tree: ast.Module, func: ast.FunctionDef, keep: Sequence[str], arrays: Mapping[str, Array]) -> None:
     """Each call in ``func`` to a function named in ``keep`` takes the original of every array of ``arrays`` it is
     passed: a local row-major copy in the original element type, filled before the statement and copied back
-    after it (the callee may write it). The copies are element loops, which the later passes rewrite like every
-    other access."""
+    after it (the callee may write it). An array the statement also uses outside those calls is refused, as that
+    use would miss what a callee writes. The copies are element loops, which the later passes rewrite like every other
+    access."""
     if not keep:
         return
-    calls: list[tuple[ast.stmt, ast.Call]] = [
-        (stmt, node)
-        for stmt in ast.walk(func)
-        if isinstance(stmt, ast.stmt) and stmt is not func
-        for node in ast.iter_child_nodes(stmt)
-        if not isinstance(node, ast.stmt)
-        for node in ast.walk(node)
-        if isinstance(node, ast.Call) and ast.unparse(node.func) in keep
+    calls: list[tuple[ast.stmt, list[ast.Call]]] = [
+        (stmt, own_calls(stmt, keep)) for stmt in ast.walk(func) if isinstance(stmt, ast.stmt) and stmt is not func
     ]
-    absent = [name for name in keep if not any(ast.unparse(call.func) == name for _, call in calls)]
+    absent = [name for name in keep if not any(ast.unparse(call.func) == name for _, found in calls for call in found)]
     if absent:
         raise LayoutError(f"keep_layout {absent} are called nowhere in {func.name!r}")
     taken = names_in(tree)
-    for stmt, call in calls:
-        passed = [
-            arg
-            for arg in [*call.args, *(k.value for k in call.keywords)]
-            if isinstance(arg, ast.Name) and arg.id in arrays
-        ]
+    for stmt, found in calls:
+        passed: dict[str, list[ast.Name]] = {}
+        for call in found:
+            for arg in [*call.args, *(k.value for k in call.keywords)]:
+                if isinstance(arg, ast.Name) and arg.id in arrays:
+                    passed.setdefault(arg.id, []).append(arg)
         if not passed:
             continue
+        callees = sorted({ast.unparse(call.func) for call in found})
         if not isinstance(stmt, SIMPLE_STATEMENTS):
             raise LayoutError(
-                f"{where(stmt)}: keep_layout call {ast.unparse(call.func)!r} sits in a "
-                f"{type(stmt).__name__.lower()}; assign its result in a statement of its own first"
+                f"{where(stmt)}: keep_layout call {', '.join(callees)} sits in a {type(stmt).__name__.lower()}; "
+                "assign its result in a statement of its own first"
+            )
+        named = [node.id for node in ast.walk(stmt) if isinstance(node, ast.Name)]
+        mixed = [name for name, args in passed.items() if named.count(name) != len(args)]
+        if mixed:
+            raise LayoutError(
+                f"{where(stmt)}: {mixed} also occur beside the keep_layout call {', '.join(callees)}, which works on a "
+                "copy; move the call into a statement of its own"
             )
         ensure_numpy(tree)
         before: list[ast.stmt] = []
         after: list[ast.stmt] = []
-        for arg in passed:
-            name, spec = arg.id, arrays[arg.id]
+        for name, args in passed.items():
+            spec = arrays[name]
             if spec.element is None:
                 raise LayoutError(f"{where(stmt)}: {name!r} has no numpy element type to pass to a keep_layout call")
             copy = fresh_name(taken, f"kept_{name}")
@@ -165,6 +174,7 @@ def keep_calls(tree: ast.Module, func: ast.FunctionDef, keep: Sequence[str], arr
             before.append(statement(f"{copy} = np.empty({tuple_text(spec.shape)}, dtype=np.{spec.element})"))
             before += transfer(name, row_major, copy, row_major, spec.shape)
             after += transfer(copy, row_major, name, row_major, spec.shape)
-            arg.id = copy
+            for arg in args:  # one copy per array, so a call that takes it twice still sees one array
+                arg.id = copy
         body, at = locate(func, stmt)
         body[at : at + 1] = [*before, stmt, *after]

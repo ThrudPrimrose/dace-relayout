@@ -28,13 +28,13 @@ def test_importing_relayout_without_dace_names_both_extras() -> None:
     )
     assert result.returncode != 0
     assert "ImportError" in result.stderr
-    assert "dace-relayout[main]" in result.stderr
-    assert "dace-relayout[extended]" in result.stderr
+    assert "dace-relayout[dace]" in result.stderr
+    assert "dace-relayout[dace-extended]" in result.stderr
 
 
 @pytest.mark.skipif(EXTENDED, reason="the error fires on spcl's dace only")
 def test_extended_only_features_name_the_extra_on_spcl_dace() -> None:
-    with pytest.raises(ExtendedOnlyError, match=r"dace-relayout\[extended\]"):
+    with pytest.raises(ExtendedOnlyError, match=r"dace-relayout\[dace-extended\]"):
         extended_only("a feature")
     with pytest.raises(ExtendedOnlyError, match=r"relayout\.passes\.sdfg\.prepare needs dace-extended"):
         import relayout.passes.sdfg.prepare  # noqa: F401

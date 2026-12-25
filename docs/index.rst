@@ -13,13 +13,13 @@ modeling or empirical measurement (:mod:`relayout.search`).
 Installation
 ------------
 
-Pick exactly one DaCe flavor extra (``main`` for upstream DaCe or ``extended`` for ``dace-extended``, plus
-optional ``mpi``):
+Pick exactly one DaCe flavor extra (``dace`` for upstream DaCe or ``dace-extended`` for DaCe extended,
+plus optional ``mpi``):
 
 .. code-block:: bash
 
-   pip install "dace-relayout[extended]"
-   pip install "dace-relayout[extended,mpi]"
+   pip install "dace-relayout[dace-extended]"
+   pip install "dace-relayout[dace-extended,mpi]"
 
 Quickstart
 ----------

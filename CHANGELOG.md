@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- The extras carry the PyPI name of the DaCe they install: `dace-relayout[dace]` (was `main`) and
+  `dace-relayout[dace-extended]` (was `extended`). The old names are gone.
 - `unzip_complex` stores complex arrays (default: all) as real and imaginary part arrays on an SDFG, so a cast can
   store them below complex64. Tasklets compute in real arithmetic on the parts (`compute: real`, typed per
   operation by a precision pass) or keep complex arithmetic (`compute: complex`, a storage-only cast). MPI exchanges
@@ -14,8 +16,10 @@
   merged), split matrix products merge back into one complex `MatMul`, and real arithmetic that is the real form of a
   complex operation (`+ - * /`, conjugate, real operands) is recognized and written as complex again.
 
+- A default `zip_complex` takes only the `_re`/`_im` pairs a complex type can hold, and leaves others alone.
 - Python requests honour `resident` (no conversion), `keep_layout` (a called function gets a row-major copy in
   the original element type) and `schedule_cleanup`, as SDFG requests do.
+  The calls in one statement share one copy of an array; an array the statement also uses beside them is refused.
 
 ## 0.5.0 (2026-12-15)
 

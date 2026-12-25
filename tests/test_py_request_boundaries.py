@@ -127,6 +127,44 @@ def test_the_schedule_cleanup_option_tiles_after_the_layout() -> None:
     np.testing.assert_allclose(b, 2 * a)
 
 
+def first_then_last(X: np.ndarray, Y: np.ndarray) -> float:  # noqa: N803
+    X[0, 0] = 100.0
+    return float(Y[0, 0])
+
+
+def twice(A: np.ndarray, B: np.ndarray, N: int, M: int) -> None:  # noqa: N803
+    B[0, 0] = first_then_last(A, A)
+
+
+def two_calls(A: np.ndarray, B: np.ndarray, N: int, M: int) -> None:  # noqa: N803
+    B[0, 0] = first_then_last(A, A) + total(A)
+
+
+def beside_a_use(A: np.ndarray, B: np.ndarray, N: int, M: int) -> None:  # noqa: N803
+    B[0, 0] = first_then_last(A, A) + A[0, 0]
+
+
+# Reproducer: each argument of a keep_layout call got a copy of its own, so f(A, A) no longer aliased (0.6.0 review)
+@pytest.mark.parametrize("function", [twice, two_calls])
+def test_the_keep_layout_calls_of_a_statement_share_one_copy_of_an_array(function: Any) -> None:
+    keep = ["first_then_last", "total"] if function is two_calls else ["first_then_last"]
+    changed = rewrite(function, {"operations": [TRANSPOSE_A], "keep_layout": keep})
+    wanted, given = (np.arange(12.0).reshape(3, 4) for _ in range(2))
+    reference, result = np.zeros((3, 4)), np.zeros((3, 4))
+
+    function(wanted, reference, 3, 4)
+    changed.function(given, result, 3, 4)
+
+    np.testing.assert_array_equal(result, reference)
+    np.testing.assert_array_equal(given, wanted)
+
+
+# Reproducer: the use beside the call read the array before the callee's writes came back (0.6.0 review)
+def test_an_array_used_beside_its_keep_layout_call_is_refused() -> None:
+    with pytest.raises(LayoutError, match="also occur beside the keep_layout call first_then_last"):
+        rewrite(beside_a_use, {"operations": [TRANSPOSE_A], "keep_layout": ["first_then_last"]})
+
+
 if __name__ == "__main__":
     test_a_resident_argument_is_passed_laid_out_and_not_converted()
     test_a_resident_argument_is_passed_cast_too()
