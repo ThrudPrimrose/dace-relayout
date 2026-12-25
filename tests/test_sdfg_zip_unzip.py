@@ -29,6 +29,8 @@ from relayout.requests import parse_requests
 N = dace.symbol("N")
 M = dace.symbol("M")
 KRED = 5
+#: How dace spells the block count ``(N + 3) // 4``: ``__int_floor`` before 1.2.0, ``py_floor`` from there on.
+FLOOR = str(dace.symbolic.pystr_to_symbolic("(N + 3) // 4")).partition("(")[0]
 BZ, BY, BX, Z, Y, X = (dace.symbol(s) for s in ("BZ", "BY", "BX", "Z", "Y", "X"))
 
 
@@ -355,11 +357,11 @@ def test_a_composed_cmod_lane_zips_and_unzips_into_independent_arrays() -> None:
         relayout_array(sdfg, name, layout, convert=False)
     for name in ("A", "B"):
         sdfg.arrays[name].transient = True
-        sdfg.add_array(f"{name}_scale", ("__int_floor(N + 3, 4)",), dace.float64, transient=True)
+        sdfg.add_array(f"{name}_scale", (f"{FLOOR}(N + 3, 4)",), dace.float64, transient=True)
         zip_arrays(sdfg, [name, f"{name}_scale"], f"{name}_record", outer_rank=1)
     record = sdfg.arrays["A_record"]
     assert isinstance(record, dace.data.ContainerArray) and isinstance(record.stype, dace.data.Structure)
-    assert [str(s) for s in record.shape] == ["__int_floor(N + 3, 4)"]  # one record per block
+    assert [str(s) for s in record.shape] == [f"{FLOOR}(N + 3, 4)"]  # one record per block
     assert list(record.stype.members) == ["A", "A_scale"]  # one member per source, named after it
     assert [str(s) for s in record.stype.members["A"].shape] == ["4"]  # the lane, beyond the outer rank
     assert isinstance(record.stype.members["A_scale"], dace.data.Scalar)
@@ -367,19 +369,19 @@ def test_a_composed_cmod_lane_zips_and_unzips_into_independent_arrays() -> None:
         unzip_array(sdfg, f"{name}_record", [f"{name}_values", f"{name}_scales"])
     assert "A_record" not in sdfg.arrays and "B_record" not in sdfg.arrays  # eliminated before codegen
     assert "A" not in sdfg.arrays and "B" not in sdfg.arrays  # the transients were absorbed
-    assert [str(s) for s in sdfg.arrays["A_values"].shape] == ["__int_floor(N + 3, 4)", "4"]  # grid+lane
-    assert [str(s) for s in sdfg.arrays["A_scales"].shape] == ["__int_floor(N + 3, 4)"]  # grid alone
-    assert [str(s) for s in sdfg.arrays["B_values"].shape] == ["__int_floor(N + 3, 4)", "4"]
-    assert [str(s) for s in sdfg.arrays["B_scales"].shape] == ["__int_floor(N + 3, 4)"]
+    assert [str(s) for s in sdfg.arrays["A_values"].shape] == [f"{FLOOR}(N + 3, 4)", "4"]  # grid+lane
+    assert [str(s) for s in sdfg.arrays["A_scales"].shape] == [f"{FLOOR}(N + 3, 4)"]  # grid alone
+    assert [str(s) for s in sdfg.arrays["B_values"].shape] == [f"{FLOOR}(N + 3, 4)", "4"]
+    assert [str(s) for s in sdfg.arrays["B_scales"].shape] == [f"{FLOOR}(N + 3, 4)"]
     state = next(sdfg.states())
     tasklet = next(n for n in state.nodes() if isinstance(n, dace.nodes.Tasklet))
     assert tasklet.code.as_string == "inp = inp__z\nout = (inp * 0.5)\nout__z = out"  # no member access
     spellings = {f"{e.data.data}[{e.data.subset}]" for e in state.edges() if isinstance(e.data, dace.Memlet)}
     assert spellings == {
-        "A_values[0:__int_floor(N + 3, 4), 0:4]",
-        "A_values[__int_floor(i, 4), CMod(i, 4)]",  # the composed lane: block then lane
-        "B_values[0:__int_floor(N + 3, 4), 0:4]",
-        "B_values[__int_floor(i, 4), CMod(i, 4)]",
+        f"A_values[0:{FLOOR}(N + 3, 4), 0:4]",
+        f"A_values[{FLOOR}(i, 4), CMod(i, 4)]",  # the composed lane: block then lane
+        f"B_values[0:{FLOOR}(N + 3, 4), 0:4]",
+        f"B_values[{FLOOR}(i, 4), CMod(i, 4)]",
     }
     for desc in sdfg.arrays.values():
         desc.transient = False  # the split arrays become the program's arguments
@@ -418,12 +420,12 @@ def test_two_composed_lanes_split_a_rank_2_member() -> None:
         relayout_array(sdfg, name, layout, convert=False)
     for name in ("A", "B"):
         sdfg.arrays[name].transient = True
-        outer = ("__int_floor(N + 3, 4)", "__int_floor(M + 1, 2)")
+        outer = (f"{FLOOR}(N + 3, 4)", f"{FLOOR}(M + 1, 2)")
         sdfg.add_array(f"{name}_scale", outer, dace.float64, transient=True)
         zip_arrays(sdfg, [name, f"{name}_scale"], f"{name}_record", outer_rank=2)
     record = sdfg.arrays["A_record"]
     assert isinstance(record, dace.data.ContainerArray) and isinstance(record.stype, dace.data.Structure)
-    assert [str(s) for s in record.shape] == ["__int_floor(N + 3, 4)", "__int_floor(M + 1, 2)"]  # blocks
+    assert [str(s) for s in record.shape] == [f"{FLOOR}(N + 3, 4)", f"{FLOOR}(M + 1, 2)"]  # blocks
     assert list(record.stype.members) == ["A", "A_scale"]  # one member per source, named after it
     assert [str(s) for s in record.stype.members["A"].shape] == ["4", "2"]  # the lane pair, beyond the rank
     assert isinstance(record.stype.members["A_scale"], dace.data.Scalar)
@@ -432,34 +434,34 @@ def test_two_composed_lanes_split_a_rank_2_member() -> None:
     assert "A_record" not in sdfg.arrays and "B_record" not in sdfg.arrays  # eliminated before codegen
     assert "A" not in sdfg.arrays and "B" not in sdfg.arrays  # the transients were absorbed
     assert [str(s) for s in sdfg.arrays["A_values"].shape] == [
-        "__int_floor(N + 3, 4)",
-        "__int_floor(M + 1, 2)",
+        f"{FLOOR}(N + 3, 4)",
+        f"{FLOOR}(M + 1, 2)",
         "4",
         "2",
     ]  # grid + lane pair
     assert [str(s) for s in sdfg.arrays["A_scales"].shape] == [
-        "__int_floor(N + 3, 4)",
-        "__int_floor(M + 1, 2)",
+        f"{FLOOR}(N + 3, 4)",
+        f"{FLOOR}(M + 1, 2)",
     ]  # the grid alone
     assert [str(s) for s in sdfg.arrays["B_values"].shape] == [
-        "__int_floor(N + 3, 4)",
-        "__int_floor(M + 1, 2)",
+        f"{FLOOR}(N + 3, 4)",
+        f"{FLOOR}(M + 1, 2)",
         "4",
         "2",
     ]
     assert [str(s) for s in sdfg.arrays["B_scales"].shape] == [
-        "__int_floor(N + 3, 4)",
-        "__int_floor(M + 1, 2)",
+        f"{FLOOR}(N + 3, 4)",
+        f"{FLOOR}(M + 1, 2)",
     ]
     state = next(sdfg.states())
     tasklet = next(n for n in state.nodes() if isinstance(n, dace.nodes.Tasklet))
     assert tasklet.code.as_string == "inp = inp__z\nout = (inp * 0.5)\nout__z = out"  # no member access
     spellings = {f"{e.data.data}[{e.data.subset}]" for e in state.edges() if isinstance(e.data, dace.Memlet)}
     assert spellings == {
-        "A_values[0:__int_floor(N + 3, 4), 0:__int_floor(M + 1, 2), 0:4, 0:2]",
-        "A_values[__int_floor(i, 4), __int_floor(j, 2), CMod(i, 4), CMod(j, 2)]",  # both composed lanes
-        "B_values[0:__int_floor(N + 3, 4), 0:__int_floor(M + 1, 2), 0:4, 0:2]",
-        "B_values[__int_floor(i, 4), __int_floor(j, 2), CMod(i, 4), CMod(j, 2)]",
+        f"A_values[0:{FLOOR}(N + 3, 4), 0:{FLOOR}(M + 1, 2), 0:4, 0:2]",
+        f"A_values[{FLOOR}(i, 4), {FLOOR}(j, 2), CMod(i, 4), CMod(j, 2)]",  # both composed lanes
+        f"B_values[0:{FLOOR}(N + 3, 4), 0:{FLOOR}(M + 1, 2), 0:4, 0:2]",
+        f"B_values[{FLOOR}(i, 4), {FLOOR}(j, 2), CMod(i, 4), CMod(j, 2)]",
     }
     for desc in sdfg.arrays.values():
         desc.transient = False  # the split arrays become the program's arguments
@@ -486,7 +488,7 @@ def test_two_composed_lanes_split_a_rank_2_member() -> None:
 def test_an_int_floor_lane_zips_and_unzips_into_independent_arrays() -> None:
     """One record per lane element over a block index spelled as a call: the layout orders the lane
     before the block, so the zip takes the lane index into the record element and spells the block
-    index __int_floor(i, 4), one index of the rank-1 values member that holds a comma, into the
+    index i // 4, one index of the rank-1 values member that holds a comma, into the
     tasklet's member access, and the unzip splits the record into independent arrays of exactly the
     lane extent plus the member's own for the values, the lane extent alone for the scalar. The
     record is eliminated before code generation; no whole record is read or written."""
@@ -508,26 +510,26 @@ def test_an_int_floor_lane_zips_and_unzips_into_independent_arrays() -> None:
     assert [str(s) for s in record.shape] == ["4"]  # one record per lane element
     assert list(record.stype.members) == ["A", "A_scale"]  # one member per source, named after it
     assert [str(s) for s in record.stype.members["A"].shape] == [
-        "__int_floor(N + 3, 4)"
+        f"{FLOOR}(N + 3, 4)"
     ]  # the blocks, beyond the outer rank
     assert isinstance(record.stype.members["A_scale"], dace.data.Scalar)
     for name in ("A", "B"):
         unzip_array(sdfg, f"{name}_record", [f"{name}_values", f"{name}_scales"])
     assert "A_record" not in sdfg.arrays and "B_record" not in sdfg.arrays  # eliminated before codegen
     assert "A" not in sdfg.arrays and "B" not in sdfg.arrays  # the transients were absorbed
-    assert [str(s) for s in sdfg.arrays["A_values"].shape] == ["4", "__int_floor(N + 3, 4)"]  # lane+blocks
+    assert [str(s) for s in sdfg.arrays["A_values"].shape] == ["4", f"{FLOOR}(N + 3, 4)"]  # lane+blocks
     assert [str(s) for s in sdfg.arrays["A_scales"].shape] == ["4"]  # the lane extent alone
-    assert [str(s) for s in sdfg.arrays["B_values"].shape] == ["4", "__int_floor(N + 3, 4)"]
+    assert [str(s) for s in sdfg.arrays["B_values"].shape] == ["4", f"{FLOOR}(N + 3, 4)"]
     assert [str(s) for s in sdfg.arrays["B_scales"].shape] == ["4"]
     state = next(sdfg.states())
     tasklet = next(n for n in state.nodes() if isinstance(n, dace.nodes.Tasklet))
     assert tasklet.code.as_string == "inp = inp__z\nout = (inp * 0.5)\nout__z = out"  # no member access
     spellings = {f"{e.data.data}[{e.data.subset}]" for e in state.edges() if isinstance(e.data, dace.Memlet)}
     assert spellings == {
-        "A_values[0:4, 0:__int_floor(N + 3, 4)]",
-        "A_values[CMod(i, 4), __int_floor(i, 4)]",  # the composed lane: lane then block
-        "B_values[0:4, 0:__int_floor(N + 3, 4)]",
-        "B_values[CMod(i, 4), __int_floor(i, 4)]",
+        f"A_values[0:4, 0:{FLOOR}(N + 3, 4)]",
+        f"A_values[CMod(i, 4), {FLOOR}(i, 4)]",  # the composed lane: lane then block
+        f"B_values[0:4, 0:{FLOOR}(N + 3, 4)]",
+        f"B_values[CMod(i, 4), {FLOOR}(i, 4)]",
     }
     for desc in sdfg.arrays.values():
         desc.transient = False  # the split arrays become the program's arguments
