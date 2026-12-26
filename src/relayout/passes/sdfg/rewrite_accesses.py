@@ -25,12 +25,16 @@ from relayout.layout import IndexMap
 from relayout.passes.sdfg.common import (
     CONVERSION,
     LayoutError,
+    SymbolicLike,
     array_desc,
+    as_expr,
     as_range,
     exit_states,
     fully_written,
     is_read,
+    is_view,
     is_written,
+    overwrites,
     rewrite_control_flow,
 )
 from relayout.passes.sdfg.library_rules import library_rule
@@ -71,7 +75,8 @@ def rewrite_subscripts(text: str, name: str, new_name: str, indices: Callable[[l
                 return node
             elements = node.slice.elts if isinstance(node.slice, ast.Tuple) else [node.slice]
             new = [ast.parse(e, mode="eval").body for e in indices([ast.unparse(e) for e in elements])]
-            return ast.Subscript(ast.Name(new_name, ast.Load()), ast.Tuple(new, ast.Load()), node.ctx)
+            index = new[0] if len(new) == 1 else ast.Tuple(new, ast.Load())  # DaCe reads ``A[i,]`` as no index
+            return ast.Subscript(ast.Name(new_name, ast.Load()), index, node.ctx)
 
     if name not in text:
         return text
@@ -124,13 +129,42 @@ def rewrite_accesses(
             )
         inner_shape = [str(s) for s in inner_desc.shape]
         kept = isolate(inner_sdfg, inner, array_desc(inner_sdfg, inner), keep)
+        for state in inner_sdfg.states():  # while the descriptor still has the logical shape
+            expand_direct_copies(state, inner)
         inner_target = copy.deepcopy(target_desc)
         inner_target.transient = False
+        inner_target.set_shape(
+            inside(inner_sdfg, target_desc.shape),
+            strides=inside(inner_sdfg, target_desc.strides),
+            total_size=inside(inner_sdfg, [target_desc.total_size])[0],
+        )
         inner_sdfg.arrays[inner] = inner_target
         nested_placement = placement.nested(inner_shape)
         rewrite_accesses(inner_sdfg, inner, inner, nested_placement, pending=pending, rank=rank, keep=keep)
         bridge(kept, inner, inner_shape, nested_placement)
     rewrite_accesses_in(sdfg, name, target, placement, states, pending)
+
+
+def inside(inner_sdfg: dace.SDFG, values: Sequence[SymbolicLike]) -> list[sympy.Expr]:
+    """``values`` of the SDFG around the nested ``inner_sdfg`` in the symbols of ``inner_sdfg``; a symbol its mapping
+    does not pass yet is added to it."""
+    node, outer = inner_sdfg.parent_nsdfg_node, inner_sdfg.parent_sdfg
+    expressions = [as_expr(value) for value in values]
+    names: dict[sympy.Basic, sympy.Basic] = {}
+    for symbol in sorted(OrderedSet(s for value in expressions for s in value.free_symbols), key=str):
+        name = str(symbol)
+        passed = next((inner for inner, value in node.symbol_mapping.items() if str(value) == name), None)
+        if passed is None:
+            if name not in outer.symbols:
+                raise LayoutError(
+                    f"nested SDFG {inner_sdfg.label!r} cannot take {name!r}, no symbol of {outer.label!r}"
+                )
+            passed = inner_sdfg.find_new_symbol(name)
+            inner_sdfg.add_symbol(passed, outer.symbols[name])
+            node.symbol_mapping[passed] = symbol
+        if passed != name:
+            names[symbol] = symbolic.pystr_to_symbolic(passed)
+    return [as_expr(value.xreplace(names)) for value in expressions]
 
 
 def rewrite_accesses_in(
@@ -169,16 +203,24 @@ def rewrite_accesses_in(
                 nested = any(isinstance(n, nodes.NestedSDFG) for n in (edge.src, edge.dst))
                 memlet.subset = subsets.Range.from_array(target_desc) if nested else placement.box(memlet.subset)
                 library_rule(state, edge, placement)
-            elif memlet.other_subset is not None and (edge.src in renamed or edge.dst in renamed):
-                memlet.other_subset = placement.box(memlet.other_subset)
+            elif edge.src in renamed or edge.dst in renamed:
+                view = next((n for n in (edge.src, edge.dst) if is_view(sdfg, n)), None)
+                if view is not None:
+                    restride_view(sdfg, view.data, subset_of(memlet, name), placement, target_desc)
+                if memlet.other_subset is not None:
+                    memlet.other_subset = placement.box(memlet.other_subset)
     if pending is None:
         pack_mpi_buffers(own)
     if states is None:
         rewrite_control_flow(sdfg, lambda text: rewrite_subscripts(text, name, target, placement.point))
 
 
-def is_view(sdfg: dace.SDFG, node: nodes.Node) -> bool:
-    return isinstance(node, nodes.AccessNode) and isinstance(sdfg.arrays[node.data], data.View)
+def subset_of(memlet: dace.Memlet, name: str) -> subsets.Subset:
+    """The box of ``name`` that the edge binding a view to it takes, whichever end ``memlet`` names."""
+    subset = memlet.subset if memlet.data == name else memlet.other_subset
+    if subset is None:
+        raise LayoutError(f"the view edge {memlet} names no subset of {name!r}")
+    return subset
 
 
 def restride_view(
@@ -208,7 +250,11 @@ def restride_users(sdfg: dace.SDFG, view: str) -> None:
     for inner_sdfg, inner in nested_uses(sdfg, view):
         inner_desc, outer = inner_sdfg.arrays[inner], sdfg.arrays[view]
         if isinstance(inner_desc, data.Array) and isinstance(outer, data.Array):
-            inner_desc.strides = outer.strides
+            if len(inner_desc.shape) != len(outer.shape):
+                raise LayoutError(
+                    f"nested SDFG {inner_sdfg.label!r} receives view {view!r} as {inner!r} of another rank; pass it whole"
+                )
+            inner_desc.strides = tuple(inside(inner_sdfg, outer.strides))
             restride_users(inner_sdfg, inner)
     for state in sdfg.states():
         for node in [n for n in state.data_nodes() if is_view(sdfg, n)]:
@@ -220,7 +266,7 @@ def restride_users(sdfg: dace.SDFG, view: str) -> None:
                 viewed = sdfg.arrays[view]
                 assert isinstance(viewed, data.Array), "a restrided view is an array view"
                 logical = IndexMap.identity([str(extent) for extent in viewed.shape])
-                restride_view(sdfg, node.data, edge.data.subset, Laid(logical), viewed)
+                restride_view(sdfg, node.data, subset_of(edge.data, view), Laid(logical), viewed)
 
 
 def access_name(node: nodes.Node) -> str | None:
@@ -423,6 +469,8 @@ def isolate(sdfg: dace.SDFG, name: str, original: data.Array, keep: Collection[s
             for edge in outs:
                 if not (isinstance(edge.dst, nodes.AccessNode) and state.out_degree(edge.dst) == 0):
                     raise LayoutError(f"{where} through an access node something else reads in the state")
+            # a partial write converts in first too, or the conversion back would clobber the cells it leaves
+            partial = any(e.data.subset != whole or not overwrites(state, e) for e in outs)
             desc = copy.deepcopy(original)
             desc.transient = True
             kept = sdfg.add_datadesc(f"kept_{name}", desc, find_new_name=True)
@@ -440,8 +488,6 @@ def isolate(sdfg: dace.SDFG, name: str, original: data.Array, keep: Collection[s
                 state.add_edge(node, edge.src_conn, state.add_access(kept), None, memlet)
                 if state.degree(edge.dst) == 0:
                     state.remove_node(edge.dst)
-            # a partial write converts in first too, or the conversion back would clobber the cells it leaves
-            partial = any(e.data.subset != whole for e in outs)
             out.append(Kept(state, node, kept, bool(ins) or partial, bool(outs)))
     return out
 

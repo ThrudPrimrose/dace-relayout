@@ -13,19 +13,10 @@ becomes the packed row-major buffer of the layout's extents, and every access fo
 - a library node reading or writing it absorbs a permutation by its rule (:mod:`relayout.rules`) or
   refuses the layout by name.
 
-A transient is laid out in place. An argument of the SDFG keeps its descriptor for the caller: the
-program works on a transient ``laid_<name>``, converted in at the start (when it is read) and out at
-the end (when it is written) by maps over the logical index space. With ``convert=False`` an argument
-is laid out in place too: the caller passes the laid-out buffer (:mod:`relayout.convert`), so the
-program's signature changes and no conversion runs inside it. :func:`~relayout.passes.sdfg.apply_requests.apply_requests`
-chooses that per array (``resident``) and the program-wide ``convert`` decides for the others.
-
-A nested SDFG or library node named in ``keep`` (``keep_layout`` of a request: the SDFG's name, the node's
-label) keeps the original layout inside, whatever its rule: every array it touches is converted laid-out ->
-original into a transient of the original descriptor before it (when it reads the array, or writes it in
-part) and original -> laid-out after it (when it writes), and the node works on the transient. This is how an
-opaque callee (a library node calling separately built code on raw pointers) or an inlined function that
-must not change keeps its layout. The conversions copy the whole array, whatever slice the node takes.
+A transient is laid out in place. An argument keeps its descriptor for the caller and is converted into the
+transient ``laid_<name>`` and back (:func:`~relayout.passes.sdfg.rewrite_accesses.move_array`), unless ``convert=False``:
+then the caller passes the laid-out buffer (:mod:`relayout.convert`). A nested SDFG or library node named in ``keep``
+keeps the original layout inside (:func:`~relayout.passes.sdfg.rewrite_accesses.bridge`).
 """
 
 from collections.abc import Collection
@@ -37,7 +28,7 @@ from relayout.layout import IndexMap
 from relayout.passes.sdfg.common import array_desc, laid_name, laid_out_descriptor
 from relayout.passes.sdfg.pack_mpi_buffers import MpiBuffer, pack_mpi_buffers
 from relayout.passes.sdfg.placement import Laid
-from relayout.passes.sdfg.rewrite_accesses import move_array
+from relayout.passes.sdfg.rewrite_accesses import expand_direct_copies, move_array
 
 __all__ = ["relayout_array"]
 
@@ -60,6 +51,8 @@ def relayout_array(
     if layout.is_identity():
         return name
     in_place = desc.transient or not convert
+    for state in sdfg.states():  # while the descriptor still has the logical shape
+        expand_direct_copies(state, name)
     laid = name if in_place else laid_name(name)
     laid_desc = laid_out_descriptor(desc, layout, transient=desc.transient)
     if in_place:

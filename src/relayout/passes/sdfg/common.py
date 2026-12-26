@@ -10,10 +10,18 @@ from collections.abc import Callable, Sequence
 import dace
 import sympy
 from dace import data, nodes, subsets, symbolic
+from dace.libraries.blas.nodes.einsum import Einsum
+from dace.libraries.blas.nodes.gemm import Gemm
+from dace.libraries.blas.nodes.matmul import MatMul
+from dace.libraries.comm.nodes import Allgather, Allreduce, Alltoall, Bcast, Scatter
+from dace.libraries.linalg import TensorDot, TensorTranspose, Transpose
+from dace.libraries.standard.nodes.copy import CopyLibraryNode
+from dace.libraries.standard.nodes.fill import FillLibraryNode
 from dace.libraries.standard.nodes.reduce import Reduce
 from dace.properties import CodeBlock
 from dace.sdfg.graph import MultiConnectorEdge
 from dace.sdfg.state import ConditionalBlock, LoopRegion, ReturnBlock, SDFGState
+from dace.sdfg.utils import get_view_edge
 
 from relayout.layout import IndexMap
 from relayout.passes.py.common import LAID, LayoutError, laid_name
@@ -37,9 +45,11 @@ __all__ = [
     "expr",
     "fully_written",
     "is_read",
+    "is_view",
     "is_written",
     "laid_name",
     "laid_out_descriptor",
+    "overwrites",
     "packed_strides",
     "product",
     "remove_path_edge",
@@ -132,8 +142,32 @@ def is_read(sdfg: dace.SDFG, name: str) -> bool:
     return name in control_flow_reads(sdfg)
 
 
+def is_view(sdfg: dace.SDFG, node: nodes.Node) -> bool:
+    return isinstance(node, nodes.AccessNode) and isinstance(sdfg.arrays[node.data], data.View)
+
+
+def view_source(state: SDFGState, node: nodes.AccessNode) -> nodes.AccessNode | None:
+    """The access node a view's incoming edge binds it to, else None."""
+    edge = get_view_edge(state, node) if is_view(state.sdfg, node) else None
+    if edge is None or edge.dst is not node:
+        return None
+    source = state.memlet_path(edge)[0].src
+    assert isinstance(source, nodes.AccessNode), "a view's edge leads to an access node"
+    return source
+
+
+def written_data(state: SDFGState, node: nodes.AccessNode) -> str | None:
+    """The array a write into ``node`` changes (the viewed one behind a view), or None when nothing writes it."""
+    source = view_source(state, node)
+    if state.in_degree(node) == (0 if source is None else 1):
+        return None
+    while source is not None:
+        node, source = source, view_source(state, source)
+    return str(node.data)
+
+
 def is_written(sdfg: dace.SDFG, name: str) -> bool:
-    return any(n.data == name and s.in_degree(n) > 0 for s in sdfg.states() for n in s.data_nodes())
+    return any(written_data(state, node) == name for state in sdfg.states() for node in state.data_nodes())
 
 
 def covers_dimension(begin: object, end: object, step: object, extent: object) -> bool:
@@ -144,43 +178,53 @@ def covers_dimension(begin: object, end: object, step: object, extent: object) -
     )
 
 
-#: MPI library nodes that fill their receive buffer on the root rank alone.
-ROOT_ONLY = frozenset({"Gather", "Reduce"})
+#: Library nodes that write their whole output on every rank. Any other node is taken to leave cells: ``Gather`` and
+#: ``Reduce`` write on the root alone, a ``Recv`` from ``MPI_PROC_NULL`` writes nothing, ``Potrf`` one triangle.
+FULL_WRITERS = (Allgather, Allreduce, Alltoall, Bcast, CopyLibraryNode, FillLibraryNode, Scatter, TensorDot, Transpose)
 
 
-def overwrites(node: nodes.Node, conn: str | None) -> bool:
-    """Whether ``node`` writes every element of its output memlet at ``conn``, keeping no old value of it."""
+def overwrites(state: SDFGState, edge: MultiConnectorEdge[dace.Memlet]) -> bool:
+    """Whether what ``edge`` leaves provably writes every element of its memlet, keeping no old value."""
+    if edge.data.wcr is not None or edge.data.dynamic:
+        return False
+    first = state.memlet_path(edge)[0]
+    node, conn = first.src, first.src_conn
     if isinstance(node, nodes.NestedSDFG):
         assert conn is not None, "a nested SDFG's output edge names its connector"
         return not isinstance(node.sdfg.arrays[conn], data.View) and fully_written(node.sdfg, conn)
+    if isinstance(node, nodes.AccessNode):
+        return isinstance(state.sdfg.arrays[node.data], data.Array | data.Scalar) and not is_view(state.sdfg, node)
+    if isinstance(node, nodes.Tasklet):  # over a range it may write a part
+        return bool(symbolic.equal_valued(1, as_range(edge.data.subset).num_elements()))
     if isinstance(node, Reduce):
         return node.identity is not None
-    if isinstance(node, nodes.LibraryNode):
-        return bool(getattr(node, "beta", 0) == 0) and type(node).__name__ not in ROOT_ONLY
-    return True
+    if isinstance(node, Gemm | MatMul | Einsum | TensorTranspose):
+        return bool(symbolic.equal_valued(0, node.beta))
+    return isinstance(node, FULL_WRITERS)
 
 
 def covers(state: SDFGState, name: str) -> bool:
     """Whether ``state`` provably writes every element of ``name``: through one unconditional point write
     whose every dimension is whole or a distinct parameter of a surrounding map that runs over the whole
-    dimension, or through one whole-array memlet of a node that :func:`overwrites` it. False whenever unprovable."""
+    dimension, or through one whole-array memlet of a node that :func:`overwrites` it. Every other surrounding
+    parameter must run at least once. False whenever unprovable."""
     desc = state.sdfg.arrays[name]
     extents = desc.shape if isinstance(desc, data.Scalar) else array_desc(state.sdfg, name).shape
     for sink in [n for n in state.data_nodes() if n.data == name and state.in_degree(n) > 0]:
         for edge in state.in_edges(sink):
             for leaf in state.memlet_tree(edge).leaves():
                 memlet = leaf.data
-                if memlet.data != name or memlet.wcr is not None or memlet.dynamic:
-                    continue
-                if not overwrites(leaf.src, leaf.src_conn):
+                if memlet.data != name or not overwrites(state, leaf):
                     continue
                 ranges = as_range(memlet.subset).ranges
                 if len(ranges) != len(extents):
                     continue
-                params: dict[str, tuple[object, object, object]] = {}
-                for scope in state.memlet_path(leaf):
-                    if isinstance(scope.src, nodes.MapExit):
-                        params.update(zip(scope.src.map.params, scope.src.map.range.ranges, strict=True))
+                params: dict[str, tuple[SymbolicLike, SymbolicLike, SymbolicLike]] = {}
+                sources = [e.src for e in state.memlet_path(leaf)]
+                if any(isinstance(scope, nodes.ConsumeExit) for scope in sources):  # it may run zero times
+                    continue
+                for scope in [source for source in sources if isinstance(source, nodes.MapExit)]:
+                    params.update(zip(scope.map.params, scope.map.range.ranges, strict=True))
                 used: set[str] = set()
                 for (begin, end, step), extent in zip(ranges, extents, strict=True):
                     whole = covers_dimension(begin, end, step, extent)
@@ -195,15 +239,26 @@ def covers(state: SDFGState, name: str) -> bool:
                     if not whole:
                         used.add(param)
                 else:
-                    return True
+                    if all(runs_once(begin, end) for param, (begin, end, _) in params.items() if param not in used):
+                        return True
     return False
 
 
+def runs_once(begin: SymbolicLike, end: SymbolicLike) -> bool:
+    """Whether a map range provably holds an iteration."""
+    return bool(simplified(as_expr(end) - as_expr(begin)).is_nonnegative)
+
+
 def always_runs(sdfg: dace.SDFG, state: SDFGState) -> bool:
-    """Whether every run of ``sdfg`` passes through ``state``: a top-level state of an unconditional line."""
-    return state.parent_graph is sdfg and all(
-        sdfg.out_degree(block) <= 1 and all(e.data.is_unconditional() for e in sdfg.out_edges(block))
-        for block in sdfg.nodes()
+    """Whether every run of ``sdfg`` passes through ``state``: a top-level state of an unconditional line, in a
+    program without ``return``."""
+    return (
+        state.parent_graph is sdfg
+        and not any(isinstance(block, ReturnBlock) for block in sdfg.all_control_flow_blocks())
+        and all(
+            sdfg.out_degree(block) <= 1 and all(e.data.is_unconditional() for e in sdfg.out_edges(block))
+            for block in sdfg.nodes()
+        )
     )
 
 
@@ -256,13 +311,14 @@ def copy_through_tasklets(
         )
         own_subset = own_subset or subsets.Range.from_array(state.sdfg.arrays[name])
         other_subset = other_subset or subsets.Range.from_array(state.sdfg.arrays[other.data])
-        own = dace.Memlet(data=name, subset=copy.deepcopy(own_subset), wcr=memlet.wcr)
+        own = dace.Memlet(data=name, subset=copy.deepcopy(own_subset))
         if not needs(own):
             continue
         theirs = dace.Memlet(data=other.data, subset=copy.deepcopy(other_subset))
         tasklet = state.add_tasklet(f"copy_{name}", {"__inp"}, {"__out"}, "__out = __inp")
         state.remove_edge(edge)
         inner, outer = (own, theirs) if reads else (theirs, own)
+        outer.wcr = memlet.wcr
         state.add_edge(edge.src, edge.src_conn, tasklet, "__inp", inner)
         state.add_edge(tasklet, "__out", edge.dst, edge.dst_conn, outer)
 
