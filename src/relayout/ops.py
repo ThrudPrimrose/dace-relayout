@@ -214,6 +214,13 @@ def grid_names(grid: Sequence[int]) -> dict[str, int]:
 def grid_extents(grid: Sequence[str], ranks: int, where: str) -> tuple[int, ...] | None:
     """The grid ``grid`` spans at ``ranks`` ranks, or None when it does not span exactly that many (a
     square grid at an odd rank count); an extent below 1 is a request fault."""
+    for g, extent in enumerate(grid):
+        unknown = sorted(node_names(ast.parse(extent, mode="eval").body) - {RANKS_SYMBOL})
+        if unknown:
+            raise ValueError(
+                f"{where}[{g}]: {extent!r} names {unknown[0]!r}; a grid extent reads only the rank count "
+                f'{RANKS_SYMBOL}, so pass a number or an expression such as "{RANKS_SYMBOL}"'
+            )
     extents = tuple(eval_index(extent, {RANKS_SYMBOL: ranks}, f"{where}[{g}]") for g, extent in enumerate(grid))
     if any(extent < 1 for extent in extents):
         raise ValueError(f"{where} {list(grid)} has an extent below 1 at {RANKS_SYMBOL} = {ranks}: {list(extents)}")
@@ -469,12 +476,20 @@ class DigitTuple:
         #: The op being applied, for refusals.
         self.where = where
 
-    def eval(self, expr: str) -> int | None:
+    def eval(self, expr: str, field: str) -> int | None:
+        """The value of the operation's ``field`` ``expr`` on the grid; None without a grid."""
         if self.grid is None:
             return None
+        unknown = sorted(node_names(ast.parse(expr, mode="eval").body) - set(self.names))
+        if unknown:
+            grid = f" or an expression over the grid extents {list(self.names)}" if self.names else ""
+            raise ValueError(
+                f"{self.where}: {field} {expr!r} names {unknown[0]!r}; a request knows no array size or symbol, "
+                f'so pass {field} as a number such as "4"{grid}'
+            )
         value = eval_index(expr, self.names, self.where)
         if value < 1:
-            raise ValueError(f"{self.where}: {expr!r} = {value}; a factor or part count must be >= 1")
+            raise ValueError(f"{self.where}: {field} {expr!r} = {value}; pass a {field} of 1 or more")
         return value
 
     def order(self) -> tuple[str, ...]:
@@ -524,6 +539,13 @@ class DigitTuple:
         extents = [self.digits[self.find(name)].extent for name in names]
         checked = all(extent is not None for extent in extents) and math.prod(extents) <= BIJECTION_CHECK_LIMIT  # type: ignore[arg-type]
         if checked:
+            for expr in (*f, *f_inv):
+                unknown = sorted(node_names(ast.parse(expr, mode="eval").body) - set(names))
+                if unknown:
+                    raise ValueError(
+                        f"{self.where}: {expr!r} names {unknown[0]!r}; f and f_inv read the shuffled digits "
+                        f"{list(names)} and the grid extents, so write an array size as its number"
+                    )
             check_bijection(names, extents, f, f_inv, self.where)  # type: ignore[arg-type]
         self.renumbers.append(Renumber(tuple(names), f, f_inv, checked))
 
@@ -580,7 +602,10 @@ class DigitTuple:
             else fine.extent is None or coarse.stride == fine.stride * fine.extent
         )
         if coarse.dim != fine.dim or coarse.band != band or not adjacent:
-            raise ValueError(f"{self.where}: {list(pair)} are not the two digits of one {'split' if band else 'block'}")
+            raise ValueError(
+                f"{self.where}: {list(pair)} are not the two digits of one {'split' if band else 'block'}; pass the "
+                f"[coarse, fine] pair that its into named, of the digits {list(self.order())}"
+            )
         extent = None if band or coarse.extent is None or fine.extent is None else coarse.extent * fine.extent
         known = self.initial[coarse.dim][2]
         if extent is not None and known is not None and self.outermost(coarse, fine.name):
@@ -770,7 +795,7 @@ class State:
         if state.replicated:
             raise ValueError(f"{self.where}: {name!r} is replicated; a replicated array keeps its layout")
         state.touched = True
-        state.digits.where = self.where
+        state.digits.where = f"{self.where}: array {name!r}"
         return state.digits
 
     def fresh(self, name: str) -> None:
@@ -1109,7 +1134,7 @@ class Block(DigitOperation):
 
     def apply(self, state: State) -> None:
         digits = state.digits(self.array, self)
-        digits.block(self.digit, digits.eval(self.factor), self.into)
+        digits.block(self.digit, digits.eval(self.factor, "factor"), self.into)
 
     def inverse(self, before: tuple[str, ...]) -> "Unblock":
         return Unblock(self.array, self.into, self.factor, self.digit)
@@ -1129,9 +1154,17 @@ class Unblock(DigitOperation):
     def apply(self, state: State) -> None:
         digits = state.digits(self.array, self)
         fine = digits.digits[digits.find(self.digits[1])]
-        factor = digits.eval(self.factor)
+        factor = digits.eval(self.factor, "factor")
         if factor is not None and fine.extent != factor:
-            raise ValueError(f"{state.where}: {self.digits[1]!r} has extent {fine.extent}, not the factor {factor}")
+            if fine.extent is None:
+                raise ValueError(
+                    f"{digits.where}: {self.digits[1]!r} is not the fine digit of a block; pass digits as the "
+                    "[coarse, fine] pair that the block's into named"
+                )
+            raise ValueError(
+                f"{digits.where}: {self.digits[1]!r} has extent {fine.extent}, not the factor {factor}; "
+                f'pass factor "{fine.extent}", the block\'s own'
+            )
         digits.merge(self.digits, self.into, band=False)
 
     def inverse(self, before: tuple[str, ...]) -> Block:
@@ -1152,7 +1185,7 @@ class Split(DigitOperation):
 
     def apply(self, state: State) -> None:
         digits = state.digits(self.array, self)
-        digits.split(self.digit, digits.eval(self.parts), self.into)
+        digits.split(self.digit, digits.eval(self.parts, "parts"), self.into)
 
     def inverse(self, before: tuple[str, ...]) -> "Unsplit":
         return Unsplit(self.array, self.into, self.parts, self.digit)
@@ -1172,9 +1205,12 @@ class Unsplit(DigitOperation):
     def apply(self, state: State) -> None:
         digits = state.digits(self.array, self)
         bands = digits.digits[digits.find(self.digits[0])]
-        parts = digits.eval(self.parts)
+        parts = digits.eval(self.parts, "parts")
         if parts is not None and bands.extent is not None and bands.extent != parts:
-            raise ValueError(f"{state.where}: {self.digits[0]!r} has {bands.extent} bands, not the parts {parts}")
+            raise ValueError(
+                f"{digits.where}: {self.digits[0]!r} has {bands.extent} bands, not the parts {parts}; "
+                f'pass parts "{bands.extent}", the split\'s own'
+            )
         digits.merge(self.digits, self.into, band=True)
 
     def inverse(self, before: tuple[str, ...]) -> Split:
@@ -1215,7 +1251,7 @@ class Pad(DigitOperation):
 
     def apply(self, state: State) -> None:
         digits = state.digits(self.array, self)
-        digits.pad(self.digit, digits.eval(self.amount))
+        digits.pad(self.digit, digits.eval(self.amount, "amount"))
 
     def inverse(self, before: tuple[str, ...]) -> "Unpad":
         return Unpad(self.array, self.digit, self.amount)
@@ -1234,7 +1270,7 @@ class Unpad(DigitOperation):
 
     def apply(self, state: State) -> None:
         digits = state.digits(self.array, self)
-        amount = digits.eval(self.amount)
+        amount = digits.eval(self.amount, "amount")
         digits.pad(self.digit, None if amount is None else -amount)
 
     def inverse(self, before: tuple[str, ...]) -> Pad:
@@ -1292,8 +1328,20 @@ class LinearShuffle(DigitOperation):
         digits = state.digits(self.array, self)
         for name, width in zip(self.digits, self.bits, strict=True):
             extent = digits.digits[digits.find(name)].extent
-            if digits.grid is not None and extent != 2**width:
-                raise ValueError(f"{state.where}: {name!r} has extent {extent}, not 2**{width}")
+            if digits.grid is None or extent == 2**width:
+                continue
+            if extent is None:
+                raise ValueError(
+                    f"{digits.where}: the extent of digit {name!r} is not known to the request (a whole dimension, "
+                    f"or a block's coarse digit), and bits {width} needs {2**width}: block {name!r} by {2**width} "
+                    "first and name the fine digit"
+                )
+            fix = (
+                f"pass bits {extent.bit_length() - 1} for it, with a matrix of the matching size"
+                if extent.bit_count() == 1
+                else "linear_shuffle needs a power of two, so block by one"
+            )
+            raise ValueError(f"{digits.where}: {name!r} has extent {extent}, not 2**{width} = {2**width}; {fix}")
         inverse = gf2_inverse(self.matrix) or ()
         digits.renumber(
             self.digits, xor_exprs(self.digits, self.bits, self.matrix), xor_exprs(self.digits, self.bits, inverse)

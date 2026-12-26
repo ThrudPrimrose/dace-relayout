@@ -18,6 +18,9 @@
 - An MPI broadcast of a laid-out or zipped array that needs packing reaches every rank. Only the root had the data.
 - `unzip_complex` splits `Bcast`, `Send` and `Recv`, which it refused. It refuses `Isend` and `Irecv` of a split array
   by name, since the two parts cannot share a request.
+- A refused request names the array and says what to pass: a factor, part count, pad amount or grid extent that
+  names an array size, a `linear_shuffle` of a digit of unknown or other extent, and a mismatched `unblock` or
+  `unsplit`.
 
 ## 0.6.1 (2026-12-26)
 
