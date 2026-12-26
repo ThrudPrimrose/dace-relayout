@@ -15,10 +15,12 @@ import pytest
 
 from relayout.layout import IndexMap
 from relayout.ops import ArraySpec, Block, Operation, Pad, Permute, Shuffle, run
-from relayout.passes.py.common import LayoutError
+from relayout.passes.py.apply_requests import apply_requests
+from relayout.passes.py.common import Array, LayoutError
 from relayout.passes.py.pack_mpi_buffers import MpiBuffer, pack_mpi_buffers
 from relayout.passes.py.common import kernel
 from relayout.passes.py.relayout_array import relayout_array
+from relayout.requests import parse_requests
 from tests.conftest import LAYOUT_CASES, mpi_or_skip, rewritten
 
 
@@ -262,6 +264,76 @@ def test_a_collective_leaves_every_rank_what_the_original_does(function: Any, ca
         results.append((a, b))
     np.testing.assert_array_equal(results[1][0], results[0][0])
     np.testing.assert_array_equal(results[1][1], results[0][1])
+
+
+def gathered(comm: Any, mpi: Any, A: np.ndarray, B: np.ndarray, P: int, N: int) -> None:  # noqa: N803
+    comm.Allgather(A[1, :], B)
+
+
+def flat_receive(comm: Any, mpi: Any, A: np.ndarray, B: np.ndarray, P: int, N: int) -> None:  # noqa: N803
+    doubled = A * 2.0
+    comm.Allreduce(doubled, B.reshape(-1))
+
+
+def sent_across(comm: Any, mpi: Any, A: np.ndarray, B: np.ndarray, P: int, N: int) -> None:  # noqa: N803
+    request = comm.Irecv(B[0, :], source=comm.Get_size() - 1 - comm.Get_rank())
+    comm.Send(A[1, :], dest=comm.Get_size() - 1 - comm.Get_rank())
+    request.Wait()
+
+
+def into_a_local(comm: Any, mpi: Any, A: np.ndarray, B: np.ndarray, P: int, N: int) -> None:  # noqa: N803
+    whole = np.zeros((P, N))
+    comm.Allreduce([A, mpi.DOUBLE], [whole, mpi.DOUBLE])
+    B[:] = whole
+
+
+def cast(function: Any, names: str, permuted: str = "") -> Any:
+    operations: list[dict[str, Any]] = [{"action": "cast", "array": name, "to": "fp32"} for name in names]
+    operations += [{"action": "permute", "array": name, "order": ["i1", "i0"]} for name in permuted]
+    arrays = {name: Array(("P", "N"), "float64") for name in "AB"}
+    request = parse_requests({"operations": operations})
+    return rewritten(function, lambda tree: apply_requests(tree, request, arrays))
+
+
+def test_an_exchange_moves_the_cast_type_only_between_cast_arrays() -> None:
+    """Reproducer (never remove): the send buffer of a cast array went out as fp32 to an fp64 receive buffer."""
+    assert "dtype=np.float64)" in cast(gathered, "A").source.split("Allgather")[0].splitlines()[-2]
+    assert "float64" not in cast(gathered, "AB").source
+
+
+def computed(comm: Any, mpi: Any, A: np.ndarray, B: np.ndarray, P: int, N: int) -> None:  # noqa: N803
+    doubled = A * 2.0
+    comm.Allgather(doubled[1, :], B)
+
+
+@pytest.mark.parametrize("function", [computed, gathered_by_counts])
+def test_a_buffer_the_cast_changes_and_no_pack_converts_is_refused(function: Any) -> None:
+    """Reproducer (never remove): fp32 cells arrived in an fp64 buffer."""
+    with pytest.raises(LayoutError, match="the cast of 'A' changes, and .*B.* keeps its type; cast both"):
+        cast(function, "A")
+
+
+@pytest.mark.mpi
+@pytest.mark.parametrize(("casts", "permuted"), [("A", ""), ("B", ""), ("AB", ""), ("A", "AB"), ("", "AB")])
+@pytest.mark.parametrize("function", [gathered, sent_across, into_a_local, flat_receive])
+def test_an_exchange_of_cast_or_permuted_arrays_gives_the_original_values(
+    function: Any, casts: str, permuted: str
+) -> None:
+    """Reproducer (never remove): the two sides of an exchange had other element types or cell orders."""
+    if function is flat_receive and casts == "A":
+        pytest.skip("refused: the array it sends is computed from the cast one")
+    mpi = mpi_or_skip()
+    comm = mpi.COMM_WORLD
+    size, rank = comm.Get_size(), comm.Get_rank()
+    if size < 2:
+        pytest.skip("needs mpirun -n >= 2")
+    results = []
+    for run_it in (function, cast(function, casts, permuted).function):
+        a = np.arange(size * 6, dtype=np.float64).reshape(size, 6) + 100 * rank + 1
+        b = -a
+        run_it(comm, mpi, a, b, P=size, N=6)
+        results.append(b)
+    np.testing.assert_array_equal(results[1], results[0])
 
 
 if __name__ == "__main__":
