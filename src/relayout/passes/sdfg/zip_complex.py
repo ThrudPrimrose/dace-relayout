@@ -84,6 +84,9 @@ def check(sdfg: dace.SDFG, pairs: Mapping[str, tuple[str, ...]]) -> None:
             raise LayoutError(f"zip of {name!r}: a part is an argument, whose interface a zip would change")
         if name in sdfg.arrays and sdfg.arrays[name].dtype != WHOLE[re.dtype]:
             raise LayoutError(f"zip of {name!r}: an array of that name is {sdfg.arrays[name].dtype}")
+        conversions = (f"split_in_{name}", f"split_out_{name}")
+        if any(n.data == name for state in sdfg.states() if state.label not in conversions for n in state.data_nodes()):
+            raise LayoutError(f"zip of {name!r}: the program uses an array of that name beside the parts")
     named = {p for pair in pairs.values() for p in pair}
     for edge in sdfg.all_interstate_edges():
         read = sorted(named & {str(s) for s in edge.data.read_symbols()})

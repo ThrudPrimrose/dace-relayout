@@ -19,7 +19,7 @@ from dace.libraries.blas.nodes.matmul import MatMul
 
 from relayout.passes.sdfg.apply_requests import apply_requests, part_pairs
 from relayout.passes.sdfg.common import LayoutError
-from relayout.passes.sdfg.complex_arithmetic import lower_complex
+from relayout.passes.sdfg.complex_arithmetic import lower_complex, raise_complex
 from relayout.passes.sdfg.complex_gemm import mergeable_products
 from relayout.passes.sdfg.split_complex import complex_arrays, split_complex
 from relayout.requests import parse_requests
@@ -616,3 +616,47 @@ def test_products_that_are_not_one_complex_product_are_not_merged(change: str) -
         sdfg.add_array("seen", [3, 3], dace.float64)
         state.add_nedge(between, state.add_access("seen"), dace.Memlet("C_re[0:3,0:3]"))
     assert mergeable_products(state, by_part) == []
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "x = real(a)\ny = imag(a)\nx = x * 2.0\no = dace.complex128(x, y)",
+        "w = a * 2\nr = real(w)\ni = imag(w)\no = dace.complex128(r, i)",
+        "x = real(a)\ny = imag(a)\no = dace.complex128(x, y)\nx = 3.0\np = dace.complex128(x, y)",
+    ],
+)
+def test_real_code_with_no_complex_form_stays(code: str) -> None:
+    # Reproducer (never remove): a reassigned name or a part of a local value was raised to another program.
+    assert raise_complex(code) == code
+
+
+def test_zip_refuses_a_name_the_program_uses() -> None:
+    # Reproducer (never remove): the parts Z_re and Z_im were stored into the unrelated argument Z.
+    sdfg = dace.SDFG("zip_taken_name")
+    sdfg.add_array("Z", [4], dace.complex128)
+    sdfg.add_array("out", [4], dace.float64)
+    for part in ("Z_re", "Z_im"):
+        sdfg.add_transient(part, [4], dace.float64)
+    state = sdfg.add_state()
+    parts = [state.add_access(part) for part in ("Z_re", "Z_im")]
+    state.add_mapped_tasklet(
+        "twice",
+        {"i": "0:4"},
+        {"z": dace.Memlet("Z[i]")},
+        "a = real(z) * 2\nb = imag(z)",
+        {"a": dace.Memlet("Z_re[i]"), "b": dace.Memlet("Z_im[i]")},
+        output_nodes={node.data: node for node in parts},
+        external_edges=True,
+    )
+    state.add_mapped_tasklet(
+        "add",
+        {"i": "0:4"},
+        {"a": dace.Memlet("Z_re[i]"), "b": dace.Memlet("Z_im[i]")},
+        "c = a + b",
+        {"c": dace.Memlet("out[i]")},
+        input_nodes={node.data: node for node in parts},
+        external_edges=True,
+    )
+    with pytest.raises(LayoutError, match="uses an array of that name"):
+        apply_requests(sdfg, parse_requests({"operations": [{"action": "zip_complex"}]}))
