@@ -118,7 +118,7 @@ def one_cell(source: str) -> dace.SDFG:
     return sdfg
 
 
-@pytest.mark.parametrize("source", ["tasklet", "view", "bound_view", "kept"])
+@pytest.mark.parametrize("source", ["tasklet", "view", pytest.param("bound_view", marks=pytest.mark.extended), "kept"])
 def test_one_cell_written_through_a_whole_memlet(source: str) -> None:
     """Reproducer (never remove): the memlet's subset passed for the cells written, so the caller got garbage in the
     others. The write into a view its incoming edge binds was lost."""
