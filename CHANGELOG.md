@@ -2,6 +2,11 @@
 
 # Changelog
 
+## 0.6.1 (2026-12-26)
+
+- `dace-relayout[dace-extended]` needs dace-extended 1.2.0 or newer.
+- A pass that needs an array names the container and refuses any other kind.
+
 ## 0.6.0 (2026-12-25)
 
 - The extras carry the PyPI name of the DaCe they install: `dace-relayout[dace]` (was `main`) and

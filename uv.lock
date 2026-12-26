@@ -432,7 +432,7 @@ fortran = [
 [package.metadata]
 requires-dist = [
     { name = "dace", marker = "extra == 'dace'", specifier = ">=2.0.0b2" },
-    { name = "dace-extended", marker = "extra == 'dace-extended'", specifier = ">=1.1.13" },
+    { name = "dace-extended", marker = "extra == 'dace-extended'", specifier = ">=1.2.0" },
     { name = "ml-dtypes", specifier = ">=0.7.0" },
     { name = "mpi4py", marker = "extra == 'mpi'", specifier = ">=4.1.2" },
     { name = "numpy", specifier = ">=2.5.5" },

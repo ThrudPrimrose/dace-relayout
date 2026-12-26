@@ -31,7 +31,7 @@ Changelog = "https://github.com/ThrudPrimrose/dace-relayout/blob/main/CHANGELOG.
 
 [project.optional-dependencies]
 dace = ["dace>=2.0.0b2"]
-dace-extended = ["dace-extended>=1.1.13"]
+dace-extended = ["dace-extended>=1.2.0"]
 mpi = ["mpi4py>=4.1.2"]
 
 # Checkout-only: dace-fortran is not on PyPI, so naming it in the published metadata (an extra) would let whoever
