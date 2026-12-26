@@ -22,6 +22,7 @@ from relayout.passes.sdfg.common import LayoutError
 from relayout.passes.sdfg.complex_arithmetic import lower_complex, raise_complex
 from relayout.passes.sdfg.complex_gemm import mergeable_products
 from relayout.passes.sdfg.split_complex import complex_arrays, split_complex
+from relayout.passes.sdfg.zip_complex import zip_complex
 from relayout.requests import parse_requests
 from tests.conftest import variant
 
@@ -659,4 +660,4 @@ def test_zip_refuses_a_name_the_program_uses() -> None:
         external_edges=True,
     )
     with pytest.raises(LayoutError, match="uses an array of that name"):
-        apply_requests(sdfg, parse_requests({"operations": [{"action": "zip_complex"}]}))
+        zip_complex(sdfg, {"Z": ("Z_re", "Z_im")})
