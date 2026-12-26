@@ -918,7 +918,7 @@ def test_a_stencil_reads_one_part_through_several_memlets() -> None:
     sdfg = two_species.to_sdfg(simplify=True)
     unzip_array(sdfg, "W", ["W0", "W1"], 1)
     sdfg.validate()
-    w, out = np.arange(16.0).reshape(8, 2), np.zeros(8)
+    w, out = np.arange(16.0).reshape(8, 2).copy(), np.zeros(8)
     sdfg(W=w, out=out, N=8)
     np.testing.assert_array_equal(out[1:-1], w[:-2, 0] + w[2:, 0] + w[1:-1, 1])
 
