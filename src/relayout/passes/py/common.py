@@ -48,6 +48,7 @@ __all__ = [
     "shifts_axes",
     "laid_name",
     "names_in",
+    "range_args",
     "parse",
     "statement",
     "statements",
@@ -150,6 +151,13 @@ def statements(text: str) -> list[ast.stmt]:
 
 def where(node: ast.AST) -> str:
     return f"line {node.lineno}" if isinstance(node, (ast.expr, ast.stmt)) and "lineno" in vars(node) else "the program"
+
+
+def range_args(node: ast.expr) -> list[ast.expr] | None:
+    """The one to three arguments of a call of ``range``, else None."""
+    if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "range"):
+        return None
+    return list(node.args) if not node.keywords and 1 <= len(node.args) <= 3 else None
 
 
 def names_in(node: ast.AST) -> set[str]:
@@ -627,19 +635,16 @@ def covering_store(nest: ast.For, name: str, shape: Sequence[str]) -> bool:
     body: list[ast.stmt] = [nest]
     while len(body) >= 1 and all(isinstance(s, ast.For) for s in body[:1]) and isinstance(body[0], ast.For):
         loop = body[0]
-        call = loop.iter
+        bounds = range_args(loop.iter)
         if not (
-            isinstance(call, ast.Call)
-            and isinstance(call.func, ast.Name)
-            and call.func.id == "range"
-            and len(call.args) == 1
-            and not call.keywords
+            bounds is not None
+            and len(bounds) == 1
             and isinstance(loop.target, ast.Name)
             and stored.count(loop.target.id) == 1
             and not loop.orelse
         ) or any(isinstance(n, (ast.Break, ast.Continue, ast.Return, ast.Raise)) for n in ast.walk(loop)):
             return False
-        ranges[loop.target.id] = ast.unparse(call.args[0])
+        ranges[loop.target.id] = ast.unparse(bounds[0])
         body = loop.body
     runs = {loop for loop, extent in ranges.items() if extent.isdigit() and int(extent) > 0}
     for stmt in body:

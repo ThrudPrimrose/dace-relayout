@@ -46,6 +46,7 @@ from relayout.passes.py.common import (
     named_subscripts,
     names_in,
     parse,
+    range_args,
     refuse_view,
     scalar_indices,
     shifts_axes,
@@ -112,16 +113,14 @@ class Rewriter(OuterScope):
 
     def loop_lower(self, node: ast.For) -> int | None:
         """A lower bound of ``node``'s variable: the start of a ``range`` with a positive constant step."""
-        call = node.iter
-        if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "range"):
+        bounds = range_args(node.iter)
+        if bounds is None:
             return None
-        if call.keywords or not 1 <= len(call.args) <= 3:
-            return None
-        if len(call.args) == 3:
-            step = call.args[2]
+        if len(bounds) == 3:
+            step = bounds[2]
             if not (isinstance(step, ast.Constant) and isinstance(step.value, int) and step.value > 0):
                 return None
-        return 0 if len(call.args) == 1 else self.lower_bound(call.args[0])
+        return 0 if len(bounds) == 1 else self.lower_bound(bounds[0])
 
     def lower_bound(self, node: ast.expr) -> int | None:
         """A lower bound of integer expression ``node``, or None when the pass knows none."""
