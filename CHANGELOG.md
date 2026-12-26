@@ -2,7 +2,7 @@
 
 # Changelog
 
-## Unreleased
+## 0.8.0 (2026-12-27)
 
 Every fix below is for a request that changed what a program computes, or that was ignored without a word.
 
