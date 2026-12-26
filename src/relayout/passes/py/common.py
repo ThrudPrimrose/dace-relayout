@@ -10,12 +10,15 @@ is rewritten in place at its one definition (:func:`definition`).
 """
 
 import ast
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass
+
+import numpy as np
 
 from relayout.layout import substitute
 
 __all__ = [
+    "MPI_BLOCKING",
     "MPI_BUFFERS",
     "MPI_UNPACKED",
     "RECV_KEYWORDS",
@@ -28,11 +31,15 @@ __all__ = [
     "add_exit",
     "allocation",
     "arguments",
+    "augment_in_place",
     "breaks",
+    "buffer_role",
+    "called",
     "definition",
     "keep_sizes",
     "OuterScope",
     "element_loops",
+    "foreign",
     "fresh_name",
     "fully_written",
     "index_elements",
@@ -41,9 +48,10 @@ __all__ = [
     "is_written",
     "kernel",
     "named_subscripts",
-    "keyword_role",
     "locate",
     "refuse_view",
+    "replace_node",
+    "run_on_copy",
     "scalar_indices",
     "shifts_axes",
     "laid_name",
@@ -97,16 +105,41 @@ MPI_UNPACKED = frozenset(
     Write_at_all Write_at_all_begin Write_at_all_end Write_ordered Write_ordered_begin Write_ordered_end Write_shared
     """.split()
 )
+#: The mpi4py methods that are done with their buffers when they return.
+MPI_BLOCKING = frozenset(
+    name
+    for name in {*MPI_BUFFERS, *MPI_UNPACKED}
+    if name[0] != "I" and not name.endswith(("_init", "_begin", "_end")) and "ccumulate" not in name
+) - {"Attach", "Compare_and_swap", "Create", "Fetch_and_op", "Get", "Put", "Rget", "Rput"}
 SEND_KEYWORDS, RECV_KEYWORDS = frozenset({"sendbuf", "buf"}), frozenset({"recvbuf"})
 
 
-def keyword_role(method: str, keyword: str | None) -> tuple[bool, bool]:
-    """Whether keyword argument ``keyword`` of mpi4py call ``method`` is a send buffer and whether a receive buffer:
-    ``sendbuf`` sends and ``recvbuf`` receives; ``buf`` is the first argument by name, so it plays that argument's
-    role (sent by ``Send``, received by ``Recv`` and ``Irecv``, both by ``Bcast``)."""
+def called(call: ast.Call) -> tuple[str, bool]:
+    """The name ``call`` calls, and whether numpy has it (``np.f``, ``np.linalg.f``)."""
+    name = ast.unparse(call.func)
+    return (name.rpartition(".")[2] if isinstance(call.func, ast.Attribute) else name), name.startswith(
+        ("np.", "numpy.")
+    )
+
+
+def foreign(node: ast.AST) -> bool:
+    """Whether ``node`` calls a function that is neither numpy's, an array method nor an mpi4py call."""
+    calls = [called(n) for n in ast.walk(node) if isinstance(n, ast.Call)]
+    known = np.ndarray.__dict__.keys() | MPI_BUFFERS.keys() | MPI_UNPACKED
+    return any(not numpy and name not in known for name, numpy in calls)
+
+
+def buffer_role(call: ast.Call, node: ast.expr) -> tuple[bool, bool]:
+    """Whether the argument ``node`` of the mpi4py call ``call`` is a send buffer and whether a receive buffer (both
+    for a method that is not packed). ``buf`` is the first argument by name, so it plays that argument's role."""
+    assert isinstance(call.func, ast.Attribute)
+    if call.func.attr not in MPI_BUFFERS:
+        return True, True
+    sends, receives = MPI_BUFFERS[call.func.attr]
+    keyword = next((k.arg for k in call.keywords if k.value is node), "buf")
+    slot = call.args.index(node) if node in call.args else 0
     if keyword == "buf":
-        sends, receives = MPI_BUFFERS[method]
-        return 0 in sends, 0 in receives
+        return slot in sends, slot in receives
     return keyword in SEND_KEYWORDS, keyword in RECV_KEYWORDS
 
 
@@ -252,14 +285,77 @@ def locate(func: ast.FunctionDef, stmt: ast.stmt) -> tuple[list[ast.stmt], int]:
     raise LayoutError(f"{where(stmt)}: the statement is no longer in the function")
 
 
+def replace_node(func: ast.FunctionDef, old: ast.expr, new: ast.expr) -> None:
+    class Swap(ast.NodeTransformer):
+        def visit(self, node: ast.AST) -> ast.AST:
+            return new if node is old else self.generic_visit(node)
+
+    Swap().generic_visit(func)
+
+
+def augment_in_place(func: ast.FunctionDef, names: Collection[str]) -> None:
+    """``A += x`` of an array of ``names`` as the store it is, ``A[...] += x``."""
+    for node in ast.walk(func):
+        if isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name) and node.target.id in names:
+            node.target = ast.Subscript(ast.Name(node.target.id, ast.Load()), ast.Constant(...), ast.Store())
+
+
+#: The expression a compound statement (or a return) evaluates once, before the rest of it.
+HEADERS = {ast.If: "test", ast.For: "iter", ast.Return: "value"}
+
+
+def run_on_copy(
+    func: ast.FunctionDef,
+    stmt: ast.stmt,
+    nodes: Sequence[ast.Name],
+    back: bool = True,
+    unshared: bool = False,
+    dtype: str = "",
+) -> None:
+    """``stmt`` run on a row-major copy (of type ``dtype``) of the array its ``nodes`` name, stored back after it.
+    With ``unshared``, the function raises when anything still refers to the copy then: the program would share the
+    array there."""
+    name = nodes[0].id
+    body, at = locate(func, stmt)
+    if isinstance(stmt, ast.While) and not stmt.orelse:  # the test runs once a round, first in the body
+        leave = ast.If(ast.UnaryOp(ast.Not(), stmt.test), [ast.Break()], [])
+        stmt.test = ast.Constant(True)
+        stmt.body.insert(0, leave)
+        stmt, body, at = ast.copy_location(leave, stmt), stmt.body, 0
+    header = HEADERS.get(type(stmt))
+    delayed = [n for n in ast.walk(stmt) if isinstance(n, ast.Lambda) and any(node in ast.walk(n) for node in nodes)]
+    if delayed or (header is None and "body" in stmt._fields):
+        raise LayoutError(
+            f"{where(stmt)}: a call here may write {name!r}, whose layout keeps its cells in another order; make the "
+            f"call in a statement of its own"
+        )
+    taken = names_in(func)
+    copied, value, ref = (fresh_name(taken, f"relayout_{kind}_{name}_") for kind in ("flat", "value", "ref"))
+    for node in nodes:
+        node.id = copied
+    # np.ascontiguousarray returns a contiguous view itself, which the check for references would take for one kept
+    make = f"np.array({name}, order='C'" if unshared else f"np.ascontiguousarray({name}"
+    copy = statement(f"{copied} = {make}{dtype and f', dtype={dtype}'})")
+    after = [statement(f"{name}[...] = {copied}")] if back else []
+    if unshared:
+        message = f"{where(stmt)}: the program keeps a reference to {name!r}, which its layout replaced by a copy here"
+        after += statements(
+            f"{ref} = __import__('weakref').ref({copied})\ndel {copied}\n"
+            f"if {ref}() is not None:\n    raise ValueError({message!r})"
+        )
+    if header is not None:
+        first = ast.copy_location(ast.Assign([ast.Name(value, ast.Store())], vars(stmt)[header]), stmt)
+        vars(stmt)[header] = ast.Name(value, ast.Load())
+        body[at:at] = [copy, first, *after]
+    else:
+        body[at : at + 1] = [copy, stmt, *after]
+
+
 def leaks(func: ast.FunctionDef, loop: ast.For, names: set[str]) -> bool:
     """Whether ``func`` reads one of ``names`` outside ``loop`` where no other loop or comprehension binds it: a
     Python loop variable keeps its last value after the loop, which a tiled or merged loop changes."""
     inside = {id(n) for n in ast.walk(loop)}
-    parents: dict[int, ast.AST] = {}
-    for node in ast.walk(func):
-        for child in ast.iter_child_nodes(node):
-            parents[id(child)] = node
+    parents = {id(child): node for node in ast.walk(func) for child in ast.iter_child_nodes(node)}
     for node in ast.walk(func):
         if not (isinstance(node, ast.Name) and node.id in names and isinstance(node.ctx, ast.Load)):
             continue
@@ -485,10 +581,12 @@ class Uses(ast.NodeVisitor):
         self.mark_alias(node.context_expr)
         self.generic_visit(node)
 
-    def visit_Return(self, node: ast.Return) -> None:
+    def visit_Return(self, node: ast.Return | ast.Yield) -> None:
         if node.value is not None:
             self.mark_alias(node.value)
         self.generic_visit(node)
+
+    visit_Yield = visit_Return  # noqa: N815
 
     def visit_AugAssign(self, node: ast.AugAssign) -> None:
         if self.root(node.target) == self.name:
@@ -498,9 +596,7 @@ class Uses(ast.NodeVisitor):
     def visit_Call(self, node: ast.Call) -> None:
         method = node.func.attr if isinstance(node.func, ast.Attribute) else None
         if method in MPI_BUFFERS:  # an mpi4py call writes its receive buffers only
-            receives = MPI_BUFFERS[method][1]
-            operands = [a for k, a in enumerate(node.args) if k in receives]
-            operands += [k.value for k in node.keywords if keyword_role(method, k.arg)[1]]
+            operands = [a for a in (*node.args, *(k.value for k in node.keywords)) if buffer_role(node, a)[1]]
         else:
             operands = [*node.args, *(k.value for k in node.keywords)]
             if isinstance(node.func, ast.Attribute):
@@ -575,25 +671,11 @@ def is_written(func: ast.FunctionDef, name: str, rank: int | None = None) -> boo
 
 #: numpy functions and array methods whose result may share the cells of their argument.
 VIEW_MAKERS = frozenset(
-    {
-        "asanyarray",
-        "asarray",
-        "ascontiguousarray",
-        "atleast_1d",
-        "atleast_2d",
-        "broadcast_to",
-        "diagonal",
-        "expand_dims",
-        "flip",
-        "moveaxis",
-        "ravel",
-        "reshape",
-        "rot90",
-        "squeeze",
-        "swapaxes",
-        "transpose",
-        "view",
-    }
+    """
+    array_split asanyarray asarray ascontiguousarray atleast_1d atleast_2d atleast_3d broadcast_arrays broadcast_to diag
+    diagonal dsplit expand_dims flip fliplr flipud hsplit imag matrix_transpose moveaxis permute_dims ravel real require
+    reshape rollaxis rot90 split squeeze swapaxes transpose unstack view vsplit
+    """.split()
 )
 
 
@@ -633,7 +715,7 @@ def covering_store(nest: ast.For, name: str, shape: Sequence[str]) -> bool:
     ranges: dict[str, str] = {}
     stored = [n.id for n in ast.walk(nest) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)]
     body: list[ast.stmt] = [nest]
-    while len(body) >= 1 and all(isinstance(s, ast.For) for s in body[:1]) and isinstance(body[0], ast.For):
+    while body and isinstance(body[0], ast.For):
         loop = body[0]
         bounds = range_args(loop.iter)
         if not (
