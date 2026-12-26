@@ -11,7 +11,7 @@ from dace.libraries.blas.nodes.symm import Symm
 from dace.libraries.blas.nodes.syrk import Syrk
 from dace.sdfg.state import SDFGState
 
-from relayout.passes.sdfg.common import LayoutError
+from relayout.passes.sdfg.common import LayoutError, keeps_prior_operand
 from relayout.rules import flips_transpose
 
 __all__ = ["SYMMETRIC_RULES"]
@@ -19,12 +19,15 @@ __all__ = ["SYMMETRIC_RULES"]
 
 def syrk_rule(state: SDFGState, node: Syrk, connector: str, perm: tuple[int, ...], output: bool) -> None:
     """``C = alpha op(A) op(A)^T + beta C``: ``A`` stored transposed toggles ``transA``; ``C`` stored transposed
-    keeps the same symmetric update in the other triangle (``uplo``), flipped once, on its output edge."""
+    keeps the same symmetric update in the other triangle (``uplo``), flipped once, on its output edge. A prior value
+    from another array than ``C`` is refused."""
     if not flips_transpose(perm):
         return
     if connector == "_A":
         node.transA = not node.transA
-    elif connector == "_Cout":
+        return
+    keeps_prior_operand(state, node, ("_Cin",))
+    if output:
         node.uplo = not node.uplo
 
 
