@@ -13,9 +13,13 @@ import dace
 from tests.conftest import LAYOUT_CASES, mpi_or_skip, variant
 from dace import nodes
 from dace.sdfg.utils import distributed_compile
+from dace.libraries.comm.nodes.node import CommNode
 from relayout.passes.sdfg.pack_mpi_buffers import MpiBuffer, pack_mpi_buffers
 from relayout.passes.sdfg.relayout_array import relayout_array
 from relayout.passes.sdfg.zip_arrays import zip_arrays
+from relayout.passes.sdfg.apply_requests import apply_requests
+from relayout.passes.sdfg.common import LayoutError
+from relayout.requests import parse_requests
 from dace.libraries.standard.nodes.copy import CopyLibraryNode
 from relayout.layout import IndexMap
 from relayout.ops import ArraySpec, Block, Operation, Pad, Permute, Shuffle, run
@@ -150,6 +154,65 @@ def test_a_broadcast_of_a_packed_buffer_arrives(zipped: bool) -> None:
     root = np.arange(size * 3, dtype=np.float64).reshape(size, 3) + 100
     np.testing.assert_array_equal(x, root)
     np.testing.assert_array_equal(z, root + 1)
+
+
+@dace.program
+def broadcast_parts(X: dace.complex128[P, N]):
+    dace.comm.Bcast(X, root=1)
+
+
+@dace.program
+def pairwise(X: dace.complex128[P, N], Y: dace.complex128[P, N], peer: dace.int32):
+    dace.comm.Send(X[:, 2], peer, 0)
+    dace.comm.Recv(Y[:, 0], peer, 0)
+
+
+@dace.program
+def nonblocking(X: dace.complex128[P, N], peer: dace.int32):
+    request = np.empty([1], dtype=np.int32)
+    dace.comm.Isend(X[0, :], peer, 0, request[0])
+    dace.comm.Waitall(request)
+
+
+def split_parts(sdfg: dace.SDFG) -> None:
+    apply_requests(sdfg, parse_requests({"operations": [{"action": "unzip_complex"}]}))
+
+
+@pytest.mark.parametrize("program", [broadcast_parts, pairwise])
+def test_a_blocking_exchange_splits_into_one_per_part(program: object) -> None:
+    """Reproducer (never remove): the split refused every exchange with a root or a peer, as if it moved them."""
+    sdfg = program.to_sdfg(simplify=True)  # type: ignore[attr-defined]
+    split_parts(sdfg)
+    sdfg.validate()
+    moved = {
+        e.data.data
+        for node, state in sdfg.all_nodes_recursive()
+        if isinstance(node, CommNode)
+        for e in state.all_edges(node)
+        if str(e.dst_conn if e.dst is node else e.src_conn).endswith("buffer")
+    }
+    assert moved <= {"X_re", "X_im", "Y_re", "Y_im"}, moved
+
+
+def test_a_nonblocking_exchange_of_a_split_array_is_refused() -> None:
+    with pytest.raises(LayoutError, match="writes one request"):
+        split_parts(nonblocking.to_sdfg(simplify=True))
+
+
+@pytest.mark.mpi
+def test_split_parts_reach_the_partner_that_sent_them() -> None:
+    comm = mpi_or_skip().COMM_WORLD
+    size, rank = comm.Get_size(), comm.Get_rank()
+    if size != 2:
+        pytest.skip("needs mpirun -n 2")
+    sdfg = pairwise.to_sdfg(simplify=True)
+    variant(sdfg, "split")
+    split_parts(sdfg)
+    function = distributed_compile(sdfg, comm)
+    x = (np.arange(6) + 1j * np.arange(6, 12)).reshape(2, 3) * (rank + 1)
+    y = np.zeros((2, 3), complex)
+    function(X=x, Y=y, peer=1 - rank, P=2, N=3)
+    np.testing.assert_array_equal(y[:, 0], x[:, 2] / (rank + 1) * (2 - rank))
 
 
 if __name__ == "__main__":
