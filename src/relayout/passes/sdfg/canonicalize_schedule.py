@@ -32,7 +32,7 @@ from dace import nodes, subsets, symbolic
 from dace.sdfg.graph import Edge
 from dace.properties import CodeBlock
 from relayout.passes.sdfg.common import as_expr, as_range
-from dace.sdfg.state import ControlFlowRegion, LoopRegion, SDFGState
+from dace.sdfg.state import BreakBlock, ControlFlowRegion, LoopRegion, SDFGState
 from dace.transformation.dataflow.map_collapse import MapCollapse
 from dace.transformation.dataflow.map_dim_shuffle import MapDimShuffle
 from dace.transformation.dataflow.strip_mining import StripMining
@@ -330,9 +330,12 @@ def enclosing_loop_variables(loop: LoopRegion) -> OrderedSet[str]:
 
 def loop_width(loop: LoopRegion) -> int | None:
     """The block width :func:`tile_loop` can tile ``loop`` by: it runs from 0 by 1 and its body reads its variable
-    as ``v // b`` or ``v % b`` with one constant ``b``; ``None`` otherwise."""
+    as ``v // b`` or ``v % b`` with one constant ``b``; ``None`` otherwise, or when it holds a ``break``, which would
+    leave one tile only."""
     var = loop.loop_variable
     if not var or loop.inverted:
+        return None
+    if any(isinstance(jump, BreakBlock) for jump in loop_analysis.loop_jumps(loop)):
         return None
     stride, end = loop_analysis.get_loop_stride(loop), loop_analysis.get_loop_end(loop)
     if loop_analysis.get_init_assignment(loop) != 0 or stride != 1 or end is None:

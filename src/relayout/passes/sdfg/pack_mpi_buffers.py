@@ -18,7 +18,7 @@ from dace.sdfg.graph import MultiConnectorEdge
 from dace.sdfg.state import SDFGState
 
 from relayout.layout import IndexMap, rows_outermost
-from relayout.passes.sdfg.common import ROOT_ONLY, LayoutError, as_expr, as_range, expr, simplified
+from relayout.passes.sdfg.common import LayoutError, as_expr, as_range, expr, overwrites, simplified
 from relayout.passes.sdfg.placement import Laid, Placement, physical_subset, trailing_axes
 
 __all__ = ["MpiBuffer", "mpi_buffer", "pack_mpi_buffers", "packed_transfer"]
@@ -129,8 +129,8 @@ def packed_transfer(
 ) -> str | None:
     """An MPI buffer of a laid-out array (the logical box ``logical``) moved through a contiguous transient in
     logical order: packed from the laid-out cells before a send, unpacked into them after a receive (after the
-    wait of a nonblocking one). A receive on the root alone is packed before it too, as the other ranks unpack what
-    their buffer held. The wire order is the logical one, as the program had it before the layout. Where
+    wait of a nonblocking one). A receive that may leave cells (on the root alone, or from no one) is packed
+    before it too, so the unpack writes back what they held. The wire order is the logical one, as the program had it before the layout. Where
     the box's cells are a strided box of the buffer in logical order (:func:`copyable`) a copy node moves
     them, else a map over the box. A ``Bcast`` works in place, so both its buffers are one transient: the returned
     name, which the call for its other buffer passes as ``shared``."""
@@ -185,6 +185,7 @@ def packed_transfer(
             external_edges=True,
         )
 
+    partial = not sending and not overwrites(state, edge)
     state.remove_edge(edge)
     if sending:
         source = edge.src
@@ -196,7 +197,7 @@ def packed_transfer(
         return in_place
     packed_node = state.add_access(packed)
     state.add_edge(edge.src, edge.src_conn, packed_node, None, whole)
-    if type(edge.src).__name__ in ROOT_ONLY:
+    if partial:
         filled = state.add_access(packed)
         move(state, f"fill_{packed}", True, state.add_access(laid), filled)
         state.add_nedge(filled, edge.src, dace.Memlet())

@@ -68,13 +68,15 @@ def apply_requests(
     :param requests: Validated :class:`~relayout.ops.Requests` specifying operations, ``resident`` arrays,
         ``keep_layout`` boundaries, and optional ``schedule_cleanup``.
     :param convert: If ``True``, convert non-resident arguments at program entry/exit; if ``False``, assume
-        laid-out arguments are passed directly by the caller.
+        laid-out arguments are passed directly by the caller. An argument that ``zip`` or ``unzip`` regroups is
+        always converted, so ``False`` refuses it (a complex array split into its parts is passed as them).
     :param cast: Optional callback implementing SDFG precision casts (required if ``requests`` contains a ``Cast``).
     :return: Mapping from each cast or laid-out array name to its working container name in ``sdfg``. An array
         ``unzip`` or ``unzip_complex`` splits has two containers and no entry: its parts are the names of the
         ``unzip``, or :func:`~relayout.ops.complex_parts` of the array.
-    :raises LayoutError: If any request operation is unsupported, a ``cast`` lacks a callback, or ``resident`` /
-        ``keep_layout`` names invalid targets.
+    :raises LayoutError: If any request operation is unsupported, a ``cast`` lacks a callback, ``resident`` names no
+        argument the request lays out and leaves whole, ``keep_layout`` names no node, or ``convert=False`` meets a
+        regrouped argument.
     """
 
     refusal = unapplied(requests)
@@ -87,9 +89,23 @@ def apply_requests(
         raise LayoutError(needs_callback)
 
     laid_out = {op.array for op in requests.operations if isinstance(op, DigitOperation)}
-    unlaid = [name for name in requests.resident if name not in laid_out]
-    if unlaid:
-        raise LayoutError(f"resident {unlaid} are no laid-out arrays of the request (laid out: {sorted(laid_out)})")
+    arguments = {name for name, desc in sdfg.arrays.items() if not desc.transient}
+    regrouped = {op.array for op in requests.operations if isinstance(op, Unzip)}
+    regrouped |= {name for op in requests.operations if isinstance(op, Zip) for name in op.arrays}
+    wrong = [name for name in requests.resident if name not in (laid_out & arguments) - regrouped]
+    if wrong:
+        raise LayoutError(
+            f"resident {wrong} are no laid-out arguments of {sdfg.name!r} the request leaves whole (laid out: "
+            f"{sorted(laid_out)}, zipped or unzipped: {sorted(regrouped)})"
+        )
+    in_parts = {
+        op.array
+        for op in requests.operations
+        if isinstance(op, Unzip) and op.array in arguments and splits_complex(sdfg, {}, op)
+    }
+    converted = sorted((regrouped & arguments) - in_parts)
+    if converted and not convert:
+        raise LayoutError(f"zip or unzip converts the arguments {converted}; convert=False cannot pass them laid out")
     present = OrderedSet[str]([])
     for node, _ in sdfg.all_nodes_recursive():
         if isinstance(node, nodes.NestedSDFG):

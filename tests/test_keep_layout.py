@@ -226,3 +226,42 @@ def test_a_split_of_an_array_a_kept_node_takes_is_refused(operation: dict[str, o
     call.add_edge(node, "x", call.add_write("Z"), None, dace.Memlet("Z[0:4]"))
     with pytest.raises(LayoutError, match="keep_layout"):
         apply_requests(sdfg, parse_requests({"operations": [operation], "keep_layout": [body.name]}))
+
+
+def regrouping() -> dace.SDFG:
+    sdfg = dace.SDFG("regrouping")
+    for name in "AB":
+        sdfg.add_array(name, [4], dace.float64)
+    sdfg.add_array("W", [4, 2], dace.float64)
+    sdfg.add_transient("T", [4, 2], dace.float64)
+    sdfg.add_state()
+    return sdfg
+
+
+@pytest.mark.parametrize("name", ["Z", "T"])
+def test_a_resident_name_that_is_no_argument_is_refused(name: str) -> None:
+    """Reproducer (never remove): ``resident`` on a zipped or a program's own array was accepted and ignored."""
+    operations: list[dict[str, object]] = [{"action": "zip", "arrays": ["A", "B"], "into": "Z"}]
+    operations.append({"action": "permute", "array": name, "order": ["i1", "i0"]})
+    with pytest.raises(LayoutError, match=f"resident .*{name}"):
+        apply_requests(regrouping(), parse_requests({"operations": operations, "resident": [name]}))
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        {"action": "zip", "arrays": ["A", "B"], "into": "Z"},
+        {"action": "unzip", "array": "W", "into": ["W0", "W1"], "dim": 1},
+    ],
+)
+def test_regrouped_arguments_without_conversion_are_refused(operation: dict[str, object]) -> None:
+    """Reproducer (never remove): ``convert=False`` was ignored, and the program still took the original arguments."""
+    with pytest.raises(LayoutError, match="convert=False"):
+        apply_requests(regrouping(), parse_requests({"operations": [operation]}), convert=False)
+
+
+def test_the_program_s_own_array_regroups_without_conversion() -> None:
+    sdfg = regrouping()
+    split = {"action": "unzip", "array": "T", "into": ["T0", "T1"], "dim": 1}
+    apply_requests(sdfg, parse_requests({"operations": [split]}), convert=False)
+    assert {"T0", "T1"} <= set(sdfg.arrays) and "T" not in sdfg.arrays

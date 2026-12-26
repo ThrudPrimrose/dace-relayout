@@ -4,8 +4,10 @@
 the counterpart of tests/test_sdfg_untile_blocked_loops.py."""
 
 import ast
+from typing import Any
 
 import numpy as np
+import pytest
 
 from relayout.passes.py.common import Array
 from relayout.passes.py.prepare import prepare
@@ -110,6 +112,36 @@ def test_a_nest_whose_variable_is_read_after_it_is_left_tiled() -> None:
     a = np.zeros(8)
     function.function(a, b, N=8)
     np.testing.assert_allclose(a, [4.0, *b[1:]])
+
+
+def from_an_offset(a: np.ndarray, N: int) -> None:  # noqa: N803
+    for i in range(N // 4 + 1, N, 4):
+        for ii in range(4):
+            a[i + ii] += 1.0
+
+
+def over_half(a: np.ndarray, N: int) -> None:  # noqa: N803
+    for i in range(0, N >> 1, 4):
+        for ii in range(4):
+            a[i + ii] += 1.0
+
+
+def clamped_elsewhere(a: np.ndarray, N: int) -> None:  # noqa: N803
+    for i in range(0, N | 4, 4):
+        for ii in range(min(4, N | 4 - i)):
+            a[i + ii] += 1.0
+
+
+@pytest.mark.parametrize(("function", "left"), [(from_an_offset, 1), (over_half, 1), (clamped_elsewhere, 2)])
+def test_a_bound_that_is_an_expression_keeps_its_value(function: Any, left: int) -> None:
+    """Reproducer (never remove): the bounds were pasted without parentheses, so ``N - (s + 1)`` read ``N - s + 1``.
+    ``N | 4 - i`` is no clamp to ``N | 4``, so its nest stays tiled."""
+    collapsed = rewritten(function, lambda tree: untile_blocked_loops(tree))
+    assert loops(collapsed.source) == left
+    want, a = np.zeros(80), np.zeros(80)
+    function(want, 17)
+    collapsed.function(a, 17)
+    np.testing.assert_array_equal(a, want)
 
 
 if __name__ == "__main__":

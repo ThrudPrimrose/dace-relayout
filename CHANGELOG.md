@@ -2,6 +2,20 @@
 
 # Changelog
 
+## Unreleased
+
+Every fix below is for a request that changed what a program computes, or that was ignored without a word.
+
+- SDFG layouts keep the cells a program does not write. An argument now skips the conversion at the start only if every
+  cell is provably written on every path. Early returns, loops and maps that may run zero times, views, partial writes and
+  MPI receives on the root rank count as partial. Before, such cells came back as uninitialized memory.
+- An accumulating copy, a view named by its own memlet, a view of a view, and a slice passed to a nested SDFG keep their
+  meaning. `schedule_cleanup` leaves a loop with a `break` untiled, and unblocking rewrites conditions too.
+- `resident` and `convert=False` are refused for an argument that `zip` or `unzip` regroups. Both were ignored.
+- Python passes fill the receive buffer of an MPI call before it is packed, and refuse a permuted array in an mpi4py call
+  they do not know. They read masks, negative indices and `np.newaxis` right on padded and blocked arrays, count tiles of
+  loops with composite bounds right, and take array sizes as they were at the call when the function reassigns them.
+
 ## 0.7.0 (2026-12-26)
 
 - SDFG layouts no longer change results for copies between two access nodes, strided slices and views of views,
