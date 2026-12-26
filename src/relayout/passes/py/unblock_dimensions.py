@@ -19,11 +19,11 @@ from relayout.passes.py.common import (
     definition,
     kernel,
     named_subscripts,
-    set_allocation_shape,
     parse,
+    scalar_indices,
+    set_allocation_shape,
     where,
 )
-from relayout.passes.py.rewrite_accesses import scalar_indices
 
 __all__ = ["BlockedArrays", "unblock_dimensions", "unblock_is_safe"]
 

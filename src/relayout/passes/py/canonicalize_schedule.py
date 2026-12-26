@@ -18,8 +18,7 @@ import copy
 import math
 from collections.abc import Sequence
 
-from relayout.passes.py.common import breaks, kernel, leaks, named_subscripts, names_in, parse
-from relayout.passes.py.rewrite_accesses import scalar_indices
+from relayout.passes.py.common import breaks, kernel, leaks, named_subscripts, names_in, parse, scalar_indices
 
 __all__ = ["canonicalize_schedule"]
 

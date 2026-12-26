@@ -15,6 +15,7 @@ from dataclasses import dataclass
 
 __all__ = [
     "MPI_BUFFERS",
+    "MPI_UNPACKED",
     "RECV_KEYWORDS",
     "SEND_KEYWORDS",
     "LAID",
@@ -30,6 +31,7 @@ __all__ = [
     "element_loops",
     "fresh_name",
     "fully_written",
+    "index_elements",
     "ensure_numpy",
     "is_read",
     "is_written",
@@ -38,6 +40,8 @@ __all__ = [
     "keyword_role",
     "locate",
     "refuse_view",
+    "scalar_indices",
+    "shifts_axes",
     "laid_name",
     "names_in",
     "parse",
@@ -68,6 +72,26 @@ MPI_BUFFERS: dict[str, tuple[tuple[int, ...], tuple[int, ...]]] = {
     "Scan": ((0,), (1,)),
     "Exscan": ((0,), (1,)),
 }
+#: The other mpi4py methods that take a buffer. A list, a counts argument or a request of theirs is not packed.
+MPI_UNPACKED = frozenset(
+    """
+    Allgather_init Allgatherv Allgatherv_init Allreduce_init Alltoall_init Alltoallv Alltoallv_init Alltoallw
+    Alltoallw_init Bcast_init Bsend_init Exscan_init Gather_init Gatherv Gatherv_init Iallgather Iallgatherv
+    Iallreduce Ialltoall Ialltoallv Ialltoallw Ibcast Ibsend Iexscan Igather Igatherv Ireduce Ireduce_scatter
+    Ireduce_scatter_block Irsend Iscan Iscatter Iscatterv Isendrecv Isendrecv_replace Issend Precv_init Psend_init
+    Recv_init Reduce_init Reduce_local Reduce_scatter Reduce_scatter_block Reduce_scatter_block_init
+    Reduce_scatter_init Rsend_init Scan_init Scatter_init Scatterv Scatterv_init Send_init Sendrecv_replace Ssend_init
+    Neighbor_allgather Neighbor_allgather_init Neighbor_allgatherv Neighbor_allgatherv_init Neighbor_alltoall
+    Neighbor_alltoall_init Neighbor_alltoallv Neighbor_alltoallv_init Neighbor_alltoallw Neighbor_alltoallw_init
+    Ineighbor_allgather Ineighbor_allgatherv Ineighbor_alltoall Ineighbor_alltoallv Ineighbor_alltoallw
+    Accumulate Attach Compare_and_swap Create Fetch_and_op Get Get_accumulate Put Raccumulate Rget Rget_accumulate Rput
+    Pack Pack_external Unpack Unpack_external
+    Iread Iread_all Iread_at Iread_at_all Iread_shared Read Read_all Read_all_begin Read_all_end Read_at Read_at_all
+    Read_at_all_begin Read_at_all_end Read_ordered Read_ordered_begin Read_ordered_end Read_shared
+    Iwrite Iwrite_all Iwrite_at Iwrite_at_all Iwrite_shared Write Write_all Write_all_begin Write_all_end Write_at
+    Write_at_all Write_at_all_begin Write_at_all_end Write_ordered Write_ordered_begin Write_ordered_end Write_shared
+    """.split()
+)
 SEND_KEYWORDS, RECV_KEYWORDS = frozenset({"sendbuf", "buf"}), frozenset({"recvbuf"})
 
 
@@ -312,6 +336,21 @@ def named_subscripts(nodes: Iterable[ast.AST]) -> list[tuple[ast.Subscript, str]
     return [(n, n.value.id) for n in nodes if isinstance(n, ast.Subscript) and isinstance(n.value, ast.Name)]
 
 
+def index_elements(node: ast.Subscript) -> list[ast.expr]:
+    return list(node.slice.elts) if isinstance(node.slice, ast.Tuple) else [node.slice]
+
+
+def shifts_axes(element: ast.expr) -> bool:
+    """Whether an index is an ellipsis or a new axis: the ones after it index other dimensions than their position."""
+    return ast.unparse(element) in ("...", "Ellipsis", "None", "newaxis", "np.newaxis", "numpy.newaxis")
+
+
+def scalar_indices(node: ast.Subscript) -> list[ast.expr] | None:
+    """The index expressions of an element access, or None when an index is a slice, an ellipsis or a new axis."""
+    elements = index_elements(node)
+    return None if any(isinstance(e, ast.Slice) or shifts_axes(e) for e in elements) else elements
+
+
 def assignments_to(func: ast.FunctionDef, name: str) -> Iterator[ast.AST]:
     """Every node of ``func`` that binds ``name``."""
     for node in ast.walk(func):
@@ -412,7 +451,7 @@ class Uses(ast.NodeVisitor):
             operands = [*node.args, *(k.value for k in node.keywords)]
             if isinstance(node.func, ast.Attribute):
                 operands.append(node.func.value)
-        if any(self.root(operand) == self.name for operand in operands):
+        if any(self.root(operand) == self.name or self.aliases(operand) for operand in operands):
             self.written = True
         self.generic_visit(node)
 
@@ -438,12 +477,8 @@ class Uses(ast.NodeVisitor):
             return value.id == self.name
         if isinstance(value, ast.Subscript):
             if isinstance(value.value, ast.Name) and value.value.id == self.name and self.rank is not None:
-                elements = value.slice.elts if isinstance(value.slice, ast.Tuple) else [value.slice]
-                scalar = not any(
-                    isinstance(e, ast.Slice) or (isinstance(e, ast.Constant) and e.value in (Ellipsis, None))
-                    for e in elements
-                )
-                if scalar and len(elements) == self.rank:
+                indices = scalar_indices(value)
+                if indices is not None and len(indices) == self.rank:
                     return False
             return self.aliases(value.value)
         if isinstance(value, ast.Attribute):

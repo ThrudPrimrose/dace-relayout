@@ -31,6 +31,7 @@ from relayout.passes.py.common import (
     kernel,
     locate,
     names_in,
+    scalar_indices,
     statement,
     tuple_text,
     where,
@@ -38,7 +39,7 @@ from relayout.passes.py.common import (
 from relayout.passes.py.pack_mpi_buffers import MpiBuffer, pack_mpi_buffers
 from relayout.passes.py.placement import Laid
 from relayout.passes.py.relayout_array import relayout_array
-from relayout.passes.py.rewrite_accesses import scalar_indices, transfer
+from relayout.passes.py.rewrite_accesses import transfer
 from relayout.passes.py.unzip_array import unzip_array
 from relayout.passes.py.zip_arrays import zip_arrays, zipped_array
 from relayout.passes.single_node import unapplied

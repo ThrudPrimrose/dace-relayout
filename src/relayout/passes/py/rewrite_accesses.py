@@ -26,7 +26,9 @@ from collections.abc import Callable, Sequence
 from relayout.layout import IndexMap
 from relayout.passes.py.common import (
     MPI_BUFFERS,
+    MPI_UNPACKED,
     LayoutError,
+    Uses,
     add_entry,
     add_exit,
     allocation,
@@ -34,12 +36,16 @@ from relayout.passes.py.common import (
     definition,
     element_loops,
     fully_written,
+    index_elements,
     is_read,
     is_written,
     keyword_role,
     locate,
+    named_subscripts,
     parse,
     refuse_view,
+    scalar_indices,
+    shifts_axes,
     statement,
     where,
 )
@@ -47,21 +53,6 @@ from relayout.passes.py.pack_mpi_buffers import Box, MpiBuffer, pack_mpi_buffers
 from relayout.passes.py.placement import Laid, Placement
 
 __all__ = ["Rewriter", "conversion", "move_array", "rewrite_accesses", "transfer"]
-
-
-def scalar_indices(node: ast.Subscript) -> list[ast.expr] | None:
-    """The index expressions of an element access, or None when an index is a slice, an ellipsis or a new axis."""
-    elements = node.slice.elts if isinstance(node.slice, ast.Tuple) else [node.slice]
-    if any(isinstance(e, ast.Slice) or (isinstance(e, ast.Constant) and e.value in (Ellipsis, None)) for e in elements):
-        return None
-    return list(elements)
-
-
-def root(node: ast.expr) -> str | None:
-    """The array an element, a slice or an attribute of ``node`` belongs to."""
-    while isinstance(node, (ast.Subscript, ast.Attribute)):
-        node = node.value
-    return node.id if isinstance(node, ast.Name) else None
 
 
 class Rewriter(ast.NodeTransformer):
@@ -223,6 +214,12 @@ class Rewriter(ast.NodeTransformer):
 
     def visit_Call(self, node: ast.Call) -> ast.AST:
         method = node.func.attr if isinstance(node.func, ast.Attribute) else None
+        if method in MPI_UNPACKED:
+            node.func = self.visit(node.func)
+            node.args = [self.unpacked(arg, method) for arg in node.args]
+            for keyword in node.keywords:
+                keyword.value = self.unpacked(keyword.value, method)
+            return node
         if method not in MPI_BUFFERS:
             return self.generic_visit(node)
         sends, receives = MPI_BUFFERS[method]
@@ -239,11 +236,12 @@ class Rewriter(ast.NodeTransformer):
         self, call: ast.Call, slot: int | str, arg: ast.expr, send: bool, receive: bool, method: str
     ) -> ast.expr:
         """``arg`` of an mpi4py call: recorded when it is a buffer of ``name`` (the array, or a box of points and
-        plain slices of it), and left for :func:`pack_mpi_buffers`; else rewritten like any expression."""
-        if not (send or receive) or root(arg) != self.name or isinstance(arg, ast.Attribute):
-            visited = self.visit(arg)
-            assert isinstance(visited, ast.expr)
-            return visited
+        plain slices of it, bare or first in a ``[array, count, datatype]`` list), and left for
+        :func:`pack_mpi_buffers`; else rewritten like any expression."""
+        listed = arg if isinstance(arg, (ast.List, ast.Tuple)) and arg.elts else None
+        array = arg if listed is None else listed.elts[0]
+        if not (send or receive) or Uses.root(array) != self.name or isinstance(array, ast.Attribute):
+            return self.unpacked(arg, method)
         assert self.current is not None
         request = None
         if method == "Irecv":
@@ -251,17 +249,45 @@ class Rewriter(ast.NodeTransformer):
             if not (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name)):
                 raise LayoutError(f"{where(arg)}: bind the request of an Irecv into {self.name!r} to one name")
             request = stmt.targets[0].id
-        box = None if isinstance(arg, ast.Name) else self.box(arg)
+        box = None if isinstance(array, ast.Name) else self.box(array)
         self.buffers.append(
-            MpiBuffer(call, slot, self.current, self.target, self.placement, self.shape, box, send, receive, request)
+            MpiBuffer(
+                call, slot, self.current, self.target, self.placement, self.shape, box, send, receive, request, listed
+            )
         )
+        if listed is not None:
+            listed.elts = [ast.Constant(None), *(self.visit(element) for element in listed.elts[1:])]
+            return listed
         return ast.Constant(None)  # the buffer pack_mpi_buffers puts in its place
+
+    def unpacked(self, arg: ast.expr, method: str) -> ast.expr:
+        """``arg`` of an mpi4py call that is not packed, rewritten like any expression. mpi4py takes a Fortran-ordered
+        view and sends its cells as they lie, so a view the layout reorders would arrive transposed: it is refused."""
+        layout = self.placement.layout()
+        view = None if layout is None else layout.view()
+        if view is not None and Uses(self.name, len(self.shape)).aliases(arg):
+            subscripts = {id(n.value): index_elements(n) for n, _ in named_subscripts(ast.walk(arg))}
+            for node in ast.walk(arg):
+                if not (isinstance(node, ast.Name) and node.id == self.name):
+                    continue
+                elements = subscripts.get(id(node), [])
+                if any(shifts_axes(element) for element in elements):
+                    elements = []
+                axes = [a for d, a in enumerate(view[1]) if d >= len(elements) or isinstance(elements[d], ast.Slice)]
+                if axes != sorted(axes):
+                    raise LayoutError(
+                        f"{where(arg)}: {method} takes {ast.unparse(arg)}, and the layout reorders the cells of "
+                        f"{self.name!r}; pass {self.name!r} or one subscript of it alone, to one of {sorted(MPI_BUFFERS)}"
+                    )
+        visited = self.visit(arg)
+        assert isinstance(visited, ast.expr)
+        return visited
 
     def box(self, arg: ast.expr) -> Box:
         """The logical box a subscript of the array names: per dimension a point, or ``(begin, end)``."""
         if not (isinstance(arg, ast.Subscript) and isinstance(arg.value, ast.Name)):
             raise LayoutError(f"{where(arg)}: an MPI buffer of {self.name!r} is the array or one subscript of it")
-        elements = arg.slice.elts if isinstance(arg.slice, ast.Tuple) else [arg.slice]
+        elements = index_elements(arg)
         if len(elements) > len(self.shape):
             raise LayoutError(f"{where(arg)}: {len(elements)} indices into the rank-{len(self.shape)} {self.name!r}")
         out: list[str | tuple[str, str]] = []
@@ -273,7 +299,7 @@ class Rewriter(ast.NodeTransformer):
                 begin = "0" if element.lower is None else self.index_text(element.lower, dim)
                 end = extent if element.upper is None else self.index_text(element.upper, dim)
                 out.append((begin, end))
-            elif isinstance(element, ast.Constant) and element.value in (Ellipsis, None):
+            elif shifts_axes(element):
                 raise LayoutError(f"{where(arg)}: an MPI buffer of {self.name!r} through an ellipsis or a new axis")
             else:
                 out.append(self.index_text(element, dim))

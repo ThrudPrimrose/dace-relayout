@@ -190,6 +190,80 @@ def test_every_layout_case_moves_the_logical_rows(case: str, both: bool) -> None
     check_exchange(case, both)
 
 
+def summed_in_place(comm: Any, mpi: Any, A: np.ndarray, B: np.ndarray, P: int, N: int) -> None:  # noqa: N803
+    comm.Allreduce(mpi.IN_PLACE, A)
+
+
+def gathered_on_the_root(comm: Any, mpi: Any, A: np.ndarray, B: np.ndarray, P: int, N: int) -> None:  # noqa: N803
+    comm.Reduce(A, B, root=0)
+    comm.Gather(A[1, :], B, root=0)
+
+
+def listed(comm: Any, mpi: Any, A: np.ndarray, B: np.ndarray, P: int, N: int) -> None:  # noqa: N803
+    comm.Allgather([A[1, :], N, mpi.DOUBLE], (B, mpi.DOUBLE))
+
+
+def gathered_by_counts(comm: Any, mpi: Any, A: np.ndarray, B: np.ndarray, P: int, N: int) -> None:  # noqa: N803
+    comm.Allgatherv(A[1, :], [B, mpi.DOUBLE])
+
+
+class OffRoot:
+    """A rank whose receive buffers no call fills: not the root, and in place its buffer holds the result."""
+
+    IN_PLACE, DOUBLE = object(), object()
+
+    def Allreduce(self, sendbuf: object, recvbuf: np.ndarray) -> None:  # noqa: N802
+        assert sendbuf is self.IN_PLACE
+
+    def Reduce(self, sendbuf: np.ndarray, recvbuf: np.ndarray, root: int) -> None:  # noqa: N802
+        pass
+
+    def Gather(self, sendbuf: np.ndarray, recvbuf: np.ndarray, root: int) -> None:  # noqa: N802
+        pass
+
+
+@pytest.mark.parametrize("case", ["permute", "block_ragged", "pad"])
+@pytest.mark.parametrize("function", [summed_in_place, gathered_on_the_root])
+def test_a_receive_buffer_the_call_leaves_keeps_its_cells(function: Any, case: str) -> None:
+    """Reproducer (never remove): a receive-only buffer was packed as uninitialized memory, so ``MPI.IN_PLACE`` lost
+    the array and a rank that is not the root had its receive buffer overwritten."""
+    laid_function = laid_out(function, LAYOUT_CASES[case], LAYOUT_CASES[case], together=False)
+    a, b = np.arange(1.0, 25.0).reshape(4, 6), np.arange(101.0, 125.0).reshape(4, 6)
+    laid_function.function(OffRoot(), OffRoot, a, b, P=4, N=6)
+    np.testing.assert_array_equal(a, np.arange(1.0, 25.0).reshape(4, 6))
+    np.testing.assert_array_equal(b, np.arange(101.0, 125.0).reshape(4, 6))
+
+
+def test_a_reordered_buffer_of_a_call_that_is_not_packed_is_refused() -> None:
+    """Reproducer (never remove): mpi4py took the Fortran-ordered view of a permuted array and sent it transposed."""
+    with pytest.raises(LayoutError, match="Allgatherv takes .*reorders the cells of 'B'"):
+        laid_out(gathered_by_counts, LAYOUT_CASES["pad"], TRANSPOSED)
+    padded_rows = [Pad("A", "i0", "1")]  # its view is the logical rows, one after the other
+    assert "Allgatherv(relayout" not in laid_out(gathered_by_counts, padded_rows, padded_rows).source
+
+
+@pytest.mark.mpi
+@pytest.mark.parametrize("case", ["permute", "block", "pad"])
+@pytest.mark.parametrize("function", [summed_in_place, gathered_on_the_root, listed])
+def test_a_collective_leaves_every_rank_what_the_original_does(function: Any, case: str) -> None:
+    """Reproducer (never remove): ``MPI.IN_PLACE``, the ranks that are not the root, and a ``[buffer, count, datatype]``
+    list, whose permuted array arrived transposed."""
+    mpi = mpi_or_skip()
+    comm = mpi.COMM_WORLD
+    size, rank = comm.Get_size(), comm.Get_rank()
+    if size < 2:
+        pytest.skip("needs mpirun -n >= 2")
+    laid_function = laid_out(function, LAYOUT_CASES[case], LAYOUT_CASES[case])
+    results = []
+    for run_it in (function, laid_function.function):
+        a = np.arange(size * 6, dtype=np.float64).reshape(size, 6) + 100 * rank + 1
+        b = -a
+        run_it(comm, mpi, a, b, P=size, N=6)
+        results.append((a, b))
+    np.testing.assert_array_equal(results[1][0], results[0][0])
+    np.testing.assert_array_equal(results[1][1], results[0][1])
+
+
 if __name__ == "__main__":
     test_a_transfer_of_a_laid_out_array_goes_through_a_packed_buffer()
     test_one_layout_on_both_buffers_with_rows_outermost_moves_without_a_pack()
