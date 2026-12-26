@@ -15,8 +15,8 @@ from dataclasses import dataclass
 import dace
 from dace import data, nodes, subsets, symbolic
 from dace.libraries.standard.nodes.copy import CopyLibraryNode
-from dace.properties import CodeBlock
 from dace.sdfg.state import ControlFlowBlock, SDFGState
+from dace.sdfg.utils import get_view_edge
 
 from relayout.layout import IndexMap
 from relayout.passes.sdfg.common import (
@@ -24,9 +24,12 @@ from relayout.passes.sdfg.common import (
     LayoutError,
     array_desc,
     as_range,
+    exit_states,
     fully_written,
     is_read,
     is_written,
+    remove_path_edge,
+    rewrite_control_flow,
 )
 from relayout.passes.sdfg.library_rules import library_rule
 from relayout.passes.sdfg.pack_mpi_buffers import MpiBuffer, mpi_buffer, packed_transfer
@@ -40,10 +43,13 @@ __all__ = [
     "bridge",
     "conversion",
     "convert_beside",
+    "expand_direct_copies",
+    "is_view",
     "isolate",
     "keeps_layout",
     "move_array",
     "nested_uses",
+    "restride_view",
     "rewrite_accesses",
     "rewrite_subscripts",
     "transfer",
@@ -66,7 +72,7 @@ def rewrite_subscripts(text: str, name: str, new_name: str, indices: Callable[[l
 
     if name not in text:
         return text
-    return ast.unparse(Replace().visit(ast.parse(text, mode="eval")))
+    return ast.unparse(Replace().visit(ast.parse(text)))
 
 
 def nested_uses(
@@ -119,7 +125,7 @@ def rewrite_accesses(
         inner_target.transient = False
         inner_sdfg.arrays[inner] = inner_target
         nested_placement = placement.nested(inner_shape)
-        rewrite_accesses_in(inner_sdfg, inner, inner, nested_placement, pending=pending)
+        rewrite_accesses(inner_sdfg, inner, inner, nested_placement, pending=pending, rank=rank, keep=keep)
         bridge(kept, inner, inner_shape, nested_placement)
     rewrite_accesses_in(sdfg, name, target, placement, states, pending)
 
@@ -135,12 +141,13 @@ def rewrite_accesses_in(
     """:func:`rewrite_accesses` within ``sdfg`` itself (its nested SDFGs done)."""
     target_desc = array_desc(sdfg, target)
     for state in sdfg.states() if states is None else states:
+        expand_direct_copies(state, name)
         for copy_node in [n for n in state.nodes() if isinstance(n, CopyLibraryNode)]:
             if any(e.data.data == name for e in state.all_edges(copy_node)):
                 expand_copy(state, copy_node)
-        for node in state.data_nodes():
-            if node.data == name:
-                node.data = target
+        renamed = [n for n in state.data_nodes() if n.data == name]
+        for node in renamed:
+            node.data = target
         for edge in state.edges():
             memlet = edge.data
             if memlet.is_empty():
@@ -160,18 +167,10 @@ def rewrite_accesses_in(
                 nested = any(isinstance(n, nodes.NestedSDFG) for n in (edge.src, edge.dst))
                 memlet.subset = subsets.Range.from_array(target_desc) if nested else placement.box(memlet.subset)
                 library_rule(state, edge, placement)
-            elif memlet.other_subset is not None and target in (access_name(edge.src), access_name(edge.dst)):
+            elif memlet.other_subset is not None and (edge.src in renamed or edge.dst in renamed):
                 memlet.other_subset = placement.box(memlet.other_subset)
-    if states is not None:
-        return
-    for edge in sdfg.all_interstate_edges():
-        assignments = edge.data.assignments
-        edge.data.assignments = {
-            k: rewrite_subscripts(v, name, target, placement.point) for k, v in assignments.items()
-        }
-        condition = edge.data.condition.as_string
-        if name in condition:
-            edge.data.condition = CodeBlock(rewrite_subscripts(condition, name, target, placement.point))
+    if states is None:
+        rewrite_control_flow(sdfg, lambda text: rewrite_subscripts(text, name, target, placement.point))
 
 
 def is_view(sdfg: dace.SDFG, node: nodes.Node) -> bool:
@@ -195,11 +194,76 @@ def restride_view(
     strides = placement.view_strides(varying, target)
     if strides is None:
         raise LayoutError(f"{view!r} views a slice of an array laid out by cuts or a shuffle; copy the slice instead")
-    desc.strides = tuple(strides)
+    desc.strides = tuple(stride * ranges[d][2] for stride, d in zip(strides, varying, strict=True))
+    restride_users(sdfg, view)
+
+
+def restride_users(sdfg: dace.SDFG, view: str) -> None:
+    """What reads a restrided container ``view`` through its strides follows them: the views of it, which are boxes
+    of it, and the nested SDFG arrays it is passed as."""
+    for inner_sdfg, inner in nested_uses(sdfg, view):
+        inner_desc, outer = inner_sdfg.arrays[inner], sdfg.arrays[view]
+        if isinstance(inner_desc, data.Array) and isinstance(outer, data.Array):
+            inner_desc.strides = outer.strides
+            restride_users(inner_sdfg, inner)
+    for state in sdfg.states():
+        for node in [n for n in state.data_nodes() if is_view(sdfg, n)]:
+            edge = get_view_edge(state, node)
+            if edge is None or node.data == view:
+                continue
+            other = edge.src if edge.dst is node else edge.dst
+            if access_name(other) == view:
+                viewed = sdfg.arrays[view]
+                assert isinstance(viewed, data.Array), "a restrided view is an array view"
+                logical = IndexMap.identity([str(extent) for extent in viewed.shape])
+                restride_view(sdfg, node.data, edge.data.subset, Laid(logical), viewed)
 
 
 def access_name(node: nodes.Node) -> str | None:
     return node.data if isinstance(node, nodes.AccessNode) else None
+
+
+def expand_direct_copies(state: SDFGState, name: str) -> None:
+    """Each copy of ``name`` that is a memlet between two access nodes (through scopes or not) as a map of point
+    copies (:func:`expand_copy`): such a memlet places its side without a subset positionally, so neither side could
+    follow a layout of its own. The edge that binds a view to its data is no copy."""
+    for edge in list(state.edges()):
+        into_scope = isinstance(edge.src, nodes.EntryNode) and isinstance(edge.dst, nodes.AccessNode)
+        from_access = isinstance(edge.src, nodes.AccessNode) and isinstance(edge.dst, nodes.AccessNode | nodes.ExitNode)
+        if not (into_scope or from_access) or edge.data.is_empty():  # the innermost edge of a copy
+            continue
+        path = state.memlet_path(edge)
+        source, target = path[0].src, path[-1].dst
+        if not (isinstance(source, nodes.AccessNode) and isinstance(target, nodes.AccessNode)):
+            continue
+        if name not in (source.data, target.data):
+            continue
+        views = [n for n in (source, target) if is_view(state.sdfg, n)]
+        if any(get_view_edge(state, view) in path for view in views):
+            continue
+        memlet = edge.data
+        boxes = [memlet.get_src_subset(edge, state), memlet.get_dst_subset(edge, state)]
+        for k, end in enumerate((source, target)):
+            if boxes[k] is None:  # as DaCe places it: the whole array unless the volumes differ, else the same indices
+                other = as_range(boxes[1 - k])
+                whole = subsets.Range.from_array(state.sdfg.arrays[end.data])
+                differ = symbolic.equal(other.num_elements(), whole.num_elements()) is False
+                boxes[k] = other if differ else whole
+        read = dace.Memlet(data=source.data, subset=copy.deepcopy(boxes[0]))
+        write = dace.Memlet(data=target.data, subset=copy.deepcopy(boxes[1]), wcr=memlet.wcr)
+        node = CopyLibraryNode(f"copy_{source.data}_{target.data}")
+        state.add_node(node)
+        into, out = CopyLibraryNode.INPUT_CONNECTOR_NAME, CopyLibraryNode.OUTPUT_CONNECTOR_NAME
+        scopes = [e.dst for e in path[:-1]]
+        # propagate=False: scopes are unknown while a path is half there; the passes propagate once at the end
+        if scopes and isinstance(scopes[0], nodes.ExitNode):  # out of a scope: the copy sits inside it
+            state.add_edge(source, None, node, into, read)
+            state.add_memlet_path(node, *scopes, target, src_conn=out, memlet=write, propagate=False)
+        else:
+            state.add_memlet_path(source, *scopes, node, dst_conn=into, memlet=read, propagate=False)
+            state.add_edge(node, out, target, None, write)
+        state.remove_memlet_path(edge, remove_orphans=False)  # the new path is in place; a shared edge stays
+        expand_copy(state, node)
 
 
 def expand_copy(state: SDFGState, node: CopyLibraryNode) -> None:
@@ -219,7 +283,7 @@ def expand_copy(state: SDFGState, node: CopyLibraryNode) -> None:
     def point(box: subsets.Range, dims: list[int]) -> str:
         index = [str(begin) for begin, _, _ in box.ranges]
         for param, dim in zip(params, dims, strict=True):
-            index[dim] = f"{index[dim]} + {param}"
+            index[dim] = f"{index[dim]} + {param} * ({box.ranges[dim][2]})"
         return ", ".join(index)
 
     src, dst = source.data.data, target.data.data
@@ -407,5 +471,5 @@ def move_array(
     if read or keeps_cells:
         convert_beside(sdfg.start_block, f"relayout_in_{name}", name, target, shape, placement, True, True)
     if written:
-        for sink in [b for b in sdfg.nodes() if sdfg.out_degree(b) == 0]:
-            convert_beside(sink, f"relayout_out_{name}", name, target, shape, placement, False, False)
+        for state in exit_states(sdfg, f"relayout_out_{name}"):
+            conversion(state, name, target, shape, placement, inward=False)

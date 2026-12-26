@@ -11,8 +11,9 @@ import dace
 import sympy
 from dace import data, nodes, subsets, symbolic
 from dace.libraries.standard.nodes.reduce import Reduce
+from dace.properties import CodeBlock
 from dace.sdfg.graph import MultiConnectorEdge
-from dace.sdfg.state import SDFGState
+from dace.sdfg.state import ConditionalBlock, LoopRegion, ReturnBlock, SDFGState
 
 from relayout.layout import IndexMap
 from relayout.passes.py.common import LAID, LayoutError, laid_name
@@ -29,8 +30,10 @@ __all__ = [
     "as_expr",
     "as_range",
     "constant",
+    "control_flow_reads",
     "copy_through_tasklets",
     "covers",
+    "exit_states",
     "expr",
     "fully_written",
     "is_read",
@@ -40,6 +43,7 @@ __all__ = [
     "packed_strides",
     "product",
     "remove_path_edge",
+    "rewrite_control_flow",
     "simplified",
 ]
 
@@ -125,7 +129,7 @@ def is_read(sdfg: dace.SDFG, name: str) -> bool:
             return True
         if any(e.data.data == name and e.data.wcr is not None for e in state.edges()):
             return True
-    return False
+    return name in control_flow_reads(sdfg)
 
 
 def is_written(sdfg: dace.SDFG, name: str) -> bool:
@@ -280,3 +284,61 @@ def remove_path_edge(state: SDFGState, edge: MultiConnectorEdge[dace.Memlet]) ->
     if isinstance(edge.dst, nodes.EntryNode | nodes.ExitNode) and edge.dst_conn is not None:
         if not any(e.dst_conn == edge.dst_conn for e in state.in_edges(edge.dst)):
             edge.dst.remove_in_connector(edge.dst_conn)
+
+
+def control_flow_reads(sdfg: dace.SDFG) -> set[str]:
+    """The names ``sdfg`` reads outside its states: on interstate edges, in conditions, in loop
+    statements and in the symbol mappings of its nested SDFGs."""
+    read = {str(s) for edge in sdfg.all_interstate_edges() for s in edge.data.read_symbols()}
+    for block in sdfg.all_control_flow_blocks():
+        if not isinstance(block, SDFGState):  # a state holds no condition
+            read.update(str(s) for code in block.get_meta_codeblocks() for s in code.get_free_symbols())
+    for state in sdfg.states():
+        for node in state.nodes():
+            if isinstance(node, nodes.NestedSDFG):
+                read.update(str(s) for value in node.symbol_mapping.values() for s in symbolic.free_symbols_and_functions(value))
+    return read
+
+
+def rewrite_control_flow(sdfg: dace.SDFG, rewrite: Callable[[str], str]) -> None:
+    """``rewrite`` applied to every Python expression or statement of ``sdfg`` outside its states
+    (:func:`control_flow_reads`), symbol mappings of its nested SDFGs included."""
+
+    def code(block: CodeBlock) -> CodeBlock:
+        text = block.as_string
+        new = rewrite(text)
+        return block if new == text else CodeBlock(new, block.language)
+
+    for edge in sdfg.all_interstate_edges():
+        edge.data.assignments = {k: rewrite(v) for k, v in edge.data.assignments.items()}
+        edge.data.condition = code(edge.data.condition)
+    for block in sdfg.all_control_flow_blocks():
+        if isinstance(block, ConditionalBlock):
+            block.branches[:] = [(None if c is None else code(c), region) for c, region in block.branches]
+        elif isinstance(block, LoopRegion):
+            block.loop_condition = code(block.loop_condition)
+            if block.init_statement is not None:
+                block.init_statement = code(block.init_statement)
+            if block.update_statement is not None:
+                block.update_statement = code(block.update_statement)
+    for state in sdfg.states():
+        for node in state.nodes():
+            if isinstance(node, nodes.NestedSDFG):
+                for symbol, value in list(node.symbol_mapping.items()):
+                    new = rewrite(str(value))
+                    if new != str(value):
+                        node.symbol_mapping[symbol] = symbolic.pystr_to_symbolic(new)
+
+
+def exit_states(sdfg: dace.SDFG, label: str) -> list[SDFGState]:
+    """New empty states, one on every way out of ``sdfg``: before each ``return``, and one that joins the ends of
+    the program."""
+    returns = [b for b in sdfg.all_control_flow_blocks() if isinstance(b, ReturnBlock)]
+    out = [r.parent_graph.add_state_before(r, label, r is r.parent_graph.start_block) for r in returns]
+    sinks = [b for b in sdfg.nodes() if sdfg.out_degree(b) == 0 and not isinstance(b, ReturnBlock)]
+    if sinks:
+        end = sdfg.add_state(label)
+        for sink in sinks:
+            sdfg.add_edge(sink, end, dace.InterstateEdge())
+        out.append(end)
+    return out

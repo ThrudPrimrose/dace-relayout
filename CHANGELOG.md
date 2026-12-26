@@ -2,6 +2,12 @@
 
 # Changelog
 
+## Unreleased
+
+- SDFG layouts no longer change results for copies between two access nodes, strided slices and views of views,
+  nested SDFGs inside nested SDFGs, arrays read by a condition or a loop, slices of zipped or unzipped arrays, and
+  programs that return early.
+
 ## 0.6.1 (2026-12-26)
 
 - `dace-relayout[dace-extended]` needs dace-extended 1.2.0 or newer.

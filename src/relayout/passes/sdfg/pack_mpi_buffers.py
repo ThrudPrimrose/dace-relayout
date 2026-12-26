@@ -126,7 +126,9 @@ def packed_transfer(
     )
     params = [f"__j{k}" for k in range(len(sizes))]
     ranges = {p: f"0:{size}" for p, size in zip(params, sizes, strict=True)}
-    position = placement.point([f"{low} + {p}" for low, p in zip(first, params, strict=True)])
+    position = placement.point(
+        [f"{low} + {p} * ({step})" for low, p, (_, _, step) in zip(first, params, box.ranges, strict=True)]
+    )
     by_copy = copyable(logical, placement)
     laid_memlet = dace.Memlet(data=laid, subset=placement.box(logical) if by_copy else ", ".join(position))
     packed_memlet = dace.Memlet(f"{packed}[{', '.join(params)}]")
