@@ -171,3 +171,52 @@ if __name__ == "__main__":
     test_a_keep_layout_call_takes_the_original_array_and_its_writes_come_back()
     test_a_keep_layout_call_keeps_the_original_element_type()
     test_the_schedule_cleanup_option_tiles_after_the_layout()
+
+
+def takes_a_row(A: np.ndarray, B: np.ndarray, N: int, M: int) -> None:  # noqa: N803
+    double(A[1:2])
+
+
+def takes_a_reshape(A: np.ndarray, B: np.ndarray, N: int, M: int) -> None:  # noqa: N803
+    double(A.reshape(N, M))
+
+
+@pytest.mark.parametrize("function", [takes_a_row, takes_a_reshape])
+def test_a_keep_layout_call_on_a_part_of_an_array_is_refused(function: Any) -> None:  # noqa: ANN401
+    # Reproducer (never remove): the call got the laid-out view, and writes through a reshape of it were lost.
+    with pytest.raises(LayoutError, match="pass the whole array"):
+        rewrite(function, {"operations": [TRANSPOSE_A], "keep_layout": ["double"]})
+
+
+def stored_in_a_dict(A: np.ndarray, B: np.ndarray, N: int, M: int) -> None:  # noqa: N803
+    held = {"a": A}
+    held["a"][0, 1] = 100.0
+
+
+def test_a_write_through_an_array_held_in_a_dict_comes_back() -> None:
+    # Reproducer (never remove): the argument was not converted back.
+    function = rewrite(stored_in_a_dict, {"operations": [TRANSPOSE_A]})
+    a = np.zeros((3, 5))
+    function.function(a, np.zeros((3, 5)), N=3, M=5)
+    assert a[0, 1] == 100.0
+
+
+def local_view(A: np.ndarray, B: np.ndarray, N: int, M: int) -> None:  # noqa: N803
+    T = A.T
+    A[0, 1] = 100.0
+    B[:] = T.T
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        {"action": "permute", "array": "T", "order": ["i1", "i0"]},
+        {"action": "cast", "array": "T", "to": "fp32"},
+        {"action": "unzip", "array": "T", "into": ["U", "V", "W"], "dim": 1},
+    ],
+)
+def test_a_local_that_views_another_array_keeps_its_storage(operation: dict[str, Any]) -> None:
+    # Reproducer (never remove): the view became a copy, which missed the later write to the array.
+    arrays = {**ARRAYS, "T": Array(("5", "3"), "float64")}
+    with pytest.raises(LayoutError, match="may share its cells"):
+        rewritten(local_view, lambda tree: apply_requests(tree, parse_requests({"operations": [operation]}), arrays))

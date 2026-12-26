@@ -7,6 +7,9 @@
 - SDFG layouts no longer change results for copies between two access nodes, strided slices and views of views,
   nested SDFGs inside nested SDFGs, arrays read by a condition or a loop, slices of zipped or unzipped arrays, and
   programs that return early.
+- Python `keep_layout` refuses a call that takes a slice, a transpose or a reshape of a requested array, which got
+  the laid-out cells. A local that may view another array is refused, not copied. A write through an array held in a
+  dict now comes back.
 
 ## 0.6.1 (2026-12-26)
 
