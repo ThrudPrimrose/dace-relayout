@@ -26,6 +26,7 @@ from relayout.passes.py.common import (
     Array,
     LayoutError,
     arguments,
+    augment_in_place,
     ensure_numpy,
     fresh_name,
     keep_sizes,
@@ -81,6 +82,7 @@ def apply_requests(
             f"{sorted(laid_out)}, zipped or unzipped: {sorted(regrouped)})"
         )
     requested = {op.array for op in requests.operations if isinstance(op, (Cast, DigitOperation))} | regrouped
+    augment_in_place(func, requested)
     keep_calls(tree, func, requests.keep_layout, {name: arrays[name] for name in sorted(requested) if name in arrays})
     known = dict(arrays)
     state = requests.run([ArraySpec(name, len(a.shape), element=a.element) for name, a in known.items()])

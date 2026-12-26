@@ -4,8 +4,9 @@
 program, so a cast of one side alone would send bytes the other side reads as another type.
 
 :func:`keep_exchange_types` decides per exchange: a collective call, or all point-to-point calls of the function
-together, as the pass cannot pair them. Where every buffer takes the cast type (cast alike, or computed from such an
-array) the exchange moves it. Else each cast array goes through a buffer of its original type.
+together, as the pass cannot pair them. Where the call names every buffer itself and all are cast alike, the exchange
+moves the cast type. Else each buffer goes through a copy of its original type: the array's own, or for one computed
+from a cast array what numpy makes of the two.
 """
 
 import ast
@@ -14,6 +15,7 @@ from collections.abc import Collection
 from relayout.layout import IndexMap
 from relayout.passes.py.common import (
     METADATA,
+    MPI_BLOCKING,
     MPI_BUFFERS,
     MPI_UNPACKED,
     RECV_KEYWORDS,
@@ -22,10 +24,13 @@ from relayout.passes.py.common import (
     LayoutError,
     Uses,
     allocation,
+    buffer_role,
+    called,
+    foreign,
     names_in,
+    run_on_copy,
     where,
 )
-from relayout.passes.py.logical_order import unflatten_buffers
 from relayout.passes.py.pack_mpi_buffers import MpiBuffer, pack_mpi_buffers
 from relayout.passes.py.placement import Laid
 from relayout.passes.py.rewrite_accesses import Rewriter
@@ -33,26 +38,11 @@ from relayout.passes.py.rewrite_accesses import Rewriter
 __all__ = ["keep_exchange_types"]
 
 
-def exchange(method: str) -> tuple[tuple[int, ...], bool]:
-    """The positions of the buffers of mpi4py's ``method``, and whether it is point to point."""
-    base = method.removesuffix("_init").removesuffix("_replace")
-    if base[0] == "I" and base[1:].capitalize() in MPI_BUFFERS | dict.fromkeys(MPI_UNPACKED):
-        base = base[1:].capitalize()
-    if base in MPI_BUFFERS or base[:-1] in MPI_BUFFERS:
-        sends, receives = MPI_BUFFERS[base if base in MPI_BUFFERS else base[:-1]]
-        slots = (*sends, *receives)
-    else:
-        slots = (0, 1) if "eighbor" in base or "educe" in base else (0,)
-    return slots, "send" in base.lower() or "recv" in base.lower()
-
-
 def takes_type(node: ast.AST, names: Collection[str]) -> bool:
     """Whether the element type of what ``node`` computes may come from an array of ``names``."""
     if isinstance(node, ast.Name):
         return node.id in names
-    if isinstance(node, ast.Attribute) and node.attr in METADATA - {"dtype"}:
-        return False
-    if isinstance(node, ast.Compare):
+    if isinstance(node, ast.Compare) or (isinstance(node, ast.Attribute) and node.attr in METADATA - {"dtype"}):
         return False
     if isinstance(node, ast.Subscript):
         return takes_type(node.value, names)
@@ -61,37 +51,57 @@ def takes_type(node: ast.AST, names: Collection[str]) -> bool:
             return False
         stated = [k.value for k in node.keywords if k.arg == "dtype"]
         if isinstance(node.func, ast.Attribute) and node.func.attr == "astype":
-            stated = stated or node.args[:1]
+            stated += node.args[:1]
         made = allocation(node)
         if made is not None:
-            stated = stated or ([made.dtype] if made.dtype is not None else [ast.Constant(None)])
+            stated = [ast.Constant(None) if made.dtype is None else made.dtype]
         if stated:
             return takes_type(stated[0], names)
     return any(takes_type(child, names) for child in ast.iter_child_nodes(node))
 
 
-def typed_like(func: ast.FunctionDef, cast: Collection[str]) -> set[str]:
-    """The names of ``func`` bound to a value whose element type comes from an array of ``cast``."""
-    out: set[str] = set()
-    while True:
-        found = set()
-        for node in ast.walk(func):
-            if isinstance(node, ast.Assign) and takes_type(node.value, {*cast, *out}):
-                found |= {n for t in node.targets if not isinstance(t, ast.Subscript) for n in names_in(t)}
-            elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
-                if takes_type(node.value, {*cast, *out}) and not allocated(func, node.target.id):
-                    found.add(node.target.id)
-        if found <= out | set(cast):
-            return out
-        out |= found - set(cast)
+def typed_like(func: ast.FunctionDef, cast: Collection[str]) -> tuple[set[str], set[str]]:
+    """The names of ``func`` whose element type may come from an array of ``cast``, and those of them whose original
+    type numpy's promotion does not give: another function made them, or the pass cannot pair them with a value."""
+    bound: list[tuple[ast.expr, ast.expr]] = []
+    added: list[tuple[ast.Name, ast.expr]] = []
+    own: set[str] = set()
+    for node in ast.walk(func):
+        match node:
+            case ast.Assign(targets=targets, value=value):
+                bound += [(target, value) for target in targets if not isinstance(target, ast.Subscript)]
+                own |= names_in(targets[0]) if allocation(value) is not None else set()
+            case ast.For(target=target, iter=value):
+                bound.append((target, value))
+            case ast.comprehension(target=target, iter=value):  # out of reach of a copy made before the statement
+                bound.append((ast.Tuple([target]), value))
+            case ast.AnnAssign(target=target, value=ast.expr() as value) | ast.NamedExpr(target=target, value=value):
+                bound.append((target, value))
+            case ast.AugAssign(target=ast.Name() as target, value=value):
+                added.append((target, value))
+    bound += [(target, value) for target, value in added if target.id not in own]  # ``+=`` keeps an array's type
+    found: set[str] = set()
+    unsure: set[str] = set()
+    size = -1
+    while size < len(found) + len(unsure):
+        size = len(found) + len(unsure)
+        for target, value in bound:
+            names = names_in(target)
+            if takes_type(value, {*cast, *found}):
+                found |= names
+                sure = isinstance(target, ast.Name) and not foreign(value) and not names_in(value) & unsure
+                unsure |= set() if sure else names
+    return found - set(cast), unsure - set(cast)
 
 
-def allocated(func: ast.FunctionDef, name: str) -> bool:
-    """Whether ``name`` is bound to a numpy allocation, whose type an augmented assignment keeps."""
-    return any(
-        isinstance(node, ast.Assign) and allocation(node.value) is not None and name in names_in(node.targets[0])
-        for node in ast.walk(func)
-    )
+def buffers(call: ast.Call, method: str) -> list[ast.expr]:
+    """The buffer arguments of the mpi4py call ``call`` of ``method``."""
+    base = method.removesuffix("_init").removeprefix("I").capitalize()
+    second = (1,) if "eighbor" in base or "educe" in base else ()
+    sends, receives = MPI_BUFFERS.get(base) or MPI_BUFFERS.get(base[:-1]) or ((0,), second)
+    given = [arg for k, arg in enumerate(call.args) if k in (*sends, *receives)]
+    given += [k.value for k in call.keywords if k.arg in SEND_KEYWORDS | RECV_KEYWORDS]
+    return [arg for arg in given if not isinstance(arg, ast.Constant) and not ast.unparse(arg).endswith("IN_PLACE")]
 
 
 class CastBuffers(Rewriter):
@@ -114,40 +124,43 @@ class CastBuffers(Rewriter):
 
 def keep_exchange_types(func: ast.FunctionDef, name: str, spec: Array, alike: Collection[str]) -> None:
     """Move every buffer of ``name`` (``spec``: its shape and original element type), about to be cast, in its
-    original type where another buffer of the exchange keeps that type. ``alike`` are the arrays of the same cast."""
-    unflatten_buffers(func, name, len(spec.shape))
+    original type unless all buffers of the exchange are arrays of the same cast (``alike``) the call names."""
     cast = {name, *alike}
-    derived = typed_like(func, cast)
-    exchanges: dict[int, list[tuple[ast.Call, ast.expr]]] = {}
+    computed, unsure = typed_like(func, cast)
+    exchanges: dict[ast.AST, list[tuple[ast.Call, ast.expr]]] = {}
     for call in [n for n in ast.walk(func) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)]:
-        assert isinstance(call.func, ast.Attribute)
-        if call.func.attr not in MPI_BUFFERS and call.func.attr not in MPI_UNPACKED:
-            continue
-        slots, paired_elsewhere = exchange(call.func.attr)
-        given = [a for k, a in enumerate(call.args) if k in slots]
-        given += [k.value for k in call.keywords if k.arg in SEND_KEYWORDS | RECV_KEYWORDS]
-        buffers = [a for a in given if not isinstance(a, ast.Constant) and not ast.unparse(a).endswith("IN_PLACE")]
-        exchanges.setdefault(0 if paired_elsewhere else id(call), []).extend((call, a) for a in buffers)
-    mixed: set[int] = set()
-    for buffers_of in exchanges.values():
-        kept = [a for _, a in buffers_of if isinstance(a, (ast.List, ast.Tuple)) or not takes_type(a, cast | derived)]
-        own = [(call, a) for call, a in buffers_of if takes_type(a, {name})]
-        if not kept or not own and not any(takes_type(a, derived) for _, a in buffers_of):
-            continue
-        for call, buffer in buffers_of:
-            array = buffer.elts[0] if isinstance(buffer, (ast.List, ast.Tuple)) and buffer.elts else buffer
-            assert isinstance(call.func, ast.Attribute)
-            unpacked = call.func.attr in MPI_UNPACKED and takes_type(buffer, {name})
-            if unpacked or (takes_type(buffer, cast | derived) and Uses.root(array) not in cast):
+        method, _ = called(call)
+        if method in MPI_BUFFERS or method in MPI_UNPACKED:
+            paired = "send" in method.lower() or "recv" in method.lower()
+            exchanges.setdefault(func if paired else call, []).extend((call, arg) for arg in buffers(call, method))
+    # an array of the same cast, or the buffer the cast before this one packed it in
+    alike = cast | {n for n in computed if n.startswith("relayout_packed_")}
+    mixed = [
+        item
+        for group in exchanges.values()
+        if not all(isinstance(arg, (ast.Name, ast.Subscript)) and Uses.root(arg) in alike for _, arg in group)
+        for item in group
+    ]
+    real = {"complex128": "float64", "complex64": "float32"}.get(spec.element or "", spec.element)
+    for call, arg in mixed:
+        first = arg.elts[0] if isinstance(arg, (ast.List, ast.Tuple)) and arg.elts else arg
+        array = first.value if isinstance(first, ast.Subscript) else first
+        direct = isinstance(array, ast.Name) and array.id == name and called(call)[0] in MPI_BUFFERS
+        for changed in sorted(names_in(first) & {name, *computed}) if not direct else ():
+            if changed.startswith("relayout_") or not takes_type(first, {changed}):
+                continue
+            receive = buffer_role(call, arg)[1]
+            if changed in unsure or (receive and called(call)[0] not in MPI_BLOCKING):
                 raise LayoutError(
-                    f"{where(call)}: {call.func.attr} takes {ast.unparse(buffer)}, whose element type the cast of "
-                    f"{name!r} changes, and {ast.unparse(kept[0])} keeps its type; cast both, or give the buffer its type"
+                    f"{where(call)}: {ast.unparse(call.func)} takes {ast.unparse(arg)}, whose element type the cast of "
+                    f"{name!r} may change; give {changed!r} its type (dtype=...)"
                 )
-        mixed |= {id(call) for call, _ in own}
-    if not mixed:
-        return
+            stmt = next(s for s in reversed([*ast.walk(func)]) if isinstance(s, ast.stmt) and call in ast.walk(s))
+            dtype = f"np.result_type({changed}, np.{real}) if {changed}.dtype.kind in 'fc' else {changed}.dtype"
+            nodes = [n for n in ast.walk(stmt) if isinstance(n, ast.Name) and n.id == changed]
+            run_on_copy(func, stmt, nodes, receive, dtype=f"np.{spec.element}" if changed == name else dtype)
     found: list[MpiBuffer] = []
     rewriter = CastBuffers(name, name, Laid(IndexMap.identity(spec.shape)), spec.shape, found, (), spec.element)
-    rewriter.calls = mixed
+    rewriter.calls = {id(call) for call, _ in mixed}
     func.body = rewriter.statements(func.body)
     pack_mpi_buffers(func, found)

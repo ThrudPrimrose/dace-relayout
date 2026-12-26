@@ -228,15 +228,20 @@ def first_half(A: np.ndarray, out: np.ndarray, N: int) -> None:  # noqa: N803
         out[0] += A[j // 4, j % 4]
 
 
+def beside_its_block_name(A: np.ndarray, out: np.ndarray, N: int, j_o: int = 100) -> None:  # noqa: N803
+    for j in range(N):
+        out[0] += A[j // 4, j % 4] + j_o
+
+
 def reusing_its_variable(A: np.ndarray, out: np.ndarray, N: int) -> None:  # noqa: N803
     for j in range(N):
         out[0] += A[j // 4, j % 4] * sum(j for j in range(3))
 
 
-@pytest.mark.parametrize("function", [first_half, reusing_its_variable])
+@pytest.mark.parametrize("function", [first_half, reusing_its_variable, beside_its_block_name])
 def test_a_tiled_loop_runs_the_iterations_of_the_original(function: Any) -> None:
     """Reproducer (never remove): ``N >> 1`` was pasted without parentheses, which left no block to run, and the
-    variable of a comprehension was read as the tiled loop's."""
+    variable of a comprehension was read as the tiled loop's, and a parameter ``j_o`` was overwritten."""
     a, want, out = np.arange(16.0).reshape(4, 4), np.zeros(1), np.zeros(1)
     function(a, want, 16)
     rewritten(function, canonicalize_schedule).function(a, out, 16)

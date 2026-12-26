@@ -236,20 +236,27 @@ def test_a_receive_buffer_the_call_leaves_keeps_its_cells(function: Any, case: s
     np.testing.assert_array_equal(b, np.arange(101.0, 125.0).reshape(4, 6))
 
 
-def test_a_reordered_buffer_of_a_call_that_is_not_packed_is_refused() -> None:
+def posted_exchange(comm: Any, mpi: Any, A: np.ndarray, B: np.ndarray, P: int, N: int) -> None:  # noqa: N803
+    comm.Ialltoall(A, B).Wait()
+
+
+def test_a_reordered_buffer_of_a_call_that_returns_early_is_refused() -> None:
     """Reproducer (never remove): mpi4py took the Fortran-ordered view of a permuted array and sent it transposed."""
-    with pytest.raises(LayoutError, match="Allgatherv takes .*reorders the cells of 'B'"):
-        laid_out(gathered_by_counts, LAYOUT_CASES["pad"], TRANSPOSED)
-    padded_rows = [Pad("A", "i0", "1")]  # its view is the logical rows, one after the other
-    assert "Allgatherv(relayout" not in laid_out(gathered_by_counts, padded_rows, padded_rows).source
+    with pytest.raises(
+        LayoutError, match="Ialltoall uses B after it returns, and the layout reorders the cells of 'B'"
+    ):
+        laid_out(posted_exchange, LAYOUT_CASES["pad"], TRANSPOSED)
 
 
 @pytest.mark.mpi
-@pytest.mark.parametrize("case", ["permute", "block", "pad"])
-@pytest.mark.parametrize("function", [summed_in_place, gathered_on_the_root, listed])
+@pytest.mark.parametrize(
+    ("function", "case"),
+    [(f, case) for f in (summed_in_place, gathered_on_the_root, listed) for case in ("permute", "block", "pad")]
+    + [(gathered_by_counts, "permute"), (gathered_by_counts, "pad")],
+)
 def test_a_collective_leaves_every_rank_what_the_original_does(function: Any, case: str) -> None:
     """Reproducer (never remove): ``MPI.IN_PLACE``, the ranks that are not the root, and a ``[buffer, count, datatype]``
-    list, whose permuted array arrived transposed."""
+    list, whose permuted array arrived transposed, also from a call that is not packed (``Allgatherv``)."""
     mpi = mpi_or_skip()
     comm = mpi.COMM_WORLD
     size, rank = comm.Get_size(), comm.Get_rank()
@@ -306,22 +313,58 @@ def computed(comm: Any, mpi: Any, A: np.ndarray, B: np.ndarray, P: int, N: int) 
     comm.Allgather(doubled[1, :], B)
 
 
-@pytest.mark.parametrize("function", [computed, gathered_by_counts])
-def test_a_buffer_the_cast_changes_and_no_pack_converts_is_refused(function: Any) -> None:
+def weighted(comm: Any, mpi: Any, A: np.ndarray, B: np.ndarray, P: int, N: int) -> None:  # noqa: N803
+    halo = A * np.full((P, N), 1.5)
+    ghost = np.zeros_like(A)
+    comm.Allreduce(halo, ghost)
+    B[:] = ghost
+
+
+def by_rows(comm: Any, mpi: Any, A: np.ndarray, B: np.ndarray, P: int, N: int) -> None:  # noqa: N803
+    k = 0
+    for row in A:
+        ghost = np.zeros(N)
+        comm.Allreduce(row, ghost)
+        B[k] = ghost
+        k += 1
+
+
+def in_other_orders(comm: Any, mpi: Any, A: np.ndarray, B: np.ndarray, P: int, N: int) -> None:  # noqa: N803
+    comm.Allreduce(A.reshape(-1, order="F"), B)
+    half = np.zeros((P, N), dtype=np.float32)
+    comm.Allreduce(np.ascontiguousarray(A, dtype=np.float32), half)
+    B += half
+    turned = np.zeros((N, P))
+    comm.Allreduce(A.T, turned)
+    B += turned.T
+
+
+def doubled_by(X: np.ndarray) -> Any:  # noqa: N803
+    return X * 2.0
+
+
+def by_a_function(comm: Any, mpi: Any, A: np.ndarray, B: np.ndarray, P: int, N: int) -> None:  # noqa: N803
+    doubled = doubled_by(A)
+    comm.Allreduce(doubled, B)
+
+
+def test_a_buffer_whose_original_type_the_pass_does_not_know_is_refused() -> None:
     """Reproducer (never remove): fp32 cells arrived in an fp64 buffer."""
-    with pytest.raises(LayoutError, match="the cast of 'A' changes, and .*B.* keeps its type; cast both"):
-        cast(function, "A")
+    with pytest.raises(LayoutError, match="takes doubled, whose element type the cast of 'A' may change"):
+        cast(by_a_function, "A")
+
+
+EXCHANGES = [gathered, sent_across, into_a_local, flat_receive, computed, gathered_by_counts]
+EXCHANGES += [weighted, by_rows, in_other_orders]
 
 
 @pytest.mark.mpi
 @pytest.mark.parametrize(("casts", "permuted"), [("A", ""), ("B", ""), ("AB", ""), ("A", "AB"), ("", "AB")])
-@pytest.mark.parametrize("function", [gathered, sent_across, into_a_local, flat_receive])
+@pytest.mark.parametrize("function", EXCHANGES)
 def test_an_exchange_of_cast_or_permuted_arrays_gives_the_original_values(
     function: Any, casts: str, permuted: str
 ) -> None:
     """Reproducer (never remove): the two sides of an exchange had other element types or cell orders."""
-    if function is flat_receive and casts == "A":
-        pytest.skip("refused: the array it sends is computed from the cast one")
     mpi = mpi_or_skip()
     comm = mpi.COMM_WORLD
     size, rank = comm.Get_size(), comm.Get_rank()

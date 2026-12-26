@@ -1,375 +1,344 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""What a whole-array use sees beyond the cells: their order in memory, and whether a result shares them.
+"""What a whole-array use sees beyond the cells: their order in memory, and which other arrays share them.
 
-The logical view of a permuted array is Fortran-ordered, and numpy gives a result the order of its operand:
-``T = A * 2`` would be Fortran-ordered too, which ``comm.Send(T)`` shows. The view of a permuted, padded or zipped
-array is no single run of cells either, so ``A.reshape(-1)`` copies, and a write to it would miss the array.
-:func:`keep_order` rewrites those uses before the accesses move:
-
-- a use whose result keeps the order somewhere visible reads ``np.ascontiguousarray(A)``. A result that is only
-  stored into another array (``B[:] = A * 2``) or reduced to a scalar shows no order and reads the view;
-- a statement that may write through a flattened array runs on a row-major copy, stored back after it;
-- a flattened array bound to a name is refused when it or the array is written afterwards.
-
-A function the program calls with the array itself gets the view (``keep_layout`` gives it the original).
+The logical view of a permuted array is Fortran-ordered and that of a padded or zipped one has gaps, so ``A * 2`` gets
+another memory order (which mpi4py sends) and ``A.reshape(-1)`` copies where the program shared the cells.
+:func:`keep_order` leaves the view to the uses that are blind to both: elements and slices, stores to them, names bound
+to them, reductions to a scalar, results stored into an array, packed mpi4py buffers. Every other use gets a row-major
+copy, stored back after the statement unless the use only reads.
 """
 
 import ast
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from enum import IntEnum
+
+import numpy as np
 
 from relayout.passes.py.common import (
     METADATA,
+    MPI_BLOCKING,
     MPI_BUFFERS,
     MPI_UNPACKED,
     VIEW_MAKERS,
     LayoutError,
-    OuterScope,
-    fresh_name,
+    arguments,
+    augment_in_place,
+    buffer_role,
+    called,
+    foreign,
     index_elements,
-    keyword_role,
-    locate,
+    is_written,
     names_in,
     parse,
+    range_args,
+    replace_node,
+    run_on_copy,
     shifts_axes,
-    statement,
     where,
 )
 
-__all__ = ["keep_order", "unflatten_buffers"]
+__all__ = ["keep_order"]
 
-#: Calls that share the cells of a contiguous array and copy those of any other.
-FLATTENING = frozenset({"ascontiguousarray", "ravel", "require", "reshape"})
-#: Views with the array's axes in the array's order.
-SAME_AXES = frozenset({"asanyarray", "asarray", "flip", "view"})
-#: numpy functions and array methods that write their first operand.
+#: numpy functions and array methods that write an operand.
 WRITERS = frozenset(
-    """at byteswap copyto fill fill_diagonal itemset partition place put put_along_axis putmask resize setfield setflags
-    shuffle sort""".split()
+    """at byteswap copyto fill fill_diagonal itemset partition place put put_along_axis putmask resize setfield
+    setflags shuffle sort""".split()
 )
 #: Called with the array alone these give a scalar, or cells in logical order.
-ORDERLESS = frozenset("all any argmax argmin flatten item max mean min prod std sum tobytes tolist var".split())
-#: Builtins that read an array.
-READERS = frozenset({"abs", "all", "any", "enumerate", "float", "int", "len", "list", "max", "min", "print", "sum"})
-#: Attributes that show how the cells lie in memory.
-MEMORY = frozenset({"__array_interface__", "base", "ctypes", "data", "flags", "strides"})
+ORDERLESS = frozenset("all any argmax argmin copy flatten item max mean min prod std sum tobytes tolist var".split())
+#: Further numpy functions whose result has cells of its own.
+FRESH = ORDERLESS | frozenset("concatenate dot empty_like full_like ones_like stack where zeros_like".split())
+#: Builtins that read an array to a plain value, to an array of its own, and to its rows.
+SCALARS = frozenset({"bool", "float", "int", "isinstance", "len", "print", "repr", "str"})
+FOLDS = frozenset({"abs", "all", "any", "max", "min", "sorted", "sum"})
+READERS = frozenset({"enumerate", "list", "reversed", "tuple", "zip"})
+
+
+class Kind(IntEnum):
+    """What an expression made of the array is (a slice of it, another view or a container of views, what a call that
+    copies gapped cells returned, or a call that may return a view, an array of its own), or what the program does with
+    it: read it, read or write only the cells, or run anything."""
+
+    SLICE, VIEW, FLAT, CALL, OWN, READ, BLIND, WRITE, RUN = range(9)
 
 
 @dataclass(slots=True)
 class Use:
-    """One use of an array beyond reading an element. ``cells`` is the expression that names them, the array or one
-    subscript of it, with ``rank`` dimensions (None = unknown). ``flat`` is the outermost flattening call on them, and
-    ``buffer`` the mpi4py argument they are in, ``memory`` an attribute that shows how they lie. ``reordered``: a view the pass cannot follow the axes of."""
-
-    cells: ast.expr
+    node: ast.Name
     stmt: ast.stmt
-    rank: int | None
-    names: set[str] = field(default_factory=set)
-    writes: bool = False
-    visible: bool = False
-    flat: ast.Call | None = None
-    buffer: ast.expr | None = None
-    memory: ast.expr | None = None
-    transposed: bool = False
-    reordered: bool = False
+    round: ast.stmt  # the outermost loop around it, else ``stmt``
+    cells: ast.expr  # the name, or one subscript of it
+    kind: Kind = Kind.BLIND
+    names: dict[str, int | None] = field(default_factory=dict)  # the names bound to it, with their rank if known
 
 
-class Occurrences(OuterScope):
-    """The places the function's own scope reads the variable ``name``."""
-
-    def __init__(self, name: str) -> None:
-        self.name = name
-        self.found: list[ast.Name] = []
-
-    def visit_Name(self, node: ast.Name) -> ast.AST:
-        if node.id == self.name and isinstance(node.ctx, ast.Load):
-            self.found.append(node)
-        return node
-
-
-def occurrences(body: Sequence[ast.stmt], name: str) -> list[ast.Name]:
-    visitor = Occurrences(name)
-    for stmt in body:
-        visitor.visit(stmt)
-    return visitor.found
-
-
-def called(call: ast.Call) -> tuple[str, bool]:
-    """The name ``call`` calls, and whether numpy has it (``np.f``, ``np.linalg.f``)."""
-    if not isinstance(call.func, ast.Attribute):
-        return ast.unparse(call.func), False
-    return call.func.attr, ast.unparse(call.func).startswith(("np.", "numpy."))
-
-
-def keeps_memory_order(call: ast.Call) -> bool:
-    """Whether ``call`` asks for the order the cells have in memory (``order="K"`` or ``"A"``)."""
-    values = [*call.args, *(k.value for k in call.keywords)]
-    return any(isinstance(v, ast.Constant) and v.value in ("K", "A") for v in values)
-
-
-class Climb:
-    """Follows an array from where it is named up to what its statement does with it."""
-
-    def __init__(self, func: ast.FunctionDef) -> None:
-        self.parents = {id(child): node for node in ast.walk(func) for child in ast.iter_child_nodes(node)}
-
-    def shows(self, node: ast.expr) -> bool:
-        """Whether what is computed from ``node`` shows its memory order, not only stores or reduces its cells."""
-        parent = self.parents[id(node)]
-        if isinstance(parent, (ast.BinOp, ast.UnaryOp, ast.Compare)):
-            return self.shows(parent)
-        if isinstance(parent, ast.Assign):
-            return not all(isinstance(target, ast.Subscript) for target in parent.targets)
-        if isinstance(parent, ast.AugAssign):
-            return not isinstance(parent.target, ast.Subscript)
-        if isinstance(parent, (ast.If, ast.While, ast.Expr)) or (
-            isinstance(parent, ast.Subscript) and node is parent.slice
-        ):
-            return False
-        call = self.parents[id(parent)] if isinstance(parent, ast.Attribute) else parent
-        if not isinstance(call, ast.Call) or keeps_memory_order(call):
-            return True
-        name, numpy = called(call)
-        if name in ORDERLESS and len(call.args) == int(numpy) and not call.keywords:
-            return False
-        if name == "copy" and not numpy:
-            return False
-        return (
-            name in VIEW_MAKERS | {"frombuffer"} or not (numpy or isinstance(parent, ast.Attribute)) or self.shows(call)
-        )
-
-    def use(self, start: ast.Name, rank: int | None) -> Use | None:
-        """What the program does with the array ``start`` names, None when it reads an element or its metadata."""
-        stmt: ast.AST = start
-        while not isinstance(stmt, ast.stmt):
-            stmt = self.parents[id(stmt)]
-        out, node = Use(start, stmt, rank), start
-        current: ast.expr = node
-        while True:
-            parent = self.parents[id(current)]
-            if isinstance(parent, ast.Subscript) and current is parent.value:
-                out.writes = isinstance(parent.ctx, ast.Store)
-                if out.writes:
-                    return out
-                if current is start:
-                    out.cells, out.rank = parent, kept_rank(parent, rank)
-                    if out.rank == 0:
-                        return None
-                current = parent
-            elif isinstance(parent, ast.Attribute):
-                call = self.parents[id(parent)]
-                if parent.attr in METADATA or parent.attr == "flat":
-                    return None
-                if parent.attr in MEMORY:
-                    out.memory = parent
-                    return out
-                if isinstance(call, ast.Call) and call.func is parent:
-                    if not self.enter(call, current, True, out):
-                        return out
-                    current = call
-                else:
-                    out.transposed ^= parent.attr == "T"
-                    current = parent
-            elif isinstance(parent, (ast.Call, ast.keyword)):
-                call = parent if isinstance(parent, ast.Call) else self.parents[id(parent)]
-                assert isinstance(call, ast.Call)
-                if not self.enter(call, current, False, out):
-                    return out
-                current = call
-            elif isinstance(parent, (ast.Tuple, ast.List, ast.Starred, ast.IfExp, ast.NamedExpr)):
-                if isinstance(parent, ast.NamedExpr):
-                    out.names |= names_in(parent.target)
-                current = parent
-            else:
-                self.settle(parent, current, out)
-                return out
-
-    def settle(self, parent: ast.AST, node: ast.expr, out: Use) -> None:
-        """The use of ``node`` by an operator or a statement."""
-        if isinstance(parent, (ast.Assign, ast.AnnAssign)):
-            targets = parent.targets if isinstance(parent, ast.Assign) else [parent.target]
-            out.names |= {n for t in targets if not isinstance(t, ast.Subscript) for n in names_in(t)}
-        elif isinstance(parent, (ast.For, ast.comprehension)):
-            if out.rank != 1:  # the rows; of one dimension the elements, which share no cells
-                out.names |= names_in(parent.target)
-            out.rank = None if out.rank is None else out.rank - 1
-        elif isinstance(parent, ast.AugAssign) and parent.target is node:
-            out.writes = True
-        elif isinstance(parent, (ast.BinOp, ast.UnaryOp, ast.Compare, ast.AugAssign, ast.Return)):
-            out.visible = self.shows(node)
-
-    def enter(self, call: ast.Call, arg: ast.expr, method: bool, out: Use) -> bool:
-        """Note in ``out`` what ``call`` does with ``arg``, its operand or (``method``) the object it is called on;
-        whether its result may share the cells."""
-        name, numpy = called(call)
-        keyword = next((k.arg for k in call.keywords if k.value is arg), None)
-        slot = next((k for k, a in enumerate(call.args) if a is arg), None)
-        if name in MPI_BUFFERS | dict.fromkeys(MPI_UNPACKED) and not method:
-            sends, receives = MPI_BUFFERS.get(name, ((), range(len(call.args))))
-            send, receive = (slot in sends, slot in receives) if keyword is None else (True, True)
-            if name in MPI_BUFFERS and keyword is not None:
-                send, receive = keyword_role(name, keyword)
-            out.writes, out.buffer = receive, arg if send or receive else None
-            return False
-        first = method or (numpy and slot == 0)
-        if first and name in FLATTENING:
-            out.flat = call
-            out.rank = 1 if name == "ravel" or [ast.unparse(a) for a in call.args[int(numpy) :]] == ["-1"] else None
-            out.visible |= keeps_memory_order(call)
-            return True
-        if first and name in VIEW_MAKERS:
-            whole = name == "transpose" and len(call.args) == int(numpy) and not call.keywords
-            out.transposed ^= whole
-            out.reordered |= not whole and name not in SAME_AXES
-            return True
-        if (first and name in WRITERS) or keyword == "out" or (slot == 0 and name == "at"):
-            out.writes = True
-        elif numpy or method:
-            out.visible |= self.shows(arg)
-        else:
-            out.writes = name not in READERS
-        return False
-
-
-def kept_rank(node: ast.Subscript, rank: int | None) -> int | None:
+def kept_rank(node: ast.Subscript, rank: int) -> int | None:
     """The dimensions of a subscript of an array of ``rank`` dimensions, an index array counted as a scalar."""
-    elements = None if rank is None else dimension_elements(node, rank)
-    return None if elements is None else sum(isinstance(element, ast.Slice) for element in elements)
-
-
-def dimension_elements(node: ast.Subscript, rank: int) -> list[ast.expr] | None:
-    """The index of each of ``rank`` dimensions in a subscript, ``:`` where it names none, or None with a new axis."""
     elements = index_elements(node)
-    dots = [k for k, element in enumerate(elements) if ast.unparse(element) == "..."]
-    at = dots[0] if dots else len(elements)
-    rest: list[ast.expr] = [ast.Slice() for _ in range(rank - len(elements) + len(dots))]
-    elements[at : at + len(dots)] = rest
-    return None if any(shifts_axes(element) for element in elements) else elements
+    dots = [ast.unparse(element) for element in elements].count("...")
+    added = sum(shifts_axes(element) for element in elements) > dots
+    return None if added else rank + dots - sum(not isinstance(element, ast.Slice) for element in elements)
 
 
-def reorders(use: Use, order: Sequence[int]) -> bool:
-    """Whether the cells of ``use``, of an array with dimension ``d`` on axis ``order[d]`` of its buffer, have their
-    dimensions in another order than the buffer. One dimension has no order."""
-    elements = dimension_elements(use.cells, len(order)) if isinstance(use.cells, ast.Subscript) else None
-    axes = [a for d, a in enumerate(order) if elements is None or isinstance(elements[d], ast.Slice)]
-    return axes != sorted(axes)
+class Scan:
+    """The uses of the array ``name`` and of every name the function binds to a view of it."""
 
-
-def replace_node(func: ast.FunctionDef, old: ast.expr, new: ast.expr) -> None:
-    class Swap(ast.NodeTransformer):
-        def visit(self, node: ast.AST) -> ast.AST:
-            return new if node is old else self.generic_visit(node)
-
-    Swap().generic_visit(func)
-
-
-def run_on_copy(func: ast.FunctionDef, stmt: ast.stmt, name: str) -> None:
-    """``stmt`` run on a row-major copy of ``name``, stored back after it."""
-    if not isinstance(stmt, (ast.Assign, ast.AugAssign, ast.AnnAssign, ast.Expr)):
-        raise LayoutError(
-            f"{where(stmt)}: a call may write through a flattened {name!r}, which its layout keeps in pieces; make the "
-            f"call in a statement of its own"
-        )
-    copied = fresh_name(names_in(func), f"relayout_flat_{name}_")
-    for node in occurrences([stmt], name):
-        node.id = copied
-    body, at = locate(func, stmt)
-    body.insert(at, statement(f"{copied} = np.ascontiguousarray({name})"))
-    body.insert(at + 2, statement(f"{name}[...] = {copied}"))
-
-
-def uses_of(func: ast.FunctionDef, name: str, rank: int | None) -> list[Use]:
-    """The uses of ``name`` in program order, but the copies the passes made."""
-    climb = Climb(func)
-    found = [climb.use(node, rank) for node in occurrences(func.body, name)]
-    return [use for use in found if use is not None and not any(n.startswith("relayout_") for n in use.names)]
-
-
-def written_through(func: ast.FunctionDef, uses: Sequence[Use], seen: frozenset[str] = frozenset()) -> bool:
-    """Whether the function may write an array with ``uses``, also through the names they bind to it."""
-    return any(use.writes for use in uses) or any(
-        written_through(func, uses_of(func, name, use.rank), seen | {name}) for use in uses for name in use.names - seen
-    )
-
-
-def unflatten_buffers(func: ast.FunctionDef, name: str, rank: int) -> None:
-    """An mpi4py buffer ``name.reshape(...)`` or ``name.ravel()`` holds the cells ``name`` does, in logical order: the
-    call takes the array, which :func:`~relayout.passes.py.pack_mpi_buffers.pack_mpi_buffers` packs so."""
-    for use in uses_of(func, name, rank):
-        if use.flat is not None and use.buffer is not None and not use.visible:
-            first = use.buffer.elts[0] if isinstance(use.buffer, (ast.List, ast.Tuple)) else use.buffer
-            operand = use.flat.func.value if isinstance(use.flat.func, ast.Attribute) else None
-            if first is use.flat and use.cells in (operand, *use.flat.args):
-                replace_node(func, use.flat, use.cells)
-
-
-def keep_order(func: ast.FunctionDef, name: str, order: Sequence[int]) -> None:
-    """Give every use of ``name`` in ``func`` what it saw in the program (see the module docstring). Dimension ``d``
-    of the array is axis ``order[d]`` of its buffer, whose cells are no single run in logical order."""
-    unflatten_buffers(func, name, len(order))
-    for use in uses_of(func, name, len(order)):
-        if use.memory is not None:
-            raise LayoutError(
-                f"{where(use.stmt)}: {ast.unparse(use.memory)} shows how the cells of {name!r} lie in memory, which its "
-                f"layout changes; use a copy (np.array({name}))"
-            )
-        if use.flat is not None and use.buffer is not None:
-            raise LayoutError(
-                f"{where(use.stmt)}: an mpi4py call takes {ast.unparse(use.buffer)}, a part of a flattened {name!r}, "
-                f"which its layout keeps in pieces; pass {name!r} or one subscript of it"
-            )
-    for stmt in {
-        id(u.stmt): u.stmt for u in uses_of(func, name, len(order)) if u.flat is not None and u.writes
-    }.values():
-        run_on_copy(func, stmt, name)
-    uses = uses_of(func, name, len(order))
-    for k, use in enumerate(uses):
-        if use.flat is not None and use.names:
-            if any(later.writes for later in uses[k + 1 :]) or written_through(func, [use]):
-                raise LayoutError(
-                    f"{where(use.stmt)}: {sorted(use.names)} is a flattened {name!r}, which the layout of {name!r} makes "
-                    f"a copy, and one of them is written later; index {name!r} itself, or flatten np.array({name})"
+    def __init__(self, func: ast.FunctionDef, name: str, target: str, order: Sequence[int], done: set[ast.AST]) -> None:
+        self.func, self.name, self.done, self.rank = func, name, done, len(order)
+        self.permuted = list(order) != sorted(order)
+        self.parents: dict[ast.AST, ast.AST] = {}
+        self.found: list[Use] = []
+        for stmt in func.body:
+            self.index(stmt, stmt, None, frozenset())
+        self.at = {node: k for k, node in enumerate(self.parents)}
+        # a loop over anything but a range binds arrays, and ``+=`` binds nothing: a name so shared keeps its rank
+        loops = [n for n in self.at if isinstance(n, ast.For) and range_args(n.iter) is None]
+        kept = {n for loop in loops for n in ast.walk(loop.target)}
+        kept |= {n.target for n in self.at if isinstance(n, ast.AugAssign)}
+        names = [n for n in self.at if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)]
+        stores = [n.id for n in names if n not in kept]
+        calls = [(n.targets[0], n.value) for n in self.at if isinstance(n, ast.Assign)]
+        made = [ast.unparse(t) for t, value in calls if isinstance(value, ast.Call) and called(value)[1]]
+        self.arrays = {target, name, *arguments(func), *(n for n in made if made.count(n) == stores.count(n))}
+        self.ranks: dict[str, int | None] = {name: self.rank}
+        known: dict[str, int | None] = {}
+        while known != self.ranks:
+            known = dict(self.ranks)
+            self.uses = [use for use in self.found if use.node.id in known]
+            for use in self.uses:
+                use.names, use.cells = {}, use.node
+                use.kind = self.climb(use)
+            views = [use for use in self.uses if use.kind < Kind.OWN]
+            for alias in {alias for use in views for alias in use.names}:
+                ranks = {use.names[alias] for use in views if alias in use.names}
+                binds = {use.stmt for use in self.uses if alias in use.names and not isinstance(use.stmt, ast.For)}
+                self.ranks[alias] = (
+                    ranks.pop() if len(ranks) == 1 and len(binds) + made.count(alias) == stores.count(alias) else None
                 )
-    read_only = not written_through(func, uses)
-    for use in uses:
-        if not reorders(use, order):
-            continue
-        if use.visible or (use.names and read_only):
-            row_major(func, use.cells)
-        elif use.flat is None:
-            for alias in sorted(use.names):
-                follow_alias(func, name, alias, use, frozenset())
 
+    def index(self, node: ast.AST, stmt: ast.stmt, loop: ast.stmt | None, hidden: frozenset[str]) -> None:
+        """Note the parents and the array names under ``node``, but the parameters ``hidden`` of nested functions."""
+        self.parents.setdefault(node, self.func)
+        if isinstance(node, ast.stmt):
+            stmt, loop = node, loop or (node if isinstance(node, (ast.For, ast.While)) else None)
+        if isinstance(node, (ast.Lambda, ast.FunctionDef)):
+            hidden |= {n.arg for n in ast.walk(node.args) if isinstance(n, ast.arg)}
+        if isinstance(node, ast.Name) and node.id not in hidden:
+            if isinstance(node.ctx, ast.Load) or isinstance(self.parents[node], ast.AugAssign):
+                self.found.append(Use(node, stmt, loop or stmt, node))
+        for child in ast.iter_child_nodes(node):
+            self.parents[child] = node
+            self.index(child, stmt, loop, hidden)
 
-def row_major(func: ast.FunctionDef, cells: ast.expr, transposed: bool = False) -> None:
-    placeholder = ast.Constant(None)
-    replace_node(func, cells, placeholder)
-    copied = parse("np.asfortranarray" if transposed else "np.ascontiguousarray")
-    replace_node(func, placeholder, ast.Call(copied, [cells], []))
+    def stored(self, target: ast.expr) -> bool:
+        """Whether an assignment to ``target`` copies cells into an array, and binds no name or entry of a dict."""
+        if not isinstance(target, ast.Subscript):
+            return False
+        base: ast.expr = target
+        while isinstance(base, (ast.Subscript, ast.Attribute, ast.Call)):
+            base = base.func if isinstance(base, ast.Call) else base.value
+        known = isinstance(base, ast.Name) and (base.id in self.arrays or bool(self.ranks.get(base.id)))
+        key = ast.unparse(target.slice)
+        return (known or ":" in key) and key[0] not in "'\""
 
+    def climb(self, out: Use) -> Kind:
+        """What the program does with the array ``out.node`` names, from there up to the statement."""
+        node: ast.expr = out.node
+        rank = self.ranks[out.node.id]
+        kind = Kind.VIEW if rank is None else Kind.SLICE
+        while (parent := self.parents[node]) not in self.done:
+            write = Kind.WRITE if kind <= Kind.VIEW else Kind.RUN
+            match parent:
+                case ast.Subscript(value=value, ctx=ctx) if value is node:
+                    if not isinstance(ctx, ast.Load):
+                        return write
+                    left = kept_rank(parent, self.rank if rank is None else rank)
+                    if (kind <= Kind.VIEW and left == 0) or (
+                        kind is Kind.FLAT and rank == 1 and kept_rank(parent, 1) == 0
+                    ):
+                        return Kind.BLIND
+                    if kind is Kind.SLICE:
+                        out.cells, rank = parent if node is out.node else out.cells, left
+                        kind = Kind.VIEW if rank is None else kind
+                case ast.Subscript(ctx=ctx):  # node is the index
+                    return Kind.READ if isinstance(ctx, ast.Load) and not isinstance(node, ast.Compare) else Kind.BLIND
+                case ast.Attribute(attr=attr) if attr in METADATA:
+                    return Kind.BLIND
+                case ast.Attribute(attr="__array_interface__" | "ctypes" | "data"):
+                    raise LayoutError(
+                        f"{where(out.stmt)}: {ast.unparse(parent)} is the address of the cells of {self.name!r}, which "
+                        f"its layout moves; use a copy (np.array({self.name}))"
+                    )
+                case ast.Attribute(attr="T" | "real" | "imag"):
+                    kind = max(kind, Kind.VIEW)
+                case ast.Attribute(attr=attr) if vars(self.parents[parent]).get("func") is not parent:
+                    return write if attr == "flat" else Kind.RUN
+                case ast.Attribute() | ast.Call() | ast.keyword():
+                    call = parent if isinstance(parent, ast.Call) else self.parents[parent]
+                    assert isinstance(call, ast.Call)
+                    loop, name = self.parents[call], called(call)[0]
+                    if (
+                        isinstance(loop, ast.For)
+                        and isinstance(loop.target, ast.Tuple)
+                        and name in ("enumerate", "zip")
+                    ):
+                        rows = loop.target.elts[1 if name == "enumerate" else call.args.index(node)]
+                        return self.bind(out, [rows], kind, rank and rank - 1)
+                    kind = self.enter(out, call, node, kind)
+                    parent, rank = call, 1 if ast.unparse(call).endswith((".ravel()", ".reshape(-1)")) else rank
+                case ast.BinOp() | ast.UnaryOp() | ast.Compare():
+                    if isinstance(parent, ast.Compare) and isinstance(parent.ops[0], (ast.Is, ast.IsNot)):
+                        return Kind.BLIND
+                    kind = Kind.OWN
+                case ast.If() | ast.While() | ast.Assert() | ast.FormattedValue():
+                    return Kind.BLIND
+                case ast.Tuple(elts=items) if any(self.paired(parent)):
+                    return self.bind(out, [elts[items.index(node)] for elts in self.paired(parent)], kind, rank)
+                case ast.IfExp(test=test, body=body, orelse=orelse) if test is node or not (
+                    isinstance(body, ast.Constant) or isinstance(orelse, ast.Constant)
+                ):  # a choice of arrays is one
+                    if test is node:
+                        return Kind.BLIND
+                case ast.Tuple() | ast.List() | ast.Dict() | ast.Starred() | ast.BoolOp() | ast.IfExp():
+                    kind = max(kind, Kind.VIEW)
+                case ast.AugAssign(target=target):
+                    return write if target is node else Kind.BLIND if self.stored(target) else Kind.READ
+                case ast.Assign() | ast.AnnAssign() | ast.For():
+                    targets = parent.targets if isinstance(parent, ast.Assign) else [parent.target]
+                    return self.bind(out, targets, kind, rank and rank - isinstance(parent, ast.For))
+                case ast.comprehension(iter=rows) if rows is not node or (kind is Kind.SLICE and rank == 1):
+                    return Kind.BLIND
+                case ast.Return() | ast.Lambda() | ast.Expr():
+                    return Kind.READ
+                case _:
+                    return Kind.READ if kind is Kind.OWN else Kind.RUN
+            if kind > Kind.OWN:
+                return kind
+            assert isinstance(parent, ast.expr)
+            node = parent
+        return Kind.BLIND
 
-def follow_alias(func: ast.FunctionDef, name: str, alias: str, bound: Use, seen: frozenset[str]) -> None:
-    """Keep the order of ``alias``, bound by ``bound`` to a view of the written array ``name``."""
-    if alias in seen or bound.rank == 1:
-        return
-    for use in uses_of(func, alias, bound.rank):
-        if use.rank == 1 and use.buffer is None:
-            continue
-        unknown = bound.reordered or use.rank is None
-        if (
-            use.buffer is not None
-            or use.memory is not None
-            or (unknown and use.visible)
-            or (use.flat is not None and (use.writes or use.names))
+    def paired(self, values: ast.Tuple) -> list[list[ast.expr]]:
+        """The names each target of ``a, b = values`` gives the values, if ``values`` is so assigned."""
+        stmt = self.parents[values]
+        targets = stmt.targets if isinstance(stmt, ast.Assign) else []
+        found = [t.elts for t in targets if isinstance(t, ast.Tuple) and len(t.elts) == len(values.elts)]
+        starred = any(isinstance(e, ast.Starred) for elts in [values.elts, *found] for e in elts)
+        return found if len(found) == len(targets) and not starred else []
+
+    def bind(self, out: Use, targets: Sequence[ast.expr], kind: Kind, rank: int | None) -> Kind:
+        """An expression of the array assigned to ``targets``, each of ``rank`` dimensions if it is a slice."""
+        kept = [target for target in targets if not self.stored(target)]
+        if not kept or (kind is Kind.SLICE and rank == 0):
+            return Kind.BLIND
+        if kind is not Kind.OWN and all(
+            ast.unparse(t).startswith(("relayout_flat_", "relayout_packed_")) for t in kept
         ):
+            return Kind.BLIND  # the copy of a pass
+        for target in kept:
+            if (
+                not isinstance(target, ast.Name) and kind is not Kind.OWN
+            ):  # an object the pass does not follow may hold the array
+                kind = max(kind, Kind.VIEW if isinstance(target, (ast.Tuple, ast.List)) else Kind.FLAT)
+            out.names |= dict.fromkeys(names_in(target))
+        if kind is Kind.SLICE:
+            out.names = dict.fromkeys(out.names, rank)
+        return kind
+
+    def enter(self, out: Use, call: ast.Call, node: ast.expr, kind: Kind) -> Kind:
+        """What ``call`` makes of its operand ``node``, an expression of kind ``kind``."""
+        name, numpy = called(call)
+        slot = call.args.index(node) if node in call.args else 0
+        alone = len(call.args) == int(numpy) and not call.keywords
+        if name in MPI_BUFFERS or name in MPI_UNPACKED:
+            send, receive = buffer_role(call, node)
+            first = node.elts[0] if isinstance(node, (ast.List, ast.Tuple)) else node
+            packed = name in MPI_BUFFERS and first is out.cells and out.node.id == self.name
+            if not packed and (name in MPI_BLOCKING or not receive):
+                return Kind.RUN if receive else Kind.READ
+            if self.permuted and not packed:
+                raise LayoutError(
+                    f"{where(out.stmt)}: {name} uses {ast.unparse(node)} after it returns, and the layout reorders the "
+                    f"cells of {self.name!r}; pass {self.name!r} or one subscript of it alone to a call that waits"
+                )
+            return Kind.WRITE if receive else Kind.BLIND
+        if not numpy and not (isinstance(call.func, ast.Attribute) and call.func.value is node):
+            made = Kind.OWN if name in FOLDS else Kind.VIEW if name in READERS else Kind.RUN
+            made = Kind.READ if made is Kind.RUN and kind is Kind.OWN else made
+            return Kind.BLIND if name in SCALARS else max(kind, made)
+        if name in ORDERLESS and alone:
+            return Kind.BLIND
+        function = np.__dict__.get(name)
+        operands = function.nin if isinstance(function, np.ufunc) else 9 if name in ("einsum", "where") else 2
+        given = {k.arg for k in call.keywords}
+        written = slot >= operands or any(k.arg == "out" and k.value is node for k in call.keywords)
+        if isinstance(function, np.ufunc) and "out" in given and isinstance(self.parents[call], ast.Expr):
+            return Kind.BLIND if not written else Kind.WRITE if kind <= Kind.VIEW else Kind.RUN
+        if any(
+            isinstance(n, ast.Constant) and n.value in ("K", "A")
+            for n in [*call.args, *(k.value for k in call.keywords)]
+        ):
+            return Kind.READ
+        if written or name in WRITERS or given & {"copy", "op_flags", "out"}:
+            return Kind.RUN
+        if name in ("asanyarray", "asarray") and alone:
+            return kind
+        if name in VIEW_MAKERS:
+            return max(kind, Kind.FLAT if name in ("ascontiguousarray", "ravel", "require", "reshape") else Kind.VIEW)
+        return max(kind, Kind.OWN if name in FRESH or isinstance(function, np.ufunc) else Kind.CALL)
+
+    def later(self, use: Use) -> bool:
+        """Whether the array may be written, also through the names ``use`` binds, while these are in use."""
+        first, at = self.at[use.round], self.at[use.stmt]
+        if not any(first <= self.at[u.stmt] <= at for u in self.uses if u.node.id in use.names):
+            first = at + (use.kind is Kind.RUN)  # else the next round of the loop reads what this one bound
+        return any(self.at[u.stmt] >= first for u in self.uses if u.kind >= Kind.WRITE)
+
+
+def keep_order(func: ast.FunctionDef, name: str, target: str, order: Sequence[int]) -> None:
+    """Give every use of ``name`` in ``func`` what it saw in the program (see the module docstring), before its accesses
+    move to ``target``. Dimension ``d`` of the array is axis ``order[d]`` of its buffer."""
+    augment_in_place(func, {name})
+    done: set[ast.AST] = set()
+    while True:
+        scan = Scan(func, name, target, order, done)
+        settled = (Kind.SLICE, Kind.BLIND, Kind.WRITE)
+        todo = [
+            u
+            for u in scan.uses
+            if u.kind not in settled and not (u.kind is Kind.VIEW and (scan.ranks[u.node.id] is None or scan.later(u)))
+        ]
+        if not todo:
+            return
+        # what a statement binds may settle the uses of the name, and a read beside a write has to see it
+        order_of = {Kind.RUN: 1, Kind.OWN: 2, Kind.READ: 2}
+        use = min(todo, key=lambda u: (scan.ranks[u.node.id] is None, order_of.get(u.kind, 0)))
+        alias, later = use.node.id, scan.later(use)
+        beside = [u for u in scan.uses if u.stmt is use.stmt and (u.node.id == alias or use.kind is Kind.RUN)]
+        if scan.ranks[alias] is None or (use.kind is Kind.RUN and {u.node.id for u in beside} != {alias}):
             raise LayoutError(
-                f"{where(use.stmt)}: {alias!r} is a view of {name!r}, whose layout reorders its cells; use {name!r} "
-                f"itself here"
+                f"{where(use.stmt)}: {alias!r} is a view of {name!r}, whose layout reorders its cells; use {name!r} itself "
+                f"here, and no other name for it"
             )
-        if use.visible:
-            row_major(func, use.cells, bound.transposed)
-        use.transposed ^= bound.transposed
-        use.reordered |= bound.reordered
-        for further in sorted(use.names):
-            follow_alias(func, name, further, use, seen | {alias})
+        if use.kind is Kind.FLAT and later:
+            raise LayoutError(
+                f"{where(use.stmt)}: {sorted(use.names)} is a flattened {name!r}, which the layout of {name!r} makes a "
+                f"copy, and one of them is written later; index {name!r} itself, or flatten np.array({name})"
+            )
+        if use.kind < Kind.RUN and not (use.kind is Kind.CALL and later):
+            copied = parse("np.ascontiguousarray()")
+            assert isinstance(copied, ast.Call)
+            replace_node(func, use.cells, copied)
+            copied.args = [use.cells]
+            done.add(copied)
+            continue
+        bound = {n.id for n in ast.walk(use.stmt) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+        holders = bound | (names_in(use.stmt) - {alias, "np", *scan.arrays})
+        returned = ast.unparse(use.stmt).startswith(("return", "relayout_value_"))
+        shares = (bound or foreign(use.stmt)) and not returned
+        kept = bool(shares) and (later or any(is_written(func, holder) for holder in holders))
+        run_on_copy(
+            func, use.stmt, [u.node for u in beside], back=any(u.kind >= Kind.WRITE for u in beside), unshared=kept
+        )
