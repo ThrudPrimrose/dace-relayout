@@ -56,6 +56,24 @@ def test_the_time_is_the_binding_term() -> None:
     assert nest_memory_time(CPU, 64.0, 1e6, 1.0) == pytest.approx(1e6 * CPU.L)
 
 
+@pytest.mark.extended
+def test_a_conditional_write_of_one_element_is_counted() -> None:
+    """A write that may be skipped names its element, so it needs no replay, unlike a dynamic range."""
+    counted = []
+    for dynamic, written in ((False, "A[i]"), (True, "A[i]"), (True, "A[0:N]")):
+        sdfg = dace.SDFG("conditional")
+        sdfg.add_array("A", [N], dace.float64)
+        state = sdfg.add_state()
+        out = {"o": dace.Memlet(written, dynamic=dynamic)}
+        _, entry, _ = state.add_mapped_tasklet("m", {"i": "0:N"}, {}, "o = 1.0", out, external_edges=True)
+        if written == "A[0:N]":
+            with pytest.raises(ValueError, match="data-dependent memlet"):
+                count_nest(state, entry, 64, 64)
+        else:
+            counted.append(count_nest(state, entry, 64, 64).bytes_moved({"N": 64}))
+    assert counted[0] == counted[1] > 0
+
+
 def test_replayed_blocks_bound_an_indirect_access() -> None:
     first, second = replayed_blocks(np.array([0, 1, 8, 9, 0, 1]), 8)
     assert first == pytest.approx(3 / 6)

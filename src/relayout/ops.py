@@ -25,7 +25,7 @@ import itertools
 import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Annotated, Any, ClassVar, Literal, NamedTuple, NoReturn, cast
+from typing import Annotated, Any, ClassVar, Literal, NamedTuple, NoReturn, Optional, cast
 
 from pydantic import AfterValidator, BeforeValidator, ConfigDict, Field, PlainSerializer, ValidationInfo
 from pydantic import WithJsonSchema
@@ -762,8 +762,12 @@ class ArrayState:
 
     @property
     def element_type(self) -> str | None:
-        """The element type's numpy name as the casts so far leave it; None when unknown."""
-        return self.element if self.precision is None else self.precision.element
+        """The element type's numpy name as the casts so far leave it; None when unknown. A cast names the type of a
+        complex array's parts (one no complex type holds, fp16, stands for itself)."""
+        if self.precision is None:
+            return self.element
+        part = self.precision.element
+        return COMPLEX_OF.get(part, part) if self.element in PART_OF else part
 
 
 class State:
@@ -1593,8 +1597,8 @@ class Requests:
             for spec in dataclasses.fields(op):  # type: ignore[arg-type]
                 if spec.type is ArrayName:
                     names.add(values[spec.name])
-                elif spec.type is ArrayNames:
-                    names.update(values[spec.name])
+                elif spec.type in (ArrayNames, Optional[ArraySelection]):
+                    names.update(values[spec.name] or ())
         return names
 
     def precisions(self) -> dict[str, Precision]:

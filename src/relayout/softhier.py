@@ -29,15 +29,8 @@ DEFAULT_BLOCK = 1024
 
 
 def block_cyclic(extents: Sequence[int], axis: int, block: int, nodes: int) -> placement.Placement:
-    """Build a per-dimension block-cyclic placement over ``nodes`` shares along ``axis``.
-
-    :param extents: Physical buffer extents, outermost first.
-    :param axis: Physical axis distributed across HBM nodes (all other axes stay local).
-    :param block: Block size in elements along ``axis``.
-    :param nodes: Number of HBM nodes.
-    :return: DaCe :class:`~dace.placement.Placement` descriptor.
-    :raises ValueError: If ``axis`` is out of bounds or ``block``/``nodes`` are non-positive.
-    """
+    """``axis`` of the physical buffer spread over ``nodes`` HBM nodes in blocks of ``block`` elements, every other
+    axis local."""
     if not 0 <= axis < len(extents):
         raise ValueError(f"axis {axis} is outside the {len(extents)} physical dimensions")
     if block < 1 or nodes < 1:
@@ -51,7 +44,7 @@ def node_lambda(axis: int, block: int, nodes: int, ndim: int) -> Callable[..., i
     if ndim == 1:
         return lambda i0: (i0 // block) % nodes
     if ndim == 2:
-        return lambda i0, i1: (i0 // block) % nodes if axis == 0 else (i1 // block) % nodes
+        return lambda i0, i1: ((i0, i1)[axis] // block) % nodes
     if ndim == 3:
         return lambda i0, i1, i2: ((i0, i1, i2)[axis] // block) % nodes
     if ndim == 4:
@@ -64,15 +57,7 @@ def node_lambda(axis: int, block: int, nodes: int, ndim: int) -> Callable[..., i
 
 
 def placement_for(index_map: IndexMap, axis: int, block: int = DEFAULT_BLOCK, nodes: int = 4) -> placement.Placement:
-    """Build a static block-cyclic SoftHier HBM placement for a laid-out array.
-
-    :param index_map: Physical :class:`~relayout.layout.IndexMap` with constant extents.
-    :param axis: Physical axis distributed across HBM nodes.
-    :param block: Block size in elements (defaults to :data:`DEFAULT_BLOCK`).
-    :param nodes: Number of HBM nodes.
-    :return: DaCe :class:`~dace.placement.Placement` descriptor.
-    :raises ValueError: If any physical extent in ``index_map`` is symbolic.
-    """
+    """The :func:`block_cyclic` placement of a laid-out array; a symbolic extent is refused."""
     extents: list[int] = []
     for extent in index_map.extents():
         try:

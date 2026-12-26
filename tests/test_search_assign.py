@@ -10,18 +10,19 @@ import random
 import dace
 import numpy as np
 import pytest
+from dace.sdfg.state import LoopRegion
 from tests.conftest import variant
 
 from relayout.passes.sdfg.prepare import prepare
 from relayout.search.assign import (
+    ArrayTrajectory,
     AssignmentCosts,
     apply_assignment,
-    brute_force_trajectories,
-    conflict_report,
     eval_costs,
     greedy_assignment,
     model_costs,
     per_array_dp,
+    trajectory_cost,
 )
 from relayout.search.cost import LogGP
 from relayout.search.layouts import IDENTITY, Layout, blockings, permutations
@@ -89,6 +90,15 @@ def random_costs(rng: random.Random, kernels: int, tags: int) -> AssignmentCosts
     )
 
 
+def cheapest_trajectory(costs: AssignmentCosts, kernels: int, changes: bool, locked: set[int]) -> ArrayTrajectory:
+    """The optimum of array X by enumerating every trajectory."""
+    tags = [layout.tag for layout in costs.layouts["X"]]
+    options = itertools.product(tags, repeat=kernels) if changes else [(tag,) * kernels for tag in tags]
+    allowed = [list(o) for o in options if all(o[k] == o[k - 1] for k in locked)]
+    found = [ArrayTrajectory("X", option, trajectory_cost(costs, "X", option)) for option in allowed]
+    return min(found, key=lambda trajectory: trajectory.cost)
+
+
 def test_the_dp_is_the_enumerations_optimum_and_greedy_no_better() -> None:
     rng = random.Random(0)
     for _ in range(200):
@@ -97,7 +107,7 @@ def test_the_dp_is_the_enumerations_optimum_and_greedy_no_better() -> None:
         locked = {k for k in range(1, kernels) if rng.random() < 0.3}
         for changes in (True, False):
             dp = per_array_dp(costs, kernels, changes, locked)["X"]
-            oracle = brute_force_trajectories(costs, kernels, changes, locked)["X"]
+            oracle = cheapest_trajectory(costs, kernels, changes, locked)
             assert dp.cost == pytest.approx(oracle.cost) and dp.tags == oracle.tags
         assert (
             greedy_assignment(costs, kernels, locked)["X"].cost
@@ -113,8 +123,12 @@ def test_the_model_prices_the_transposed_readers_layout_lower() -> None:
     assert costs.node_cost[("B", 0, IDENTITY)] < costs.node_cost[("B", 0, perm)]
     assert costs.node_cost[("B", 1, perm)] < costs.node_cost[("B", 1, IDENTITY)]
     assert costs.entry_needed == {"B": False} and costs.last_write == {"B": 0}
-    (row,) = conflict_report(costs, len(kernels))
-    assert row.conflicting and row.global_cost <= min(row.greedy_cost, row.single_cost)
+    greedy, chosen, single = (
+        greedy_assignment(costs, len(kernels))["B"],
+        per_array_dp(costs, len(kernels))["B"],
+        per_array_dp(costs, len(kernels), allow_changes=False)["B"],
+    )
+    assert len(set(greedy.tags)) > 1 and chosen.cost <= min(greedy.cost, single.cost)
 
 
 TRAJECTORIES = {
@@ -175,6 +189,51 @@ def test_a_loop_body_takes_one_layout() -> None:
     sdfg(A=a, B=b, N=8)
     np.testing.assert_allclose(b, want_b)
     np.testing.assert_allclose(a, want_a)
+
+
+@dace.program
+def maybe_overwritten(A: dace.float64[N, N], T: dace.int64) -> None:
+    for t in range(T):
+        for i, j in dace.map[0:N, 0:N]:
+            A[i, j] = t
+
+
+@pytest.mark.parametrize("trips", [0, 2])
+def test_a_loop_that_may_run_no_iteration_keeps_the_array(trips: int) -> None:
+    """Reproducer (never remove): the first kernel overwrites A, so A was not converted in, but its loop may run no
+    iteration and the conversion back then wrote uninitialized memory over A."""
+    sdfg = maybe_overwritten.to_sdfg(simplify=True)
+    variant(sdfg, f"trips_{trips}")
+    kernels = line_graph(sdfg)
+    costs = model_costs(sdfg, kernels, {"A": permutations("A", 2)}, {"N": 4, "T": trips}, CPU, cores=1)
+    assert costs.entry_needed == {"A": True}
+    applied = apply_assignment(sdfg, kernels, {"A": [perm("A")]})
+    assert len(applied.conversions) == 2
+    a = np.arange(16.0).reshape(4, 4).copy()
+    want = a.copy() if trips == 0 else np.full((4, 4), trips - 1.0)
+    sdfg(A=a, T=trips, N=4)
+    np.testing.assert_array_equal(a, want)
+
+
+def test_a_loop_condition_that_reads_the_array_is_refused() -> None:
+    """Reproducer (never remove): the body wrote the laid-out buffer while the loop condition kept reading A, so the
+    loop never ended."""
+    sdfg = dace.SDFG("doubled_until")
+    sdfg.add_symbol("N", dace.int64)
+    sdfg.add_array("A", [N, N], dace.float64)
+    loop = LoopRegion("until", "A[1, 2] < 100")
+    sdfg.add_node(loop, is_start_block=True)
+    loop.add_state(is_start_block=True).add_mapped_tasklet(
+        "double",
+        {"i": "0:N", "j": "0:N"},
+        {"a": dace.Memlet("A[i, j]")},
+        "o = a * 2",
+        {"o": dace.Memlet("A[i, j]")},
+        external_edges=True,
+    )
+    with pytest.raises(ValueError, match="a condition reads 'A'"):
+        apply_assignment(sdfg, line_graph(sdfg), {"A": [perm("A")]})
+    apply_assignment(sdfg, line_graph(sdfg), {"A": [ID]})
 
 
 def test_measured_costs_fill_the_table() -> None:

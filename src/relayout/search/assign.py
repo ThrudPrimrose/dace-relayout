@@ -5,9 +5,8 @@
 A trajectory gives an array a layout at every kernel. It costs the kernels' times in their layouts, a
 relayout at every change, a conversion in before the first kernel when the program's value is needed
 there, and one back after the last write (:func:`trajectory_cost`). :func:`per_array_dp` finds each
-array's cheapest trajectory exactly (Viterbi), :func:`brute_force_trajectories` checks it by
-enumeration, and :func:`greedy_assignment` is the per-kernel baseline. The costs come from the LogGP
-model (:func:`model_costs`) or from measurement (:func:`eval_costs`).
+array's cheapest trajectory exactly (Viterbi), and :func:`greedy_assignment` is the per-kernel baseline.
+The costs come from the LogGP model (:func:`model_costs`) or from measurement (:func:`eval_costs`).
 
 :func:`apply_assignment` carries a choice out: each run of kernels in one layout works on a buffer in
 that layout, converted from the previous one at the boundary (before a loop, never inside it), and the
@@ -22,7 +21,7 @@ from dace import symbolic
 from dace.sdfg import propagation
 
 from relayout.passes.sdfg.canonicalize_schedule import canonicalize_schedule
-from relayout.passes.sdfg.common import CONVERSION, array_desc, covers, laid_out_descriptor
+from relayout.passes.sdfg.common import CONVERSION, array_desc, control_flow_reads, covers, laid_out_descriptor
 from relayout.passes.sdfg.placement import Laid
 from relayout.passes.sdfg.rewrite_accesses import rewrite_accesses, transfer
 from relayout.layout import IndexMap
@@ -36,10 +35,7 @@ __all__ = [
     "AppliedAssignment",
     "ArrayTrajectory",
     "AssignmentCosts",
-    "ConflictRow",
     "apply_assignment",
-    "brute_force_trajectories",
-    "conflict_report",
     "eval_costs",
     "greedy_assignment",
     "model_costs",
@@ -89,17 +85,9 @@ class ArrayTrajectory:
 
 
 def trajectory_cost(costs: AssignmentCosts, array: str, tags: list[str]) -> float:
-    """Compute the total cost of an array's layout trajectory across kernels.
-
-    Sums per-kernel costs, inter-kernel relayout costs, entry conversion (when the first kernel
-    reads the input and ``tags[0]`` is not the identity), and exit restoration after the last
-    write (charged once if restored by a subsequent change to the identity).
-
-    :param costs: Per-kernel and relayout cost tables.
-    :param array: Array name.
-    :param tags: Layout tag chosen at each kernel.
-    :return: Total trajectory cost in seconds.
-    """
+    """The kernels' times in the layouts ``tags``, a relayout at every change, a conversion in when the first
+    kernel reads the input, and one back after the last write, charged once when a later change to the identity
+    restores the array anyway."""
     identity = costs.layouts[array][0].tag
     last = costs.last_write.get(array)
     total = sum(costs.node_cost[(array, k, tag)] for k, tag in enumerate(tags))
@@ -129,16 +117,8 @@ def node_cost(costs: AssignmentCosts, array: str, tags: list[str], k: int, j: in
 def per_array_dp(
     costs: AssignmentCosts, kernels: int, allow_changes: bool = True, locked: set[int] | None = None
 ) -> dict[str, ArrayTrajectory]:
-    """Compute each array's globally optimal layout trajectory by dynamic programming.
-
-    Ties are broken in favor of the earliest enumerated layout.
-
-    :param costs: Per-kernel and relayout cost tables.
-    :param kernels: Number of kernels in the program.
-    :param allow_changes: If ``False``, each array keeps a single layout across all kernels.
-    :param locked: Kernel indices that must retain the preceding kernel's layout (e.g. loop bodies).
-    :return: Mapping from array name to its optimal :class:`ArrayTrajectory`.
-    """
+    """Each array's cheapest trajectory; a tie goes to the layout enumerated first. Without ``allow_changes`` an
+    array keeps one layout, and a kernel in ``locked`` keeps the one of the kernel before it."""
     locked = locked or set()
     costs.check(kernels)
     solution = {}
@@ -169,40 +149,10 @@ def per_array_dp(
     return solution
 
 
-def brute_force_trajectories(
-    costs: AssignmentCosts, kernels: int, allow_changes: bool = True, locked: set[int] | None = None, cap: int = 10**6
-) -> dict[str, ArrayTrajectory]:
-    """:func:`per_array_dp` by enumerating every trajectory (at most ``cap`` per array)."""
-    locked = locked or set()
-    costs.check(kernels)
-    solution = {}
-    for array, layouts in costs.layouts.items():
-        tags = [layout.tag for layout in layouts]
-        if allow_changes and len(tags) ** kernels > cap:
-            raise ValueError(f"{array!r}: {len(tags) ** kernels} trajectories exceed the cap {cap}")
-        options = itertools.product(tags, repeat=kernels) if allow_changes else ((t,) * kernels for t in tags)
-        found: ArrayTrajectory | None = None
-        for option in options:
-            if any(option[k] != option[k - 1] for k in locked):
-                continue
-            cost = trajectory_cost(costs, array, list(option))
-            if found is None or cost < found.cost:
-                found = ArrayTrajectory(array, list(option), cost)
-        assert found is not None
-        solution[array] = found
-    return solution
-
-
 def greedy_assignment(
     costs: AssignmentCosts, kernels: int, locked: set[int] | None = None
 ) -> dict[str, ArrayTrajectory]:
-    """Assign each kernel (or locked loop run) its locally cheapest layout.
-
-    :param costs: Per-kernel and relayout cost tables.
-    :param kernels: Number of kernels in the program.
-    :param locked: Kernel indices locked to the preceding kernel's layout.
-    :return: Mapping from array name to its greedy :class:`ArrayTrajectory`.
-    """
+    """Each kernel, or ``locked`` run of kernels, in its own cheapest layout."""
     locked = locked or set()
     costs.check(kernels)
     runs: list[list[int]] = []
@@ -222,47 +172,17 @@ def greedy_assignment(
     return solution
 
 
-@dataclass(frozen=True, slots=True)
-class ConflictRow:
-    """An array's per-kernel preferences, its chosen trajectory, and the greedy, global and one-layout
-    costs; ``untrusted`` when a chosen cost was measured contended."""
-
-    array: str
-    preferred: list[str]
-    chosen: list[str]
-    greedy_cost: float
-    global_cost: float
-    single_cost: float
-    untrusted: bool
-
-    @property
-    def conflicting(self) -> bool:
-        return len(set(self.preferred)) > 1
-
-
-def conflict_report(costs: AssignmentCosts, kernels: int, locked: set[int] | None = None) -> list[ConflictRow]:
-    greedy = greedy_assignment(costs, kernels, locked)
-    chosen = per_array_dp(costs, kernels, True, locked)
-    single = per_array_dp(costs, kernels, False, locked)
-    return [
-        ConflictRow(
-            array,
-            greedy[array].tags,
-            chosen[array].tags,
-            greedy[array].cost,
-            chosen[array].cost,
-            single[array].cost,
-            any((array, k, t) in costs.untrusted for k, t in enumerate(chosen[array].tags)),
-        )
-        for array in sorted(costs.layouts)
-    ]
-
-
 def reads(state: dace.SDFGState, array: str) -> bool:
     """Whether ``state`` reads ``array``: an access node it leaves, or a reduction onto it."""
     return any(n.data == array and state.out_degree(n) > 0 for n in state.data_nodes()) or any(
         e.data.data == array and e.data.wcr is not None for e in state.edges()
     )
+
+
+def needs_value(kernel: Kernel, array: str) -> bool:
+    """Whether what ``array`` held before ``kernel`` can still be read after it starts. A loop may run no iteration
+    and then writes nothing."""
+    return kernel.loop is not None or reads(kernel.state, array) or not covers(kernel.state, array)
 
 
 def liveness(kernels: list[Kernel], arrays: list[str]) -> tuple[dict[str, bool], dict[str, int]]:
@@ -271,8 +191,7 @@ def liveness(kernels: list[Kernel], arrays: list[str]) -> tuple[dict[str, bool],
     for array in arrays:
         touching = [k for k in kernels if k.touches(array)]
         if touching:
-            first = touching[0].state
-            entry[array] = reads(first, array) or not covers(first, array)
+            entry[array] = needs_value(touching[0], array)
         writes = [k.index for k in kernels if k.writes(array)]
         if writes:
             last[array] = max(writes)
@@ -313,19 +232,8 @@ def model_costs(
     p: LogGP,
     cores: int | None = None,
 ) -> AssignmentCosts:
-    """Estimate per-kernel and relayout costs using the LogGP memory model.
-
-    Extracts each kernel nest, applies each candidate layout in place, and counts memory traffic.
-
-    :param sdfg: Program SDFG.
-    :param kernels: Ordered list of extracted kernels.
-    :param layouts: Candidate layouts per array (identity first).
-    :param symbols: Concrete values for SDFG shape symbols.
-    :param p: Target memory-level :class:`~relayout.search.cost.LogGP` parameters.
-    :param cores: Concurrency cap for parallel nests (pass GPU compute units on device so latency
-        does not vanish).
-    :return: Populated :class:`AssignmentCosts`.
-    """
+    """The costs by the LogGP memory model ``p``. ``cores`` caps the concurrency of a parallel nest: pass a GPU's
+    compute units, or latency vanishes."""
     node_cost: dict[NodeKey, float] = {}
     for kernel in kernels:
         for array, options in layouts.items():
@@ -358,22 +266,8 @@ def eval_costs(
     seed: int = 0,
     location: Location = Location.HOST,
 ) -> AssignmentCosts:
-    """Measure per-kernel costs by compiling and timing each candidate layout.
-
-    Relayout transition costs remain modelled by ``p``. Contended timings are marked untrusted.
-
-    :param sdfg: Program SDFG.
-    :param kernels: Ordered list of extracted kernels.
-    :param layouts: Candidate layouts per array (identity first).
-    :param symbols: Concrete values for SDFG shape symbols.
-    :param p: Target :class:`~relayout.search.cost.LogGP` parameters for relayout costs.
-    :param reps: Timed repetitions per candidate.
-    :param warmup: Untimed warmup runs per candidate.
-    :param seed: RNG seed for synthetic input buffers.
-    :param location: Execution target (host or device).
-    :return: Populated :class:`AssignmentCosts`.
-    :raises RuntimeError: If any candidate fails validation or timing.
-    """
+    """Each kernel measured in each layout, a contended time marked untrusted; relayouts stay modelled by ``p``.
+    Raises when a candidate fails to run or to compute the program's result."""
     node_cost: dict[NodeKey, float] = {}
     untrusted: set[NodeKey] = set()
     for kernel in kernels:
@@ -416,26 +310,18 @@ def segments(trajectory: list[Layout]) -> list[tuple[int, int, Layout]]:
 
 
 def apply_assignment(sdfg: dace.SDFG, kernels: list[Kernel], assignment: dict[str, list[Layout]]) -> AppliedAssignment:
-    """Apply a per-kernel layout assignment to ``sdfg`` in place.
-
-    Rewrites accesses per constant-layout segment, inserts conversion states at layout boundaries
-    outside loop bodies, and restores modified non-transient arrays after their last write.
-
-    :param sdfg: Target SDFG modified in place.
-    :param kernels: Ordered list of kernels matching ``assignment``.
-    :param assignment: Mapping from array name to one :class:`~relayout.search.layouts.Layout` per kernel.
-    :return: :class:`AppliedAssignment` recording segment buffers and inserted conversion states.
-    :raises ValueError: If trajectory lengths mismatch, a layout changes inside a loop body, or a
-        non-identity layout is assigned to an array read on an interstate edge.
-    """
+    """Carry ``assignment`` (one layout per kernel for each array) out on ``sdfg``, in place. Refused: a layout
+    change inside a loop body, and a layout of an array that an interstate edge or a condition reads."""
+    control_flow = control_flow_reads(sdfg)
     for array, trajectory in assignment.items():
         if len(trajectory) != len(kernels):
             raise ValueError(f"apply_assignment: {array!r} has {len(trajectory)} layouts for {len(kernels)} kernels")
         if any(len({trajectory[k] for k in range(s, e)}) > 1 for s, e in loop_spans(kernels)):
             raise ValueError(f"apply_assignment: {array!r} changes layout inside a loop body (lock its transitions)")
-        interstate = [e for e in sdfg.all_interstate_edges() if array in e.data.read_symbols()]
-        if interstate and any(not layout.is_identity for layout in trajectory):
-            raise ValueError(f"apply_assignment: an interstate edge reads {array!r}; lay it out with relayout_array")
+        if array in control_flow and any(not layout.is_identity for layout in trajectory):
+            raise ValueError(
+                f"apply_assignment: an interstate edge or a condition reads {array!r}; lay it out with relayout_array"
+            )
     plans = [plan(sdfg, kernels, array, assignment[array]) for array in sorted(assignment)]
     for array_plan in plans:
         for holder, index_map, states in array_plan.rewrites:
@@ -512,8 +398,7 @@ def plan(sdfg: dace.SDFG, kernels: list[Kernel], array: str, trajectory: list[La
             holder = array if layout.is_identity else f"{array}_{layout.tag}"
             if holder not in sdfg.arrays:
                 sdfg.add_datadesc(holder, laid_out_descriptor(desc, index_map, transient=True))
-            first = touching[0].state
-            if reads(first, array) or not covers(first, array):
+            if needs_value(touching[0], array):
                 source, source_map = list(current.items())[-1]
                 conversions.append(Conversion(start, source, source_map, holder, index_map, shape))
         holders.append(holder)
