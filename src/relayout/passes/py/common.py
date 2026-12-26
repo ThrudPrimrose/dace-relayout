@@ -37,6 +37,7 @@ __all__ = [
     "named_subscripts",
     "keyword_role",
     "locate",
+    "refuse_view",
     "laid_name",
     "names_in",
     "parse",
@@ -457,6 +458,8 @@ class Uses(ast.NodeVisitor):
             return any(self.aliases(v) for v in value.values)
         if isinstance(value, ast.NamedExpr):
             return self.aliases(value.value)
+        if isinstance(value, ast.Dict):
+            return any(self.aliases(v) for v in value.values)
         return False
 
     @staticmethod
@@ -479,6 +482,47 @@ def is_written(func: ast.FunctionDef, name: str, rank: int | None = None) -> boo
     uses = Uses(name, rank)
     uses.visit(func)
     return uses.written
+
+
+#: numpy functions and array methods whose result may share the cells of their argument.
+VIEW_MAKERS = frozenset(
+    {
+        "asanyarray",
+        "asarray",
+        "ascontiguousarray",
+        "atleast_1d",
+        "atleast_2d",
+        "broadcast_to",
+        "diagonal",
+        "expand_dims",
+        "flip",
+        "moveaxis",
+        "ravel",
+        "reshape",
+        "rot90",
+        "squeeze",
+        "swapaxes",
+        "transpose",
+        "view",
+    }
+)
+
+
+def refuse_view(stmt: ast.Assign, name: str) -> None:
+    """Refuse to rewrite the local ``name`` when its definition ``stmt`` may share the cells of another array: the
+    rewritten local has cells of its own, so a later write to one would miss the other."""
+    value = stmt.value
+    if isinstance(value, ast.Call):
+        shares = isinstance(value.func, ast.Attribute) and value.func.attr in VIEW_MAKERS
+    elif isinstance(value, ast.Attribute):
+        shares = value.attr not in METADATA
+    else:
+        shares = isinstance(value, (ast.Name, ast.Subscript))
+    if shares:
+        raise LayoutError(
+            f"{where(stmt)}: {name!r} is {ast.unparse(value)}, which may share its cells with another array; "
+            f"give it cells of its own (np.array(...)) to change its storage"
+        )
 
 
 def top_level(func: ast.FunctionDef) -> list[list[ast.stmt]]:

@@ -39,6 +39,7 @@ from relayout.passes.py.common import (
     keyword_role,
     locate,
     parse,
+    refuse_view,
     statement,
     where,
 )
@@ -346,6 +347,7 @@ def move_array(
     body, index = definition(func, name)
     stmt = body[index]
     assert isinstance(stmt, ast.Assign)
+    refuse_view(stmt, name)
     placeholder = ast.Pass()
     body[index] = placeholder  # the definition is rebuilt below; the rewrite must not see it
     rewrite_accesses(func, name, target, placement, shape, pending)

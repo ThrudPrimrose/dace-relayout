@@ -438,7 +438,11 @@ def raise_complex(code: str, real_outputs: Collection[str] = ()) -> str:
     ``real_outputs``). Otherwise ``code`` unchanged: the real form computes the same."""
     raising = Raising()
     outputs: list[tuple[str, ast.expr]] = []
-    for statement in ast.parse(code).body:
+    body = ast.parse(code).body
+    stored = [n.id for s in body for n in ast.walk(s) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)]
+    if len(set(stored)) != len(stored):  # a name assigned twice has no one definition to expand
+        return code
+    for statement in body:
         if not (
             isinstance(statement, ast.Assign)
             and len(statement.targets) == 1
@@ -448,7 +452,10 @@ def raise_complex(code: str, real_outputs: Collection[str] = ()) -> str:
         target, value = statement.targets[0].id, statement.value
         call = call_name(value)
         arguments = value.args if isinstance(value, ast.Call) else []
+        # A part of a value the tasklet computes itself stays: the raised code keeps no local to name
         if call in ("real", "imag") and len(arguments) == 1 and isinstance(arguments[0], ast.Name):
+            if arguments[0].id in stored:
+                return code
             raising.parts[target] = Part(arguments[0].id, 0 if call == "real" else 1)
         elif isinstance(value, ast.Call) and call in BUILDERS and len(arguments) == 2:
             re, im = (raising.tree(a) for a in arguments)
@@ -462,5 +469,5 @@ def raise_complex(code: str, real_outputs: Collection[str] = ()) -> str:
             raising.locals[target] = raising.tree(value)
     if not any(call_name(value) in BUILDERS for _, value in outputs):
         return code
-    body: list[ast.stmt] = [ast.Assign([ast.Name(target, ast.Store())], value, lineno=0) for target, value in outputs]
-    return ast.unparse(ast.fix_missing_locations(ast.Module(body, type_ignores=[])))
+    raised: list[ast.stmt] = [ast.Assign([ast.Name(target, ast.Store())], value, lineno=0) for target, value in outputs]
+    return ast.unparse(ast.fix_missing_locations(ast.Module(raised, type_ignores=[])))

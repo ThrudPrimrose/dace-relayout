@@ -11,7 +11,7 @@ from dataclasses import dataclass
 
 import dace
 from dace import nodes, subsets, symbolic
-from dace.libraries.comm.nodes import Irecv, Wait, Waitall
+from dace.libraries.comm.nodes import Bcast, Irecv, Wait, Waitall
 from dace.libraries.comm.nodes.node import CommNode
 from dace.libraries.standard.nodes.copy import CopyLibraryNode
 from dace.sdfg.graph import MultiConnectorEdge
@@ -84,8 +84,9 @@ def pack_mpi_buffers(buffers: Sequence[MpiBuffer]) -> None:
             for b in group:  # the whole run of the buffer, dead cells included: both ends hold the same cells
                 b.edge.data = dace.Memlet(data=b.laid, subset=run_subset(b.logical, layout))
             continue
+        packed: str | None = None
         for b in group:
-            packed_transfer(b.sdfg, b.state, b.edge, b.laid, b.placement, b.logical)
+            packed = packed_transfer(b.sdfg, b.state, b.edge, b.laid, b.placement, b.logical, packed)
 
 
 def wait_state(sdfg: dace.SDFG, state: SDFGState, node: nodes.LibraryNode) -> SDFGState:
@@ -107,26 +108,35 @@ def packed_transfer(
     laid: str,
     placement: Placement,
     logical: subsets.Subset,
-) -> None:
+    shared: str | None = None,
+) -> str | None:
     """An MPI buffer of a laid-out array (the logical box ``logical``) moved through a contiguous transient in
     logical order: packed from the laid-out cells before a send, unpacked into them after a receive (at the
     wait of an ``Irecv``). The wire order is the logical one, as the program had it before the layout. Where
     the box's cells are a strided box of the buffer in logical order (:func:`copyable`) a copy node moves
-    them, else a map over the box."""
+    them, else a map over the box. A ``Bcast`` works in place, so both its buffers are one transient: the returned
+    name, which the call for its other buffer passes as ``shared``."""
     box = as_range(logical)
     sizes, first = box.size(), box.min_element()
     desc = sdfg.arrays[laid]
-    packed, _ = sdfg.add_transient(
-        f"packed_{laid}",
-        sizes,
-        desc.dtype,
-        desc.storage,
-        lifetime=dace.dtypes.AllocationLifetime.SDFG,
-        find_new_name=True,
-    )
+    if shared is None:
+        packed, _ = sdfg.add_transient(
+            f"packed_{laid}",
+            sizes,
+            desc.dtype,
+            desc.storage,
+            lifetime=dace.dtypes.AllocationLifetime.SDFG,
+            find_new_name=True,
+        )
+    else:
+        packed = shared
+    sending = isinstance(edge.dst, nodes.LibraryNode)
+    in_place = packed if isinstance(edge.dst if sending else edge.src, Bcast) else None
     params = [f"__j{k}" for k in range(len(sizes))]
     ranges = {p: f"0:{size}" for p, size in zip(params, sizes, strict=True)}
-    position = placement.point([f"{low} + {p}" for low, p in zip(first, params, strict=True)])
+    position = placement.point(
+        [f"{low} + {p} * ({step})" for low, p, (_, _, step) in zip(first, params, box.ranges, strict=True)]
+    )
     by_copy = copyable(logical, placement)
     laid_memlet = dace.Memlet(data=laid, subset=placement.box(logical) if by_copy else ", ".join(position))
     packed_memlet = dace.Memlet(f"{packed}[{', '.join(params)}]")
@@ -157,7 +167,6 @@ def packed_transfer(
             external_edges=True,
         )
 
-    sending = isinstance(edge.dst, nodes.LibraryNode)
     state.remove_edge(edge)
     if sending:
         source = edge.src
@@ -166,7 +175,7 @@ def packed_transfer(
         packed_node = state.add_access(packed)
         move(state, f"pack_{packed}", True, source, packed_node)
         state.add_edge(packed_node, None, edge.dst, edge.dst_conn, whole)
-        return
+        return in_place
     packed_node = state.add_access(packed)
     state.add_edge(edge.src, edge.src_conn, packed_node, None, whole)
     if isinstance(edge.src, Irecv):
@@ -175,11 +184,12 @@ def packed_transfer(
         after = wait_state(sdfg, state, edge.src)
         target = after.parent_graph.add_state_after(after, f"unpack_{packed}")
         move(target, f"unpack_{packed}", False, target.add_access(laid), target.add_access(packed))
-        return
+        return in_place
     destination = edge.dst
     if isinstance(destination, nodes.AccessNode):
         destination.data = laid
     move(state, f"unpack_{packed}", False, destination, packed_node)
+    return in_place
 
 
 def copyable(logical: subsets.Subset, placement: Placement) -> bool:

@@ -2,6 +2,27 @@
 
 # Changelog
 
+## 0.7.0 (2026-12-26)
+
+- SDFG layouts no longer change results for copies between two access nodes, strided slices and views of views,
+  nested SDFGs inside nested SDFGs, arrays read by a condition or a loop, slices of zipped or unzipped arrays, and
+  programs that return early.
+- Python `keep_layout` refuses a call that takes a slice, a transpose or a reshape of a requested array, which got
+  the laid-out cells. A local that may view another array is refused, not copied. A write through an array held in a
+  dict now comes back.
+- The `zip_complex` pass refuses parts whose complex name is an array the program uses, which it overwrote. It keeps
+  real code that it wrongly turned into complex code where a name is assigned twice or a part of a local value is
+  taken.
+- SDFG `keep_layout` is honoured by `zip`, which ignored it. A request that splits an array a kept node takes is
+  refused.
+- An MPI broadcast of a laid-out or zipped array that needs packing reaches every rank. Only the root had the data.
+- `unzip_complex` splits `Bcast`, `Send` and `Recv`, which it refused. It refuses `Isend` and `Irecv` of a split array
+  by name, since the two parts cannot share a request.
+- `zip_complex` joins the two halves of a split `Bcast`, `Send` or `Recv` again and keeps the order of the exchanges.
+- A refused request names the array and says what to pass: a factor, part count, pad amount or grid extent that
+  names an array size, a `linear_shuffle` of a digit of unknown or other extent, and a mismatched `unblock` or
+  `unsplit`.
+
 ## 0.6.1 (2026-12-26)
 
 - `dace-relayout[dace-extended]` needs dace-extended 1.2.0 or newer.

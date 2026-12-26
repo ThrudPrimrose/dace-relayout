@@ -10,14 +10,10 @@ resolution-markers = [
 conflicts = [[
     { package = "dace-relayout", extra = "dace" },
     { package = "dace-relayout", extra = "dace-extended" },
+], [
+    { package = "dace-relayout", extra = "dace" },
+    { package = "dace-relayout", group = "fortran" },
 ]]
-
-[manifest]
-
-[[manifest.dependency-metadata]]
-name = "dace-fortran"
-version = "1.5.0"
-requires-dist = ["fparser", "nanobind", "networkx", "numpy"]
 
 [[package]]
 name = "alabaster"
@@ -372,17 +368,23 @@ wheels = [
 
 [[package]]
 name = "dace-fortran"
-version = "1.5.0"
+version = "2.0.0a8"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "fparser" },
     { name = "nanobind" },
     { name = "networkx" },
     { name = "numpy" },
+    { name = "ordered-set" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/df/b8/c79702eb71b529d34591a39db5202fdc50c816fae700449b2a78f1e14ad2/dace_fortran-1.5.0.tar.gz", hash = "sha256:6d79ae2152d34636c7c3f5ae46e91b3178485470f14de55c6c7ce4d2b48e1de5", size = 1028585, upload-time = "2026-12-13T09:04:11.59Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/9f/ec/cd91c85fd80f07f62658124303adb9a06a3964fdefb053f2a07e1ae84296/dace_fortran-2.0.0a8.tar.gz", hash = "sha256:b2e2f96ab85052fdd08e849a884bad21b62ff71cac559953d244b00f1991c6f6", size = 1075794, upload-time = "2026-12-26T12:36:17.843Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/76/e5/5c80c82902184c52644b82666fce94bb75df6d63efab5f4f4a4f65fa0bbb/dace_fortran-1.5.0-py3-none-any.whl", hash = "sha256:649c429c6e5c52f79ce8bb1a7b708281ccfe00fa992216e41db517c2242c3e85", size = 1092165, upload-time = "2026-12-13T09:04:09.869Z" },
+    { url = "https://files.pythonhosted.org/packages/00/c7/f0078b583673ce844d3f9fd7b2b5b455c15fd13844ad843f2f6461da0778/dace_fortran-2.0.0a8-py3-none-any.whl", hash = "sha256:dfc92ad4f8fe28561f5fb00de70698e9b86067a158301fa6c8f04b6a51200513", size = 1140892, upload-time = "2026-12-26T12:36:15.898Z" },
+]
+
+[package.optional-dependencies]
+dace-extended = [
+    { name = "dace-extended" },
 ]
 
 [[package]]
@@ -419,14 +421,13 @@ dev = [
     { name = "scipy" },
 ]
 docs = [
-    { name = "sphinx", version = "9.1.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended')" },
-    { name = "sphinx", version = "9.2.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended')" },
+    { name = "sphinx", version = "9.1.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended') or (extra == 'extra-13-dace-relayout-dace' and extra == 'group-13-dace-relayout-fortran')" },
+    { name = "sphinx", version = "9.2.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended') or (extra == 'extra-13-dace-relayout-dace' and extra == 'group-13-dace-relayout-fortran')" },
     { name = "sphinx-autodoc-typehints" },
     { name = "sphinx-rtd-theme" },
 ]
 fortran = [
-    { name = "dace-fortran" },
-    { name = "nanobind" },
+    { name = "dace-fortran", extra = ["dace-extended"], marker = "extra == 'extra-13-dace-relayout-dace-extended' or extra == 'group-13-dace-relayout-fortran' or extra != 'extra-13-dace-relayout-dace'" },
 ]
 
 [package.metadata]
@@ -457,10 +458,7 @@ docs = [
     { name = "sphinx-autodoc-typehints" },
     { name = "sphinx-rtd-theme" },
 ]
-fortran = [
-    { name = "dace-fortran" },
-    { name = "nanobind" },
-]
+fortran = [{ name = "dace-fortran", extras = ["dace-extended"], specifier = ">=2.0.0a8" }]
 
 [[package]]
 name = "dill"
@@ -897,7 +895,7 @@ version = "2.4.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "ast-serialize" },
-    { name = "librt", marker = "platform_python_implementation != 'PyPy' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended')" },
+    { name = "librt", marker = "platform_python_implementation != 'PyPy' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended') or (extra == 'extra-13-dace-relayout-dace' and extra == 'group-13-dace-relayout-fortran')" },
     { name = "mypy-extensions" },
     { name = "pathspec" },
     { name = "typing-extensions" },
@@ -1337,7 +1335,7 @@ name = "pytest"
 version = "9.2.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "colorama", marker = "sys_platform == 'win32' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended')" },
+    { name = "colorama", marker = "sys_platform == 'win32' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended') or (extra == 'extra-13-dace-relayout-dace' and extra == 'group-13-dace-relayout-fortran')" },
     { name = "iniconfig" },
     { name = "packaging" },
     { name = "pluggy" },
@@ -1621,23 +1619,23 @@ resolution-markers = [
     "python_full_version < '3.13'",
 ]
 dependencies = [
-    { name = "alabaster", marker = "python_full_version < '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended')" },
-    { name = "babel", marker = "python_full_version < '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended')" },
-    { name = "colorama", marker = "(python_full_version < '3.13' and sys_platform == 'win32') or (python_full_version >= '3.13' and extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended') or (sys_platform != 'win32' and extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended')" },
-    { name = "docutils", marker = "python_full_version < '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended')" },
-    { name = "imagesize", marker = "python_full_version < '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended')" },
-    { name = "jinja2", marker = "python_full_version < '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended')" },
-    { name = "packaging", marker = "python_full_version < '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended')" },
-    { name = "pygments", marker = "python_full_version < '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended')" },
-    { name = "requests", marker = "python_full_version < '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended')" },
-    { name = "roman-numerals", marker = "python_full_version < '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended')" },
-    { name = "snowballstemmer", marker = "python_full_version < '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended')" },
-    { name = "sphinxcontrib-applehelp", marker = "python_full_version < '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended')" },
-    { name = "sphinxcontrib-devhelp", marker = "python_full_version < '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended')" },
-    { name = "sphinxcontrib-htmlhelp", marker = "python_full_version < '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended')" },
-    { name = "sphinxcontrib-jsmath", marker = "python_full_version < '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended')" },
-    { name = "sphinxcontrib-qthelp", marker = "python_full_version < '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended')" },
-    { name = "sphinxcontrib-serializinghtml", marker = "python_full_version < '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended')" },
+    { name = "alabaster", marker = "python_full_version < '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended') or (extra == 'extra-13-dace-relayout-dace' and extra == 'group-13-dace-relayout-fortran')" },
+    { name = "babel", marker = "python_full_version < '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended') or (extra == 'extra-13-dace-relayout-dace' and extra == 'group-13-dace-relayout-fortran')" },
+    { name = "colorama", marker = "(python_full_version < '3.13' and sys_platform == 'win32') or (python_full_version >= '3.13' and extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended') or (python_full_version >= '3.13' and extra == 'extra-13-dace-relayout-dace' and extra == 'group-13-dace-relayout-fortran') or (sys_platform != 'win32' and extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended') or (sys_platform != 'win32' and extra == 'extra-13-dace-relayout-dace' and extra == 'group-13-dace-relayout-fortran')" },
+    { name = "docutils", marker = "python_full_version < '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended') or (extra == 'extra-13-dace-relayout-dace' and extra == 'group-13-dace-relayout-fortran')" },
+    { name = "imagesize", marker = "python_full_version < '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended') or (extra == 'extra-13-dace-relayout-dace' and extra == 'group-13-dace-relayout-fortran')" },
+    { name = "jinja2", marker = "python_full_version < '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended') or (extra == 'extra-13-dace-relayout-dace' and extra == 'group-13-dace-relayout-fortran')" },
+    { name = "packaging", marker = "python_full_version < '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended') or (extra == 'extra-13-dace-relayout-dace' and extra == 'group-13-dace-relayout-fortran')" },
+    { name = "pygments", marker = "python_full_version < '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended') or (extra == 'extra-13-dace-relayout-dace' and extra == 'group-13-dace-relayout-fortran')" },
+    { name = "requests", marker = "python_full_version < '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended') or (extra == 'extra-13-dace-relayout-dace' and extra == 'group-13-dace-relayout-fortran')" },
+    { name = "roman-numerals", marker = "python_full_version < '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended') or (extra == 'extra-13-dace-relayout-dace' and extra == 'group-13-dace-relayout-fortran')" },
+    { name = "snowballstemmer", marker = "python_full_version < '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended') or (extra == 'extra-13-dace-relayout-dace' and extra == 'group-13-dace-relayout-fortran')" },
+    { name = "sphinxcontrib-applehelp", marker = "python_full_version < '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended') or (extra == 'extra-13-dace-relayout-dace' and extra == 'group-13-dace-relayout-fortran')" },
+    { name = "sphinxcontrib-devhelp", marker = "python_full_version < '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended') or (extra == 'extra-13-dace-relayout-dace' and extra == 'group-13-dace-relayout-fortran')" },
+    { name = "sphinxcontrib-htmlhelp", marker = "python_full_version < '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended') or (extra == 'extra-13-dace-relayout-dace' and extra == 'group-13-dace-relayout-fortran')" },
+    { name = "sphinxcontrib-jsmath", marker = "python_full_version < '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended') or (extra == 'extra-13-dace-relayout-dace' and extra == 'group-13-dace-relayout-fortran')" },
+    { name = "sphinxcontrib-qthelp", marker = "python_full_version < '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended') or (extra == 'extra-13-dace-relayout-dace' and extra == 'group-13-dace-relayout-fortran')" },
+    { name = "sphinxcontrib-serializinghtml", marker = "python_full_version < '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended') or (extra == 'extra-13-dace-relayout-dace' and extra == 'group-13-dace-relayout-fortran')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/fc/73/567727fc8c8d85bc3adc88a246e12937cfda8d565cf1d80e85bceaa61fe5/sphinx-9.1.1.tar.gz", hash = "sha256:48b627f02908f22c601b3ba9c7b17265b4f315dd05c8bc64cd4da41183f44fbc", size = 8725638, upload-time = "2026-10-20T00:41:13.96Z" }
 wheels = [
@@ -1654,23 +1652,23 @@ resolution-markers = [
     "python_full_version == '3.13.*'",
 ]
 dependencies = [
-    { name = "alabaster", marker = "python_full_version >= '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended')" },
-    { name = "babel", marker = "python_full_version >= '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended')" },
-    { name = "colorama", marker = "(python_full_version >= '3.13' and sys_platform == 'win32') or (python_full_version < '3.13' and extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended') or (sys_platform != 'win32' and extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended')" },
-    { name = "docutils", marker = "python_full_version >= '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended')" },
-    { name = "imagesize", marker = "python_full_version >= '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended')" },
-    { name = "jinja2", marker = "python_full_version >= '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended')" },
-    { name = "packaging", marker = "python_full_version >= '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended')" },
-    { name = "pygments", marker = "python_full_version >= '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended')" },
-    { name = "requests", marker = "python_full_version >= '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended')" },
-    { name = "roman-numerals", marker = "python_full_version >= '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended')" },
-    { name = "snowballstemmer", marker = "python_full_version >= '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended')" },
-    { name = "sphinxcontrib-applehelp", marker = "python_full_version >= '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended')" },
-    { name = "sphinxcontrib-devhelp", marker = "python_full_version >= '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended')" },
-    { name = "sphinxcontrib-htmlhelp", marker = "python_full_version >= '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended')" },
-    { name = "sphinxcontrib-jsmath", marker = "python_full_version >= '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended')" },
-    { name = "sphinxcontrib-qthelp", marker = "python_full_version >= '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended')" },
-    { name = "sphinxcontrib-serializinghtml", marker = "python_full_version >= '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended')" },
+    { name = "alabaster", marker = "python_full_version >= '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended') or (extra == 'extra-13-dace-relayout-dace' and extra == 'group-13-dace-relayout-fortran')" },
+    { name = "babel", marker = "python_full_version >= '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended') or (extra == 'extra-13-dace-relayout-dace' and extra == 'group-13-dace-relayout-fortran')" },
+    { name = "colorama", marker = "(python_full_version >= '3.13' and sys_platform == 'win32') or (python_full_version < '3.13' and extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended') or (python_full_version < '3.13' and extra == 'extra-13-dace-relayout-dace' and extra == 'group-13-dace-relayout-fortran') or (sys_platform != 'win32' and extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended') or (sys_platform != 'win32' and extra == 'extra-13-dace-relayout-dace' and extra == 'group-13-dace-relayout-fortran')" },
+    { name = "docutils", marker = "python_full_version >= '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended') or (extra == 'extra-13-dace-relayout-dace' and extra == 'group-13-dace-relayout-fortran')" },
+    { name = "imagesize", marker = "python_full_version >= '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended') or (extra == 'extra-13-dace-relayout-dace' and extra == 'group-13-dace-relayout-fortran')" },
+    { name = "jinja2", marker = "python_full_version >= '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended') or (extra == 'extra-13-dace-relayout-dace' and extra == 'group-13-dace-relayout-fortran')" },
+    { name = "packaging", marker = "python_full_version >= '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended') or (extra == 'extra-13-dace-relayout-dace' and extra == 'group-13-dace-relayout-fortran')" },
+    { name = "pygments", marker = "python_full_version >= '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended') or (extra == 'extra-13-dace-relayout-dace' and extra == 'group-13-dace-relayout-fortran')" },
+    { name = "requests", marker = "python_full_version >= '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended') or (extra == 'extra-13-dace-relayout-dace' and extra == 'group-13-dace-relayout-fortran')" },
+    { name = "roman-numerals", marker = "python_full_version >= '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended') or (extra == 'extra-13-dace-relayout-dace' and extra == 'group-13-dace-relayout-fortran')" },
+    { name = "snowballstemmer", marker = "python_full_version >= '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended') or (extra == 'extra-13-dace-relayout-dace' and extra == 'group-13-dace-relayout-fortran')" },
+    { name = "sphinxcontrib-applehelp", marker = "python_full_version >= '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended') or (extra == 'extra-13-dace-relayout-dace' and extra == 'group-13-dace-relayout-fortran')" },
+    { name = "sphinxcontrib-devhelp", marker = "python_full_version >= '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended') or (extra == 'extra-13-dace-relayout-dace' and extra == 'group-13-dace-relayout-fortran')" },
+    { name = "sphinxcontrib-htmlhelp", marker = "python_full_version >= '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended') or (extra == 'extra-13-dace-relayout-dace' and extra == 'group-13-dace-relayout-fortran')" },
+    { name = "sphinxcontrib-jsmath", marker = "python_full_version >= '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended') or (extra == 'extra-13-dace-relayout-dace' and extra == 'group-13-dace-relayout-fortran')" },
+    { name = "sphinxcontrib-qthelp", marker = "python_full_version >= '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended') or (extra == 'extra-13-dace-relayout-dace' and extra == 'group-13-dace-relayout-fortran')" },
+    { name = "sphinxcontrib-serializinghtml", marker = "python_full_version >= '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended') or (extra == 'extra-13-dace-relayout-dace' and extra == 'group-13-dace-relayout-fortran')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/64/d4/413466f0be8b1cb0e3e43893a148b96d7462d0923d82b4166b21afc5f30c/sphinx-9.2.0.tar.gz", hash = "sha256:90470459f3cab15d9dfed146c71cf77694b0445df17b2e0e69059cb9f7fc9ee4", size = 8782438, upload-time = "2026-10-21T00:05:15.019Z" }
 wheels = [
@@ -1684,9 +1682,9 @@ source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "docutils" },
     { name = "pygments" },
-    { name = "sphinx", version = "9.1.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended')" },
-    { name = "sphinx", version = "9.2.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended')" },
-    { name = "typing-extensions", marker = "python_full_version < '3.15' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended')" },
+    { name = "sphinx", version = "9.1.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended') or (extra == 'extra-13-dace-relayout-dace' and extra == 'group-13-dace-relayout-fortran')" },
+    { name = "sphinx", version = "9.2.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended') or (extra == 'extra-13-dace-relayout-dace' and extra == 'group-13-dace-relayout-fortran')" },
+    { name = "typing-extensions", marker = "python_full_version < '3.15' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended') or (extra == 'extra-13-dace-relayout-dace' and extra == 'group-13-dace-relayout-fortran')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/18/3c/ae9dd00679801e9f9ebe3ee4b65aac699132fc6041bf9e59aa1ba9ca7ae4/sphinx_autodoc_typehints-3.17.12.tar.gz", hash = "sha256:453eb6a6b56918b1c7c6b13cafab5dd9293cbb9e93895859e068a29e48a85a04", size = 541178, upload-time = "2026-12-15T00:24:29.184Z" }
 wheels = [
@@ -1699,8 +1697,8 @@ version = "3.1.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "docutils" },
-    { name = "sphinx", version = "9.1.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended')" },
-    { name = "sphinx", version = "9.2.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended')" },
+    { name = "sphinx", version = "9.1.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended') or (extra == 'extra-13-dace-relayout-dace' and extra == 'group-13-dace-relayout-fortran')" },
+    { name = "sphinx", version = "9.2.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended') or (extra == 'extra-13-dace-relayout-dace' and extra == 'group-13-dace-relayout-fortran')" },
     { name = "sphinxcontrib-jquery" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/84/68/a1bfbf38c0f7bccc9b10bbf76b94606f64acb1552ae394f0b8285bfaea25/sphinx_rtd_theme-3.1.0.tar.gz", hash = "sha256:b44276f2c276e909239a4f6c955aa667aaafeb78597923b1c60babc76db78e4c", size = 7620915, upload-time = "2026-01-12T16:03:31.17Z" }
@@ -1740,8 +1738,8 @@ name = "sphinxcontrib-jquery"
 version = "4.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "sphinx", version = "9.1.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended')" },
-    { name = "sphinx", version = "9.2.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended')" },
+    { name = "sphinx", version = "9.1.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended') or (extra == 'extra-13-dace-relayout-dace' and extra == 'group-13-dace-relayout-fortran')" },
+    { name = "sphinx", version = "9.2.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.13' or (extra == 'extra-13-dace-relayout-dace' and extra == 'extra-13-dace-relayout-dace-extended') or (extra == 'extra-13-dace-relayout-dace' and extra == 'group-13-dace-relayout-fortran')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/de/f3/aa67467e051df70a6330fe7770894b3e4f09436dea6881ae0b4f3d87cad8/sphinxcontrib-jquery-4.1.tar.gz", hash = "sha256:1620739f04e36a2c779f1a131a2dfd49b2fd07351bf1968ced074365933abc7a", size = 122331, upload-time = "2023-03-14T15:01:01.944Z" }
 wheels = [

@@ -26,6 +26,7 @@ from relayout.passes.py.common import (
     is_written,
     kernel,
     locate,
+    refuse_view,
     statement,
     tuple_text,
     where,
@@ -142,6 +143,7 @@ def unzip_body(
     body, index = definition(func, name)
     stmt = body[index]
     assert isinstance(stmt, ast.Assign)
+    refuse_view(stmt, name)
     placeholder = ast.Pass()
     body[index] = placeholder
     func.body = [split.visit(s) for s in func.body]

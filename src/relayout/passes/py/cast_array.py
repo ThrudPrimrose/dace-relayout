@@ -21,6 +21,7 @@ from relayout.passes.py.common import (
     ensure_numpy,
     kernel,
     parse,
+    refuse_view,
     statement,
     tuple_text,
 )
@@ -77,6 +78,7 @@ def cast_array(
         body, index = definition(func, name)
         stmt = body[index]
         assert isinstance(stmt, ast.Assign)
+        refuse_view(stmt, name)
         alloc = allocation(stmt.value)
         if alloc is not None and isinstance(stmt.value, ast.Call):
             stmt.value.keywords = [k for k in stmt.value.keywords if k.arg != "dtype"]

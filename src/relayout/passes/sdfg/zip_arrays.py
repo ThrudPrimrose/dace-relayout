@@ -8,7 +8,7 @@ outer rank and a scalar member per source without one.
 """
 
 import copy
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 
 import dace
 from dace import data, nodes, subsets
@@ -21,7 +21,9 @@ from relayout.passes.sdfg.common import (
     LayoutError,
     array_desc,
     as_range,
+    control_flow_reads,
     copy_through_tasklets,
+    exit_states,
     fully_written,
     is_read,
     is_written,
@@ -31,6 +33,8 @@ from relayout.passes.sdfg.common import (
 )
 from relayout.passes.sdfg.placement import Field
 from relayout.passes.sdfg.rewrite_accesses import (
+    expand_direct_copies,
+    kept_uses,
     move_array,
     nested_uses,
 )
@@ -45,13 +49,21 @@ def zip_arrays(
     dim: int | None = None,
     *,
     outer_rank: int | None = None,
+    keep: Collection[str] = (),
 ) -> str:
     """Fuse ``sdfg``'s arrays ``fields`` (one shape, one element type) into the new transient ``into``,
     stacked along a new dimension at ``dim`` (None: last; ``into[..., k]`` is ``fields[k]``), the inverse of
     :func:`unzip_array`. Arguments keep their descriptors and are converted in and out (:func:`move_array`).
     With ``outer_rank``, the arrays instead become the members of one block record: a common outer shape
     of that rank, an array member per source with a nonempty shape suffix beyond it and a scalar member
-    per source without one, :func:`zip_struct`'s record path."""
+    per source without one, :func:`zip_struct`'s record path. The nested SDFGs and library nodes in ``keep``
+    keep the field's own array (:func:`~relayout.passes.sdfg.rewrite_accesses.bridge`); a struct or record zip
+    has no such boundary and refuses them."""
+    named = kept_uses(sdfg, fields, keep)
+    if named and (outer_rank is not None or len({sdfg.arrays[field].dtype for field in fields}) != 1):
+        raise LayoutError(
+            f"zip of {list(fields)} into a struct: keep_layout {named} touch a field; zip arrays of one type"
+        )
     if outer_rank is not None:
         return zip_struct(sdfg, fields, into, outer_rank=outer_rank)
     descs = [array_desc(sdfg, field) for field in fields]
@@ -71,7 +83,7 @@ def zip_arrays(
     zipped.set_shape(shape, strides=packed_strides(shape), total_size=product(shape))
     sdfg.add_datadesc(into, zipped, find_new_name=False)
     for k, field in enumerate(fields):
-        move_array(sdfg, field, into, Field(k, dim))
+        move_array(sdfg, field, into, Field(k, dim), keep=keep)
     propagation.propagate_memlets_sdfg(sdfg)
     return into
 
@@ -106,10 +118,11 @@ def zip_scalar_struct(sdfg: dace.SDFG, fields: Sequence[str], into: str) -> str:
     zipped.dtype, zipped.transient = struct, True
     shape = list(zipped.shape)
     zipped.set_shape(shape, strides=packed_strides(shape), total_size=product(shape))
-    for edge in sdfg.all_interstate_edges():
-        named = sorted(set(fields) & {str(s) for s in edge.data.read_symbols()})
-        if named:
-            raise LayoutError(f"zip of {list(fields)}: an interstate edge reads {named}; it would read a struct member")
+    named = sorted(set(fields) & control_flow_reads(sdfg))
+    if named:
+        raise LayoutError(
+            f"zip of {list(fields)}: an interstate edge or a condition reads {named}; it would read a struct member"
+        )
     for state in sdfg.states():
         written = sorted({n.data for n in state.data_nodes() if n.data in descs and state.in_degree(n) > 0})
         if len(written) > 1:
@@ -118,6 +131,7 @@ def zip_scalar_struct(sdfg: dace.SDFG, fields: Sequence[str], into: str) -> str:
     io = {field: (is_read(sdfg, field), is_written(sdfg, field), fully_written(sdfg, field)) for field in fields}
     for state in sdfg.states():
         for field in fields:
+            expand_direct_copies(state, field)
             copy_through_tasklets(state, field, lambda memlet: True)
             for node in [n for n in state.data_nodes() if n.data == field]:
                 member_access(state, node, into, field)
@@ -131,8 +145,8 @@ def zip_scalar_struct(sdfg: dace.SDFG, fields: Sequence[str], into: str) -> str:
         zip_in(sdfg.add_state_before(sdfg.start_block, f"zip_in_{into}"), inward, into, shape_text)
     for field in arguments:
         if io[field][1]:
-            sink = next(b for b in sdfg.nodes() if sdfg.out_degree(b) == 0)
-            zip_out(sdfg.add_state_after(sink, f"zip_out_{field}"), field, into, shape_text)
+            for end in exit_states(sdfg, f"zip_out_{field}"):
+                zip_out(end, field, into, shape_text)
     propagation.propagate_memlets_sdfg(sdfg)
     return into
 
@@ -260,6 +274,7 @@ def zip_record(sdfg: dace.SDFG, fields: Sequence[str], into: str, outer_rank: in
     io = {field: (is_read(sdfg, field), is_written(sdfg, field), fully_written(sdfg, field)) for field in fields}
     for state in sdfg.states():
         for field in fields:
+            expand_direct_copies(state, field)
             copy_through_tasklets(state, field, lambda memlet: True)
             for node in [n for n in state.data_nodes() if n.data == field]:
                 record_access(state, node, into, field, outer_rank)
@@ -274,10 +289,8 @@ def zip_record(sdfg: dace.SDFG, fields: Sequence[str], into: str, outer_rank: in
                 sdfg.add_state_before(sdfg.start_block, f"zip_in_{field}"), field, into, field, outer_text, inner, True
             )
         if is_out:
-            sink = next(b for b in sdfg.nodes() if sdfg.out_degree(b) == 0)
-            record_transfer(
-                sdfg.add_state_after(sink, f"zip_out_{field}"), field, into, field, outer_text, inner, False
-            )
+            for end in exit_states(sdfg, f"zip_out_{field}"):
+                record_transfer(end, field, into, field, outer_text, inner, False)
     propagation.propagate_memlets_sdfg(sdfg)
     return into
 
@@ -289,10 +302,11 @@ def check_record_uses(sdfg: dace.SDFG, fields: Sequence[str], outer_rank: int) -
     for field in fields:
         if any(True for _ in nested_uses(sdfg, field)):
             raise LayoutError(f"zip of {list(fields)}: {field!r} flows into a nested SDFG; inline it first")
-    for edge in sdfg.all_interstate_edges():
-        named = sorted(set(fields) & {str(s) for s in edge.data.read_symbols()})
-        if named:
-            raise LayoutError(f"zip of {list(fields)}: an interstate edge reads {named}; it would read a record member")
+    named = sorted(set(fields) & control_flow_reads(sdfg))
+    if named:
+        raise LayoutError(
+            f"zip of {list(fields)}: an interstate edge or a condition reads {named}; it would read a record member"
+        )
     for state in sdfg.states():
         chains: set[tuple[nodes.Node, ...]] = set()
         for field in fields:

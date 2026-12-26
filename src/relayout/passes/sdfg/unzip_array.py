@@ -15,10 +15,12 @@ from dace.properties import CodeBlock
 from dace.sdfg import propagation
 from dace.sdfg.graph import MultiConnectorEdge
 from dace.sdfg.state import LoopRegion, SDFGState
+from dace.sdfg.utils import get_view_edge
 from dace.transformation.dataflow.map_unroll import MapUnroll
 from dace.transformation.interstate.loop_unroll import LoopUnroll
 from dace.transformation.passes.analysis import loop_analysis
 
+from relayout.layout import IndexMap
 from relayout.passes.sdfg.common import (
     LayoutError,
     array_desc,
@@ -26,6 +28,7 @@ from relayout.passes.sdfg.common import (
     as_range,
     constant,
     copy_through_tasklets,
+    exit_states,
     expr,
     fully_written,
     is_read,
@@ -33,13 +36,18 @@ from relayout.passes.sdfg.common import (
     packed_strides,
     product,
     remove_path_edge,
+    rewrite_control_flow,
 )
 from relayout.passes.sdfg.placement import (
     Field,
+    Laid,
 )
 from relayout.passes.sdfg.rewrite_accesses import (
     conversion,
+    expand_direct_copies,
+    is_view,
     nested_uses,
+    restride_view,
 )
 
 __all__ = ["unzip_array"]
@@ -110,6 +118,8 @@ def unzip_array(sdfg: dace.SDFG, name: str, into: Sequence[str], dim: int | None
         )
     if any(True for _ in nested_uses(sdfg, name)):
         raise LayoutError(f"{name!r} flows into a nested SDFG; inline it before splitting the array")
+    for state in sdfg.states():
+        expand_direct_copies(state, name)
     unroll_over(sdfg, len(into))
     ranged = split_indices(sdfg, name, dim)
     if ranged:
@@ -125,9 +135,7 @@ def unzip_array(sdfg: dace.SDFG, name: str, into: Sequence[str], dim: int | None
         copy_through_tasklets(state, name, lambda memlet: constant(as_range(memlet.subset).ranges[dim][0]) is None)
         for node in [n for n in state.data_nodes() if n.data == name]:
             split_access(state, node, into, dim)
-    for edge in sdfg.all_interstate_edges():
-        assignments = edge.data.assignments
-        edge.data.assignments = {k: split_subscripts(v, name, into, dim) for k, v in assignments.items()}
+    rewrite_control_flow(sdfg, lambda text: split_subscripts(text, name, into, dim))
     if not desc.transient:
         shape = [str(extent) for k, extent in enumerate(desc.shape) if k != dim]
         written = any(is_written(sdfg, part) for part in into)
@@ -135,11 +143,10 @@ def unzip_array(sdfg: dace.SDFG, name: str, into: Sequence[str], dim: int | None
             start = sdfg.add_state_before(sdfg.start_block, f"unzip_in_{name}")
             for c, part in enumerate(into):
                 conversion(start, part, name, shape, Field(c, dim), inward=False)
-        sinks = [b for b in sdfg.nodes() if sdfg.out_degree(b) == 0]
         if written:
-            end = sdfg.add_state_after(sinks[0], f"unzip_out_{name}")
-            for c, part in enumerate(into):
-                conversion(end, part, name, shape, Field(c, dim), inward=True)
+            for end in exit_states(sdfg, f"unzip_out_{name}"):
+                for c, part in enumerate(into):
+                    conversion(end, part, name, shape, Field(c, dim), inward=True)
     else:
         sdfg.remove_data(name, validate=False)
     propagation.propagate_memlets_sdfg(sdfg)
@@ -177,6 +184,11 @@ def split_access(state: SDFGState, node: nodes.AccessNode, into: Sequence[str], 
             if position is None:
                 select_part(leaf, into, rest, index, rebuild)
                 continue
+            view = leaf.dst if state.memlet_path(leaf)[0].src is node else leaf.src
+            if is_view(state.sdfg, view) and get_view_edge(state, view) is leaf:
+                part = array_desc(state.sdfg, into[position])
+                logical = Laid(IndexMap.identity([str(extent) for extent in part.shape]))
+                restride_view(state.sdfg, view.data, rest, logical, part)
             if named:
                 memlet = dace.Memlet(data=into[position], subset=rest, wcr=leaf.data.wcr, dynamic=leaf.data.dynamic)
             else:
@@ -248,7 +260,7 @@ def split_subscripts(text: str, name: str, into: Sequence[str], dim: int) -> str
 
     if name not in text:
         return text
-    return ast.unparse(Replace().visit(ast.parse(text, mode="eval")))
+    return ast.unparse(Replace().visit(ast.parse(text)))
 
 
 def unzip_record(

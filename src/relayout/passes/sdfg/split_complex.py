@@ -232,19 +232,33 @@ def check_tasklet(state: SDFGState, node: nodes.Tasklet, parts: Collection[str],
         lower_complex(node.code.as_string, reads, writes)
 
 
+def moves_data(node: nodes.Node) -> bool:
+    """Whether ``node`` is an MPI exchange. DaCe's standard Reduce shares its name with the MPI node."""
+    return type(node).__name__ in MOVING_NODES and not issubclass(type(node), SumReduce)
+
+
 def check_library(state: SDFGState, node: Any, parts: Mapping[str, Sequence[str]]) -> None:
     """A library node is split when one node per part does its work, or when it is a product."""
     kind = type(node).__name__
     if kind in PRODUCT_NODES:
         product_of(state, node, {name: (pair[0], pair[-1]) for name, pair in parts.items()})
         return
-    summing = issubclass(type(node), SumReduce)  # DaCe's standard Reduce shares its name with the MPI node
-    moves = kind in MOVING_NODES and not summing
+    summing, moves = issubclass(type(node), SumReduce), moves_data(node)
     if not (moves or kind in PART_WISE_NODES or summing):
         raise LayoutError(
             f"split: library node {node.label!r} ({kind}) computes on complex values and has no split form"
         )
-    others = sorted({e.data.data for e in state.all_edges(node) if e.data.data and e.data.data not in parts})
+    if moves and any(e.src_conn == "_request" for e in state.out_edges(node)):
+        raise LayoutError(
+            f"split: MPI node {node.label!r} writes one request, which its two parts cannot share; "
+            "use a blocking exchange"
+        )
+    data_edges = [
+        e
+        for e in state.all_edges(node)
+        if not moves or str(e.dst_conn if e.dst is node else e.src_conn).endswith("buffer")
+    ]  # an MPI node's root, peer and tag are not moved
+    others = sorted({e.data.data for e in data_edges if e.data.data and e.data.data not in parts})
     if others:
         raise LayoutError(f"split: library node {node.label!r} also moves {others}; split them with it")
     if moves and kind in ("Allreduce", "Reduce") and node.op not in PART_WISE_REDUCTIONS:
@@ -315,6 +329,9 @@ def split_state(
             continue
         twins[node] = (node, copy.deepcopy(node))
         state.add_node(twins[node][1])
+        for edge in state.in_edges(node):
+            if edge.data.data is not None and edge.data.data not in parts:  # an MPI root, peer or tag
+                state.add_edge(edge.src, edge.src_conn, twins[node][1], edge.dst_conn, copy.deepcopy(edge.data))
         for k, twin in enumerate(twins[node]):
             part_properties(twin, k)
         entering[node] = leaving[node] = list(twins[node])
@@ -347,6 +364,8 @@ def split_state(
             for edge in [e for e in state.all_edges(node) if e.data.is_empty()]:
                 if edge in state.edges() and (edge.src in pair and edge.dst in pair):
                     state.remove_edge(edge)
+            if moves_data(node):  # every rank posts the parts' messages in one order
+                state.add_nedge(pair[0], pair[1], dace.Memlet())
     for node in old:
         state.remove_node(node)
     for node in [

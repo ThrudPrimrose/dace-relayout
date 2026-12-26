@@ -22,6 +22,7 @@ from relayout.ops import ArraySpec, Cast, DigitOperation, Requests, Unzip, Unzip
 from relayout.passes.py.canonicalize_schedule import canonicalize_schedule
 from relayout.passes.py.cast_array import cast_array, cast_element
 from relayout.passes.py.common import (
+    METADATA,
     Array,
     LayoutError,
     arguments,
@@ -37,7 +38,7 @@ from relayout.passes.py.common import (
 from relayout.passes.py.pack_mpi_buffers import MpiBuffer, pack_mpi_buffers
 from relayout.passes.py.placement import Laid
 from relayout.passes.py.relayout_array import relayout_array
-from relayout.passes.py.rewrite_accesses import transfer
+from relayout.passes.py.rewrite_accesses import scalar_indices, transfer
 from relayout.passes.py.unzip_array import unzip_array
 from relayout.passes.py.zip_arrays import zip_arrays, zipped_array
 from relayout.passes.single_node import unapplied
@@ -125,6 +126,20 @@ def own_calls(stmt: ast.stmt, keep: Sequence[str]) -> list[ast.Call]:
     return [n for part in parts for n in ast.walk(part) if isinstance(n, ast.Call) and ast.unparse(n.func) in keep]
 
 
+def cells_of(node: ast.AST, arrays: Mapping[str, Array]) -> set[str]:
+    """The arrays of ``arrays`` whose cells ``node`` reads other than one element at a time: their metadata
+    (``A.shape``) and single elements (``A[i, j]``) are values, which no layout changes."""
+    if isinstance(node, ast.Name):
+        return {node.id} & arrays.keys()
+    if isinstance(node, ast.Attribute) and node.attr in METADATA and isinstance(node.value, ast.Name):
+        return set()
+    if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name) and node.value.id in arrays:
+        indices = scalar_indices(node)
+        if indices is not None and len(indices) == len(arrays[node.value.id].shape):
+            return set().union(*(cells_of(index, arrays) for index in indices))
+    return set().union(*(cells_of(child, arrays) for child in ast.iter_child_nodes(node)))
+
+
 def keep_calls(tree: ast.Module, func: ast.FunctionDef, keep: Sequence[str], arrays: Mapping[str, Array]) -> None:
     """Each call in ``func`` to a function named in ``keep`` takes the original of every array of ``arrays`` it is
     passed: a local row-major copy in the original element type, filled before the statement and copied back
@@ -146,6 +161,13 @@ def keep_calls(tree: ast.Module, func: ast.FunctionDef, keep: Sequence[str], arr
             for arg in [*call.args, *(k.value for k in call.keywords)]:
                 if isinstance(arg, ast.Name) and arg.id in arrays:
                     passed.setdefault(arg.id, []).append(arg)
+                    continue
+                parts = sorted(cells_of(arg, arrays))
+                if parts:
+                    raise LayoutError(
+                        f"{where(stmt)}: keep_layout call {ast.unparse(call.func)} takes {ast.unparse(arg)}, a part "
+                        f"of {parts}; pass the whole array, which is copied into its original layout"
+                    )
         if not passed:
             continue
         callees = sorted({ast.unparse(call.func) for call in found})
