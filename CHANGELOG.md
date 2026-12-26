@@ -23,6 +23,15 @@ Every fix below is for a request that changed what a program computes, or that w
   nothing keep their buffer.
 - The search converts an argument before a loop that may run zero times, and refuses an array that a condition reads.
 - `Requests.named` includes the arrays of `unzip_complex` and `zip_complex`.
+- Python code passes a function a row-major copy of a permuted, padded or blocked array, and the function's writes come
+  back, also out of branches, loops and `return`. A function that keeps the copy while the program writes the array
+  later raises a `ValueError` at run time. An array and its alias in one call, `np.diag(A)`, `np.nditer(A)` and an array
+  kept in a list and written later are refused.
+- The search counts memory traffic in one place for its cost model and its ledger. It counts loops, copies, views and
+  nested SDFGs, where a kernel in a loop used to cost one iteration. It refuses what has no static count by name: a
+  branch that touches memory, a while loop, and a library node that computes (expand it first). `Traffic` replaces
+  `NestCounts` and `ArrayTraffic`, and `AssignmentCosts.untrusted` is gone.
+- Measured times add up state timers only. Timers of the copies inside a state were added a second time.
 - Removed: `zip_struct`, `indirect_accesses`, `IndirectAccess`, `conflict_report`, `ConflictRow`,
   `brute_force_trajectories`, and the option `pending` of the Python `zip_arrays`.
 
