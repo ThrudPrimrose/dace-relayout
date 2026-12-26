@@ -4,6 +4,7 @@
 tasklets keep computing in complex, so the program computes what it computed before, sums keep accumulating, and
 the parts take layouts of their own."""
 
+import copy
 import math
 from collections.abc import Callable
 from typing import Any
@@ -18,10 +19,14 @@ from dace.libraries.blas.nodes.gemv import Gemv
 from dace.libraries.blas.nodes.matmul import MatMul
 from dace.sdfg.state import LoopRegion
 
+from relayout.layout import IndexMap
+from relayout.ops import ComplexCompute, Precision
 from relayout.passes.sdfg.apply_requests import apply_requests, part_pairs
 from relayout.passes.sdfg.common import LayoutError
 from relayout.passes.sdfg.complex_arithmetic import lower_complex, raise_complex
 from relayout.passes.sdfg.complex_gemm import mergeable_products
+from relayout.passes.sdfg.placement import Laid
+from relayout.passes.sdfg.rewrite_accesses import expand_direct_copies, move_array, nested_uses
 from relayout.passes.sdfg.split_complex import complex_arrays, split_complex
 from relayout.passes.sdfg.zip_complex import zip_complex
 from relayout.requests import parse_requests
@@ -622,7 +627,7 @@ def test_a_conditional_complex_write_stays_conditional() -> None:
         {"o": dace.Memlet("A[i]", dynamic=True)},
         external_edges=True,
     )
-    split_complex(sdfg, {"A": ("A_re", "A_im")}, compute="complex")
+    split_complex(sdfg, {"A": ("A_re", "A_im")}, compute=ComplexCompute.COMPLEX)
     a, b = draw((8,), np.complex128, 4), np.arange(8.0)
     want = np.where(b > 3, 5 + 1j * b, a)
     sdfg(A=a, B=b, N=8)
@@ -644,7 +649,7 @@ def test_zip_complex_takes_only_pairs_a_complex_type_holds() -> None:
     for name, dtype in (("z", dace.float64), ("count", dace.int32)):
         for part in ("re", "im"):
             sdfg.add_array(f"{name}_{part}", [4], dtype)
-    assert part_pairs(sdfg) == ["z"]
+    assert part_pairs(sdfg.arrays) == ["z"]
 
 
 def two_products() -> dace.SDFG:
@@ -717,3 +722,236 @@ def test_zip_refuses_a_name_the_program_uses() -> None:
     )
     with pytest.raises(LayoutError, match="uses an array of that name"):
         zip_complex(sdfg, {"Z": ("Z_re", "Z_im")})
+
+
+def part_arrays(name: str, copies: list[tuple[str, str]], n: int = 4) -> dace.SDFG:
+    """``A_re = x``, ``A_im = 10 x`` and ``B = 7 + 9i`` in parts, then ``copies`` (source, target) between access
+    nodes, then the parts of ``B`` read out."""
+    sdfg = dace.SDFG(name)
+    for array in ("x", "re", "im", "out"):
+        sdfg.add_array(array, [n], dace.float64)
+    for part in ("A_re", "A_im", "B_re", "B_im"):
+        sdfg.add_transient(part, [n], dace.float64)
+    first, middle, last = (sdfg.add_state(label) for label in ("first", "middle", "last"))
+    sdfg.add_edge(first, middle, dace.InterstateEdge())
+    sdfg.add_edge(middle, last, dace.InterstateEdge())
+    first.add_mapped_tasklet(
+        "start", {"i": f"0:{n}"}, {"v": dace.Memlet("x[i]")}, "a = v\nb = 10 * v\nc = 7.0\nd = 9.0",
+        {c: dace.Memlet(f"{p}[i]") for c, p in zip("abcd", ("A_re", "A_im", "B_re", "B_im"), strict=True)},
+        external_edges=True,
+    )  # fmt: skip
+    for source, target in copies:
+        middle.add_nedge(middle.add_read(source), middle.add_write(target), dace.Memlet(f"{source}[0:{n}]"))
+    last.add_mapped_tasklet(
+        "end", {"i": f"0:{n}"}, {"a": dace.Memlet("B_re[i]"), "b": dace.Memlet("B_im[i]")}, "c = a\nd = b",
+        {"c": dace.Memlet("re[i]"), "d": dace.Memlet("im[i]")}, external_edges=True,
+    )  # fmt: skip
+    return sdfg
+
+
+@pytest.mark.parametrize(
+    ("copies", "refused"),
+    [
+        ([("A_re", "B_re"), ("A_im", "B_im")], False),
+        ([("A_re", "B_re")], True),
+        ([("A_re", "B_im"), ("A_im", "B_re")], True),
+        ([("A_im", "out")], False),
+    ],
+)
+def test_zip_complex_copies_what_the_parts_copied(copies: list[tuple[str, str]], refused: bool) -> None:
+    """Reproducer (never remove): a copy of one part copied both, a crossed pair of copies was uncrossed, and a copy
+    into a real array did not compile."""
+    sdfg = part_arrays("copies_" + "_".join(f"{a}{b}" for a, b in copies), copies)
+    pairs = {name: (f"{name}_re", f"{name}_im") for name in "AB"}
+    if refused:
+        with pytest.raises(LayoutError, match="moves one part alone or into the other part"):
+            zip_complex(sdfg, pairs)
+        return
+    zip_complex(sdfg, pairs)
+    sdfg.validate()
+    x = np.arange(1.0, 5.0)
+    out = {name: np.zeros(4) for name in ("re", "im", "out")}
+    sdfg(x=x, **out)
+    both = len(copies) == 2
+    np.testing.assert_array_equal(out["re"], x if both else np.full(4, 7.0))
+    np.testing.assert_array_equal(out["im"], 10 * x if both else np.full(4, 9.0))
+    np.testing.assert_array_equal(out["out"], np.zeros(4) if both else 10 * x)
+
+
+def test_zip_complex_refuses_a_library_node_on_one_part() -> None:
+    """Reproducer (never remove): the reduction of a part got a complex operand and failed to compile."""
+    sdfg = part_arrays("reduce_part", [])
+    state = sdfg.add_state_after(next(s for s in sdfg.states() if s.label == "first"))
+    node = state.add_reduce("lambda x, y: x + y", None, identity=0)
+    into, out = (next(iter(names), None) for names in (node.in_connectors, node.out_connectors))
+    state.add_edge(state.add_read("A_re"), None, node, into, dace.Memlet("A_re[0:4]"))
+    state.add_edge(node, out, state.add_write("out"), None, dace.Memlet("out[0]"))
+    with pytest.raises(LayoutError, match="no part of a complex one"):
+        zip_complex(sdfg, {name: (f"{name}_re", f"{name}_im") for name in "AB"})
+
+
+@dace.program
+def transposed_sum(A: dace.complex128[N, N], B: dace.complex128[N, N], C: dace.complex128[N]) -> None:
+    B[:] = np.transpose(A)
+    C[:] = np.sum(B, axis=0)
+
+
+def test_zip_complex_joins_the_library_nodes_a_split_runs_per_part() -> None:
+    """Reproducer (never remove): a split transpose kept its real type on the complex array and failed to compile."""
+    sdfg = transposed_sum.to_sdfg(simplify=True)
+    variant(sdfg, "library_twins")
+    count = len([n for n, _ in sdfg.all_nodes_recursive() if isinstance(n, dace.nodes.LibraryNode)])
+    apply_requests(sdfg, parse_requests({"operations": [*unzip_all(), {"action": "zip_complex"}]}))
+    sdfg.validate()
+    assert len([n for n, _ in sdfg.all_nodes_recursive() if isinstance(n, dace.nodes.LibraryNode)]) == count
+    a, b, c = draw((3, 3), np.complex128, 80), np.zeros((3, 3), np.complex128), np.zeros(3, np.complex128)
+    sdfg(A=a, B=b, C=c, N=3)
+    np.testing.assert_allclose(b, a.T)
+    np.testing.assert_allclose(c, a.sum(axis=1))
+
+
+@dace.program
+def in_place_left(B: dace.complex128[N, N], C: dace.complex128[N, N]) -> None:
+    C[:] = C @ B
+
+
+@dace.program
+def in_place_square(B: dace.complex128[N, N], C: dace.complex128[N, N]) -> None:
+    C[:] = C @ C
+    C[:] = B @ C
+
+
+@pytest.mark.parametrize("program", [in_place_left, in_place_square])
+def test_zip_complex_undoes_the_split_of_an_in_place_product(program: Any) -> None:
+    """Reproducer (never remove): the read of one part was joined with the write of the other, which made a cycle."""
+    sdfg = program.to_sdfg(simplify=True)
+    variant(sdfg, "in_place_zip")
+    apply_requests(sdfg, parse_requests({"operations": [*unzip_all(), {"action": "zip_complex"}]}))
+    sdfg.validate()
+    b, c = draw((3, 3), np.complex128, 50), draw((3, 3), np.complex128, 51)
+    want = c @ b if program is in_place_left else b @ (c @ c)
+    sdfg(B=b, C=c, N=3)
+    np.testing.assert_allclose(c, want)
+
+
+@pytest.mark.parametrize(
+    ("node_type", "alpha", "beta"),
+    [(Gemm, 1, 0), (Gemm, -1, 0), (Gemm, 2.5, -1.5), (MatMul, 2, 0), (MatMul, -2, 3), (Gemm, 2j, 0)],
+)
+def test_zip_complex_merges_a_product_with_real_coefficients(node_type: type, alpha: complex, beta: complex) -> None:
+    """Reproducer (never remove): only a MatMul with alpha 1 and beta 0 merged back; every other one was refused."""
+    values = {name: draw((3, 3), np.complex128, 60 + k) for k, name in enumerate("ABC")}
+    accumulates = node_type is Gemm and beta != 0
+    reads = {"_a": "A", "_b": "B"} | ({"_c": "C"} if accumulates else {})
+    keywords: dict[str, Any] = {"alpha": alpha, "beta": beta} | ({"cin": accumulates} if node_type is Gemm else {})
+    sdfg = node_graph(node_type("product", **keywords), values, reads, ("_c", "C"))
+    variant(sdfg, f"merge_{node_type.__name__}_{alpha}_{beta}".translate(str.maketrans(" .+-()", "______")))
+    request = parse_requests({"operations": [*unzip_all(), {"action": "zip_complex"}]})
+    if complex(alpha).imag:
+        with pytest.raises(LayoutError, match="no part of a complex one"):
+            apply_requests(sdfg, request)
+        return
+    apply_requests(sdfg, request)
+    sdfg.validate()
+    assert len([n for n, _ in sdfg.all_nodes_recursive() if isinstance(n, MatMul | Gemm)]) == 1
+    want = alpha * values["A"] @ values["B"] + beta * values["C"]
+    sdfg(**values)
+    np.testing.assert_allclose(values["C"], want)
+
+
+def cast_in_place(sdfg: dace.SDFG, name: str, to: Precision, convert: bool) -> str:
+    """A cast of real transients, as the Tactics adapter does it: complex arrays are refused."""
+    assert sdfg.arrays[name].dtype == dace.float64 and sdfg.arrays[name].transient, name
+    sdfg.arrays[name].dtype = dace.float32
+    for state in sdfg.states():  # spcl's dace copies between containers of one type only, a tasklet converts
+        expand_direct_copies(state, name)
+    for inner, connector in nested_uses(sdfg, name):
+        inner.arrays[connector].transient = True
+        cast_in_place(inner, connector, to, convert)
+        inner.arrays[connector].transient = False
+    return name
+
+
+def cast_into_new(sdfg: dace.SDFG, name: str, to: Precision, convert: bool) -> str:
+    """The same into an array of another name, which the callback may choose."""
+    original = sdfg.arrays[name]
+    cast_in_place(sdfg, name, to, convert)
+    sdfg.arrays[name] = original
+    target = f"{name}_{to.value}"
+    desc = copy.deepcopy(original)
+    desc.dtype = dace.float32
+    sdfg.add_datadesc(target, desc)
+    shape = [str(extent) for extent in original.shape]
+    move_array(sdfg, name, target, Laid(IndexMap.identity(shape)))
+    return target
+
+
+@dace.program
+def two_columns(Z: dace.complex128[N, 2], out: dace.complex128[N]) -> None:
+    for i in dace.map[0:N]:
+        out[i] = Z[i, 0] * Z[i, 1]
+    for i in dace.map[0:N]:
+        Z[i, 0] = Z[i, 0] + Z[i, 1]
+
+
+def op(action: str, **fields: object) -> dict[str, object]:
+    return {"action": action, **fields}
+
+
+CAST_Z = op("cast", array="Z", to="fp32")
+PARTS = [op("cast", array="Z_re", to="fp32"), op("cast", array="Z_im", to="fp32")]
+COLUMNS = op("unzip", array="Z", into=["a", "b"], dim=1)
+SPLIT_Z = op("unzip_complex", arrays=["Z", "out"])
+#: Operations, then the arrays they leave with their element types.
+CAST_ORDERS: dict[str, tuple[list[dict[str, object]], dict[str, Any]]] = {
+    "cast, split all": ([CAST_Z, op("unzip_complex")], {"Z_re": dace.float32, "Z_im": dace.float32}),
+    "cast, split one": (
+        [CAST_Z, op("unzip_complex", arrays=["Z"])], {"Z_re": dace.float32, "out": dace.complex128}
+    ),
+    "cast, split named": ([CAST_Z, SPLIT_Z], {"Z_re": dace.float32, "out_re": dace.float64}),
+    "cast, split in complex arithmetic": (
+        [CAST_Z, op("unzip_complex", arrays=["Z"], compute="complex")], {"Z_re": dace.float32}
+    ),
+    "cast, unzip": (
+        [CAST_Z, op("unzip_complex", arrays=["out"], compute="complex"), op("unzip", array="Z", into=["zr", "zi"])],
+        {"zr": dace.float32, "zi": dace.float32},
+    ),
+    "split, cast": ([SPLIT_Z, *PARTS], {"Z_re": dace.float32}),
+    "split, cast, zip": ([SPLIT_Z, *PARTS, op("zip_complex", arrays=["Z"])], {"Z": dace.complex64}),
+    "cast, split, zip all": ([CAST_Z, SPLIT_Z, op("zip_complex")], {"Z": dace.complex64}),
+    "split, cast, zip, split": ([SPLIT_Z, *PARTS, op("zip_complex"), op("unzip_complex")], {"Z_re": dace.float32}),
+    "split twice": ([op("unzip_complex"), op("unzip_complex")], {"Z_re": dace.float64}),
+    "columns, split": ([COLUMNS, op("unzip_complex")], {"a_re": dace.float64, "b_im": dace.float64}),
+    "cast, columns, split": ([CAST_Z, COLUMNS, op("unzip_complex")], {"a_re": dace.float32, "b_im": dace.float32}),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("cast", [cast_in_place, cast_into_new])
+@pytest.mark.parametrize("case", list(CAST_ORDERS))
+def test_a_cast_and_a_split_of_a_complex_array_work_in_every_order(case: str, cast: Any) -> None:
+    """Reproducer (never remove): a cast before the split left a complex conversion the split refused, or parts named
+    after the cast's own array, and a zip did not find the parts a cast had renamed."""
+    operations, types = CAST_ORDERS[case]
+    sdfg = two_columns.to_sdfg(simplify=True)
+    variant(sdfg, f"{cast.__name__}_{case}".replace(", ", "_").replace(" ", "_"))
+    working = apply_requests(sdfg, parse_requests({"operations": operations}), cast=cast)
+    sdfg.validate()
+    for name, dtype in types.items():
+        assert sdfg.arrays[working.get(name, name)].dtype == dtype, (name, working)
+    assert not [name for name in sdfg.arrays if "fp32_re" in name or "fp32_im" in name]
+    z = draw((5, 2), np.complex128, 70)
+    out, want = np.zeros(5, np.complex128), z[:, 0] * z[:, 1]
+    after = np.stack([z[:, 0] + z[:, 1], z[:, 1]], axis=1)
+    sdfg(Z=z, out=out, N=5)
+    single = any(o["action"] == "cast" for o in operations)
+    np.testing.assert_allclose(out, want, rtol=1e-5 if single else 1e-13)
+    np.testing.assert_allclose(z, after, rtol=1e-6 if single else 1e-13)
+
+
+def test_an_explicit_split_takes_the_temporaries_of_its_products_with_it() -> None:
+    """Reproducer (never remove): a split that named the arguments was refused for the transient between two products."""
+    sdfg = chained_products.to_sdfg(simplify=True)
+    variant(sdfg, "explicit")
+    apply_requests(sdfg, parse_requests({"operations": [op("unzip_complex", arrays=["A", "B", "C"])]}))
+    sdfg.validate()
+    assert not [n for n, d in sdfg.arrays.items() if d.transient and "complex" in d.dtype.to_string()]

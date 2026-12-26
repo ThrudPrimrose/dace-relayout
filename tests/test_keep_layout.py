@@ -265,3 +265,24 @@ def test_the_program_s_own_array_regroups_without_conversion() -> None:
     split = {"action": "unzip", "array": "T", "into": ["T0", "T1"], "dim": 1}
     apply_requests(sdfg, parse_requests({"operations": [split]}), convert=False)
     assert {"T0", "T1"} <= set(sdfg.arrays) and "T" not in sdfg.arrays
+
+
+def test_a_cast_that_reaches_a_kept_node_inside_another_nested_sdfg_is_refused() -> None:
+    """Reproducer (never remove): the kept nested SDFG was retyped without a word."""
+    kept = dace.SDFG("deep_body")
+    kept.add_array("x", [4], dace.float64)
+    kept.add_state().add_mapped_tasklet(
+        "twice", {"i": "0:4"}, {"a": dace.Memlet("x[i]")}, "b = a * 2", {"b": dace.Memlet("x[i]")}, external_edges=True
+    )
+    middle, sdfg = dace.SDFG("deep_middle"), dace.SDFG("deep_outer")
+    for around, name, body, inner_name in ((middle, "y", kept, "x"), (sdfg, "A", middle, "y")):
+        around.add_array(name, [4], dace.float64)
+        state = around.add_state()
+        node = state.add_nested_sdfg(body, {inner_name}, {inner_name})
+        state.add_edge(state.add_read(name), None, node, inner_name, dace.Memlet(f"{name}[0:4]"))
+        state.add_edge(node, inner_name, state.add_write(name), None, dace.Memlet(f"{name}[0:4]"))
+    before = sdfg.to_json()
+    request = parse_requests({"operations": [CAST_A], "keep_layout": ["deep_body"]})
+    with pytest.raises(LayoutError, match="deep_body.*inside another nested SDFG"):
+        apply_requests(sdfg, request, cast=fp32_cast)
+    assert sdfg.to_json() == before

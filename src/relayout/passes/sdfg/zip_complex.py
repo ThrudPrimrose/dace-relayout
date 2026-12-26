@@ -8,9 +8,11 @@ In each state the access nodes of a pair become one complex access node, taken i
 reach the same end through the same scopes with the same subset become one path: a tasklet reads the
 complex value and takes its parts (``x__re = real(x)``), or builds it from the parts it computed
 (``x = dace.complex128(x__re, x__im)``); a copy between two pairs copies the complex array once; the two
-exchanges of an MPI node pair become one. The four real matrix products and the combining map of a split
-complex product become one complex ``MatMul``. Each tasklet's real arithmetic is then recognized as
-complex where it is the real form of a complex operation
+library nodes a split runs once per part (an MPI exchange, a transpose, a sum) become one. The four real products of a split complex ``MatMul`` or ``Gemm`` with real
+coefficients become one complex product. The other splits have no way back and are refused by name before anything
+changes: a product through a combining map (a complex ``alpha`` or ``beta``, a sum into the result), one with a real
+operand, a ``BatchedMatMul``, ``Gemv`` or ``Dot``, and any other library node on a part. Each tasklet's real
+arithmetic is then recognized as complex where it is the real form of a complex operation
 (:func:`~relayout.passes.sdfg.complex_arithmetic.raise_complex`).
 """
 
@@ -18,9 +20,11 @@ import ast
 import copy
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
+from typing import Any
 
 import dace
 from dace import nodes
+from dace.libraries.standard.nodes.reduce import Reduce as SumReduce
 from dace.properties import CodeBlock
 from dace.sdfg import propagation
 from dace.sdfg.graph import MultiConnectorEdge
@@ -30,16 +34,17 @@ from dace.transformation.dataflow.tasklet_fusion import TaskletFusion
 
 from relayout.passes.sdfg.common import (
     LayoutError,
+    as_range,
     control_flow_reads,
-    copy_through_tasklets,
     data_name,
     remove_path_edge,
 )
 from relayout.passes.sdfg.complex_arithmetic import raise_complex
 from relayout.passes.sdfg.complex_gemm import PRODUCT_NODES, merge_gemms, mergeable_products
-from relayout.passes.sdfg.split_complex import moves_data
+from relayout.passes.sdfg.rewrite_accesses import expand_direct_copies
+from relayout.passes.sdfg.split_complex import check_part_wise, moves_data, runs_per_part
 
-__all__ = ["zip_complex"]
+__all__ = ["WHOLE", "zip_complex"]
 
 #: The complex type of each real part type.
 WHOLE = {dace.float64: dace.complex128, dace.float32: dace.complex64}
@@ -53,7 +58,8 @@ def zip_complex(sdfg: dace.SDFG, into: Mapping[str, Sequence[str]]) -> list[str]
     module). A ``name`` that exists already is the argument a split converted into the parts: its conversion
     states go and the program works on it again. Refused: parts of different element types or shapes, or of
     no complex type (fp16); an argument part; a part on an interstate edge or in a nested SDFG; a tasklet
-    writing one part of an element without the other; a path of one part with no twin of the other."""
+    writing one part of an element without the other or taking a range; a copy of one part alone, or into the other
+    part; a library node with no complex form (see the module)."""
     pairs = {name: tuple(pair) for name, pair in into.items()}
     check(sdfg, pairs)
     for name, (re, _) in pairs.items():
@@ -100,10 +106,12 @@ def check(sdfg: dace.SDFG, pairs: Mapping[str, tuple[str, ...]]) -> None:
     by_part = {part: (name, k) for name, pair in pairs.items() for k, part in enumerate(pair)}
     for state in sdfg.states():
         merged = {node for group in mergeable_products(state, by_part) for node in group.products.values()}
+        paired = merged | set(twin_nodes(state, by_part))
         for node in state.nodes():
-            if type(node).__name__ in PRODUCT_NODES and node not in merged:
+            if isinstance(node, nodes.LibraryNode) and node not in paired:
                 if {e.data.data for e in state.all_edges(node)} & named:
-                    raise LayoutError(f"zip: {node.label!r} is a real product on a part, no part of a complex one")
+                    kind = "product" if type(node).__name__ in PRODUCT_NODES else type(node).__name__
+                    raise LayoutError(f"zip: {node.label!r} is a real {kind} on a part, no part of a complex one")
             if isinstance(node, nodes.NestedSDFG) and {e.data.data for e in state.all_edges(node)} & named:
                 raise LayoutError(f"zip: parts flow into nested SDFG {node.label!r}; inline it")
 
@@ -123,10 +131,10 @@ def remove_conversion(sdfg: dace.SDFG, state: SDFGState) -> None:
 
 
 def copies_as_tasklets(state: SDFGState, by_part: Mapping[str, tuple[str, int]]) -> None:
-    """Each copy between a part and a container that is no part goes through a tasklet, which reads or
+    """Each copy between a part and a container that is no part goes through a tasklet per element, which reads or
     writes the part of the complex value once the pair is joined."""
     for part in by_part:
-        copy_through_tasklets(state, part, lambda memlet: True, lambda other: other not in by_part)
+        expand_direct_copies(state, part, lambda other: other not in by_part)
 
 
 def gather_part_writers(state: SDFGState, by_part: Mapping[str, tuple[str, int]]) -> None:
@@ -223,8 +231,11 @@ def zip_state(state: SDFGState, by_part: Mapping[str, tuple[str, int]]) -> None:
             whole = state.add_access(name)
             for node in re_nodes[k : k + 1] + im_nodes[k : k + 1]:
                 joined[node] = whole
-    twins = twin_exchanges(state, by_part)
+    twins = twin_nodes(state, by_part)
     joined.update(twins)
+    for imaginary, real in twins.items():
+        if imaginary is not real:
+            whole_properties(real, imaginary)
     leaves: OrderedDict[tuple[object, ...], dict[int, MultiConnectorEdge[dace.Memlet]]] = OrderedDict()
     old_edges = []
     for node in [n for n in joined if isinstance(n, nodes.AccessNode)]:
@@ -255,6 +266,11 @@ def zip_state(state: SDFGState, by_part: Mapping[str, tuple[str, int]]) -> None:
             controls = [e.src for e in state.in_edges(node)]  # the root or peer of a twin exchange
             state.remove_node(node)
             state.remove_nodes_from([n for n in OrderedDict.fromkeys(controls) if state.degree(n) == 0])
+    for edge in [e for node in OrderedDict.fromkeys(joined.values()) for e in state.all_edges(node)]:
+        # an ordering edge beside a memlet adds nothing, and spcl's products count it as an operand
+        beside = state.edges_between(edge.src, edge.dst)
+        if edge.data.is_empty() and edge in beside and any(not e.data.is_empty() for e in beside):
+            state.remove_edge(edge)
     for tasklet in OrderedDict.fromkeys([*reads, *writes]):
         zip_tasklet(state, tasklet, reads.get(tasklet, {}), writes.get(tasklet, {}))
 
@@ -273,34 +289,52 @@ def ordering(state: SDFGState, edge: MultiConnectorEdge[dace.Memlet], joined: Ma
     state.remove_edge(edge)
 
 
-def twin_exchanges(state: SDFGState, by_part: Mapping[str, tuple[str, int]]) -> dict[nodes.Node, nodes.Node]:
-    """Each MPI node moving imaginary parts mapped to its twin moving the real parts (same type, label and
-    connectors, the same arrays' other parts), so their paths join at the twin."""
+def twin_nodes(state: SDFGState, by_part: Mapping[str, tuple[str, int]]) -> dict[nodes.Node, nodes.Node]:
+    """Each library node that runs once per part (an MPI exchange, a transpose, a sum) on imaginary parts mapped to its
+    twin on the real parts (same type, properties and connectors, the same arrays' other parts), so their paths join
+    at the twin."""
     real: dict[tuple[object, ...], nodes.Node] = {}
     imaginary: dict[tuple[object, ...], nodes.Node] = {}
     for node in state.nodes():
-        if not isinstance(node, nodes.LibraryNode) or not moves_data(node):
+        if not isinstance(node, nodes.LibraryNode) or not runs_per_part(node):
             continue
         ends = {
             (str(e.src_conn if e.src is node else e.dst_conn), e.data.data, str(e.data.subset))
             for e in state.all_edges(node)
             if e.data.data
         }
-        moved = {(conn, array) for conn, array, _ in ends if conn.endswith("buffer")}
+        control = {end for end in ends if moves_data(node) and not end[0].endswith("buffer")}  # a root, a peer, a tag
+        moved = {(conn, array) for conn, array, _ in ends - control}
         if not moved or any(array not in by_part for _, array in moved):
             continue
-        control = frozenset(end for end in ends if not end[0].endswith("buffer"))  # a root, a peer, a tag
+        check_part_wise(node, "zip")
         ks = {by_part[array][1] for _, array in moved}
         if len(ks) != 1:
-            raise LayoutError(f"zip: MPI node {node.label!r} moves real and imaginary parts at once")
-        key = (type(node).__name__, node.label, frozenset((conn, by_part[array][0]) for conn, array in moved), control)
+            raise LayoutError(f"zip: library node {node.label!r} moves real and imaginary parts at once")
+        arrays = frozenset((conn, by_part[array][0]) for conn, array in moved)
+        # the identity a sum starts from may differ per part, whether it has one may not
+        library: Any = node  # its properties are dace's, which no stub types
+        own = {p.attr_name: v is None if p.attr_name == "identity" else str(v) for p, v in library.properties()}
+        same = frozenset(item for item in own.items() if item[0] not in ("guid", "debuginfo"))
+        key = (type(node).__name__, node.label, arrays, frozenset(control), same)
         found = real if ks.pop() == 0 else imaginary
         if key in found:
-            raise LayoutError(f"zip: {node.label!r} exchanges the same part twice in one state; its twin is ambiguous")
+            raise LayoutError(f"zip: {node.label!r} runs on the same part twice in one state; its twin is ambiguous")
         found[key] = node
     if set(real) != set(imaginary):
-        raise LayoutError("zip: an MPI exchange of one part has no twin exchanging the other")
+        alone = sorted(
+            node.label for key, node in [*real.items(), *imaginary.items()] if (key in real) != (key in imaginary)
+        )
+        raise LayoutError(f"zip: the library nodes {alone} run on one part and have no twin on the other")
     return {imaginary[key]: real[key] for key in real} | {real[key]: real[key] for key in real}
+
+
+def whole_properties(real: Any, imaginary: Any) -> None:
+    """The properties of a library node on the real parts that hold complex values, once it runs on both parts."""
+    if type(real).__name__ == "Transpose" and real.dtype in WHOLE:
+        real.dtype = WHOLE[real.dtype]
+    if issubclass(type(real), SumReduce) and imaginary.identity:
+        real.identity = complex(real.identity, imaginary.identity)
 
 
 def end_of(node: nodes.Node, conn: str | None, joined: Mapping[nodes.Node, nodes.Node]) -> End:
@@ -355,6 +389,14 @@ def rebuild(
     for end in (src, dst):
         if isinstance(end, nodes.AccessNode) and end not in joined:
             raise LayoutError(f"zip: {leaf.data} copies a part to or from {end.data!r}, which is no part of a pair")
+    if isinstance(src, nodes.AccessNode) and isinstance(dst, nodes.AccessNode):
+        parts = [
+            (by_part[p[0].src.data][1], by_part[p[-1].dst.data][1]) for p in map(state.memlet_path, found.values())
+        ]
+        if sorted(parts) != [(0, 0), (1, 1)]:
+            raise LayoutError(f"zip: the copy {src.data} -> {dst.data} moves one part alone or into the other part")
+    if any(isinstance(end, nodes.Tasklet) for end in (src, dst)) and as_range(leaf.data.subset).num_elements() != 1:
+        raise LayoutError(f"zip: a tasklet takes the range {leaf.data} of a part; it needs a point access")
     if isinstance(src, nodes.Tasklet) and set(found) != {0, 1}:
         raise LayoutError(f"zip: tasklet {src.label!r} writes one part of {leaf.data}; it needs both")
     memlet = copy.deepcopy(leaf.data)

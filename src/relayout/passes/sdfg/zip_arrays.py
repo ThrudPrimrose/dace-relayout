@@ -13,7 +13,7 @@ import copy
 from collections.abc import Collection, Sequence
 
 import dace
-from dace import data, nodes, subsets
+from dace import data, nodes, subsets, symbolic
 from dace.properties import CodeBlock
 from dace.sdfg import propagation
 from dace.sdfg.state import SDFGState
@@ -148,6 +148,10 @@ def member_access(state: SDFGState, node: nodes.AccessNode, into: str, member: s
             if leaf.data.wcr is not None:
                 raise LayoutError(f"{state.label}: a reduction into {node.data!r} would race on its struct element")
             ranges = list(as_range(leaf.data.subset).ranges)
+            if any(not symbolic.equal_valued(begin, end) for begin, end, _ in ranges[:outer_rank]):
+                raise LayoutError(
+                    f"{state.label}: {tasklet.label!r} takes the range {leaf.data}; give it point accesses"
+                )
             inner = ", ".join(str(begin) for begin, _, _ in ranges[outer_rank:])
             element = dace.Memlet(
                 data=into,

@@ -17,6 +17,7 @@ import dace
 import sympy
 from dace import data, nodes, subsets, symbolic
 from dace.libraries.standard.nodes.copy import CopyLibraryNode
+from dace.sdfg.graph import MultiConnectorEdge
 from dace.sdfg.state import ControlFlowBlock, SDFGState
 from dace.sdfg.utils import get_view_edge
 from ordered_set import OrderedSet
@@ -199,6 +200,8 @@ def rewrite_accesses_in(
                 view = next((n for n in (edge.src, edge.dst) if is_view(sdfg, n)), None)
                 if view is not None:
                     restride_view(sdfg, view.data, subset, placement, target_desc)
+                old = None if name == target else array_desc(sdfg, name)
+                check_tasklet_range(state, edge, old, target_desc, placement)
                 memlet.data = target
                 nested = any(isinstance(n, nodes.NestedSDFG) for n in (edge.src, edge.dst))
                 memlet.subset = subsets.Range.from_array(target_desc) if nested else placement.box(memlet.subset)
@@ -213,6 +216,36 @@ def rewrite_accesses_in(
         pack_mpi_buffers(own)
     if states is None:
         rewrite_control_flow(sdfg, lambda text: rewrite_subscripts(text, name, target, placement.point))
+
+
+def check_tasklet_range(
+    state: SDFGState,
+    edge: MultiConnectorEdge[dace.Memlet],
+    old: data.Array | None,
+    target: data.Array,
+    placement: Placement,
+) -> None:
+    """Refuse a tasklet that indexes the range ``edge`` gives it when the placement in ``target`` changes what its
+    indices name. Python code indexes the dimensions the range spans in order, and DaCe strides them; C++ code strides
+    them itself, so they also need their strides in ``old`` (None: unknown) or one contiguous run before and after."""
+    tasklet = next((n for n in (edge.src, edge.dst) if isinstance(n, nodes.Tasklet)), None)
+    ranges = as_range(edge.data.subset).ranges
+    varying = [d for d, (begin, end, _) in enumerate(ranges) if not symbolic.equal_valued(begin, end)]
+    if tasklet is None or not varying:
+        return
+    point = placement.point([f"__d{d}" for d in range(len(ranges))])
+    axes = [k for k, position in enumerate(point) if position in {f"__d{d}" for d in varying}]
+    box = placement.box(edge.data.subset).ranges
+    kept = [(point[k], box[k][0], box[k][2]) for k in axes] == [(f"__d{d}", *ranges[d][::2]) for d in varying]
+    if tasklet.language is not dace.Language.Python:
+        strides = old is not None and [target.strides[k] for k in axes] == [old.strides[d] for d in varying]
+        trailing = varying == list(range(varying[0], len(ranges)))
+        kept = kept and strides or trailing and placement.in_order(edge.data.subset, target)
+    if not kept:
+        raise LayoutError(
+            f"{state.label}: tasklet {tasklet.label!r} indexes the range {edge.data} in its own code, in the order "
+            "the array had; give it point accesses"
+        )
 
 
 def subset_of(memlet: dace.Memlet, name: str) -> subsets.Subset:
@@ -273,8 +306,9 @@ def access_name(node: nodes.Node) -> str | None:
     return node.data if isinstance(node, nodes.AccessNode) else None
 
 
-def expand_direct_copies(state: SDFGState, name: str) -> None:
-    """Each copy of ``name`` that is a memlet between two access nodes (through scopes or not) as a map of point
+def expand_direct_copies(state: SDFGState, name: str, other_ok: Callable[[str], bool] = bool) -> None:
+    """Each copy between ``name`` and a container ``other_ok`` accepts, a memlet between two access nodes (through
+    scopes or not), as a map of point
     copies (:func:`expand_copy`): such a memlet places its side without a subset positionally, so neither side could
     follow a layout of its own. The edge that binds a view to its data is no copy."""
     for edge in list(state.edges()):
@@ -286,7 +320,7 @@ def expand_direct_copies(state: SDFGState, name: str) -> None:
         source, target = path[0].src, path[-1].dst
         if not (isinstance(source, nodes.AccessNode) and isinstance(target, nodes.AccessNode)):
             continue
-        if name not in (source.data, target.data):
+        if name not in (source.data, target.data) or not other_ok(target.data if source.data == name else source.data):
             continue
         views = [n for n in (source, target) if is_view(state.sdfg, n)]
         if any(get_view_edge(state, view) in path for view in views):
@@ -368,13 +402,17 @@ def transfer(
     """A map over the logical index space of ``shape`` copying every cell of ``source`` (placed by
     ``source_at``) to the same logical cell of ``target`` (placed by ``target_at``)."""
     params = [f"__r{d}" for d in range(len(shape))]
-    ranges = {p: f"0:{extent}" for p, extent in zip(params, shape, strict=True)}
+    ranges = {p: f"0:{extent}" for p, extent in zip(params, shape, strict=True)} or {"__r": "0:1"}
+
+    def at(name: str, placement: Placement) -> dace.Memlet:
+        return dace.Memlet(f"{name}[{', '.join(placement.point(params)) or '0'}]")  # DaCe stores 0-d data as [1]
+
     state.add_mapped_tasklet(
         label,
         ranges,
-        {"__inp": dace.Memlet(f"{source}[{', '.join(source_at.point(params))}]")},
+        {"__inp": at(source, source_at)},
         "__out = __inp",
-        {"__out": dace.Memlet(f"{target}[{', '.join(target_at.point(params))}]")},
+        {"__out": at(target, target_at)},
         external_edges=True,
     )
 
