@@ -9,11 +9,6 @@ substitution it flattens that array with :class:`UnblockDimensions`, the inverse
 blocked (outer, inner) dimension pair back into one, ``outer*factor + inner``. It assumes a packed blocked
 array and single-tile outer accesses; multi-tile outer accesses raise. :func:`relayout.passes.sdfg.prepare.prepare`
 runs it so a hand-blocked program reaches the layout search flat.
-
-An interstate assignment holds a whole expression, so its accesses are located structurally
-(``pystr_to_symbolic`` lowers ``A[i, j]`` to :class:`~dace.symbolic.Subscript`), never by text: a greedy
-``name\[(.*)\]`` over ``A[i] * B[i]`` runs to B's closing bracket. Sympy re-associates the rewritten
-expression as it parses (``0.5 * (A + B)`` prints as ``0.5*A + 0.5*B``); that is accepted.
 """
 
 import copy
