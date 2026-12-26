@@ -351,6 +351,19 @@ def check_as_original(function: Any, transform: Callable[[ast.Module], None], c:
     np.testing.assert_array_equal(results[1], results[0])
 
 
+def backward(A: np.ndarray, B: np.ndarray, c: Any, N: int, M: int) -> None:  # noqa: N803
+    for i in range(N - 2, -1, -1):
+        A[i, 0] = A[i + 1, 0] + B[i, 0]
+
+
+def test_a_loop_that_counts_down_to_zero_indexes_without_a_wrap() -> None:
+    def transform(tree: ast.Module) -> None:
+        relayout_array(tree, "A", layout([Block("A", "i0", "3", ("o", "f"))]))
+
+    assert "np.arange" not in rewritten(backward, transform).source
+    check_as_original(backward, transform, None)
+
+
 if __name__ == "__main__":
     for refused in (
         {"operations": [{"action": "replicate", "array": "A"}]},

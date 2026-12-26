@@ -23,7 +23,7 @@ its conversion into the target. The symbols of the logical shape must be in scop
 import ast
 from collections.abc import Callable, Sequence
 
-from relayout.layout import IndexMap
+from relayout.layout import IndexMap, is_int
 from relayout.passes.py.common import (
     MPI_BUFFERS,
     MPI_UNPACKED,
@@ -112,15 +112,17 @@ class Rewriter(OuterScope):
             self.lower.update(saved)
 
     def loop_lower(self, node: ast.For) -> int | None:
-        """A lower bound of ``node``'s variable: the start of a ``range`` with a positive constant step."""
+        """A lower bound of ``node``'s variable: the start of a ``range`` that counts up by a constant, one past the
+        constant end of one that counts down."""
         bounds = range_args(node.iter)
         if bounds is None:
             return None
-        if len(bounds) == 3:
-            step = bounds[2]
-            if not (isinstance(step, ast.Constant) and isinstance(step.value, int) and step.value > 0):
-                return None
-        return 0 if len(bounds) == 1 else self.lower_bound(bounds[0])
+        if len(bounds) == 1:
+            return 0
+        step, stop = ("1" if len(bounds) == 2 else ast.unparse(bounds[2])), ast.unparse(bounds[1])
+        if step.isdigit():
+            return self.lower_bound(bounds[0])
+        return int(stop) + 1 if is_int(step) and is_int(stop) else None
 
     def lower_bound(self, node: ast.expr) -> int | None:
         """A lower bound of integer expression ``node``, or None when the pass knows none."""
