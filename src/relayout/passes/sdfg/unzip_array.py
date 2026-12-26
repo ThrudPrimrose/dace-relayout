@@ -7,7 +7,7 @@ loops over that dimension are unrolled, and a data-dependent index selects its p
 import ast
 import copy
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 
 import dace
 from dace import data, nodes, subsets, symbolic
@@ -76,7 +76,7 @@ def trip_count(loop: LoopRegion) -> int | None:
     )
     if start is None or end is None or step is None:
         return None
-    return constant(symbolic.int_floor(as_expr(end) + 1 - as_expr(start), step))
+    return constant(symbolic.int_floor(as_expr(end) - as_expr(start), step) + 1)
 
 
 def unroll_over(sdfg: dace.SDFG, extent: int) -> None:
@@ -101,13 +101,11 @@ def unzip_array(sdfg: dace.SDFG, name: str, into: Sequence[str], dim: int | None
     unrolled so every index on it is a constant, and a Python tasklet indexing it by a data-dependent value
     selects among the parts (:func:`select_part`). An argument keeps its descriptor, converted into the
     parts and back. A range along the dimension (or a nested SDFG receiving the array) is refused.
-    A structure container instead (the block record :func:`~relayout.passes.sdfg.zip_arrays.zip_arrays`'s
-    ``outer_rank`` path) splits into one independent ordinary array per member, ``into[k]`` the member the
-    structure declares at ``k``, its shape the common outer shape followed by the member's own (the common
-    outer shape alone for a scalar member); ``dim`` names no member and is ignored."""
+    A block record (:func:`~relayout.passes.sdfg.zip_arrays.zip_arrays`'s ``outer_rank``) splits into one array per
+    member instead (:func:`unzip_record`), whatever ``dim`` says."""
     desc = array_desc(sdfg, name)
     if isinstance(desc, data.ContainerArray):
-        return unzip_record(sdfg, name, desc, into, dim)
+        return unzip_record(sdfg, name, desc, into)
     if dim is None:  # only the record path splits without naming a dimension
         raise LayoutError(f"unzip of {name!r} into {list(into)} names no dimension; an ordinary split needs one")
     if isinstance(desc.dtype, dace.struct):
@@ -139,7 +137,9 @@ def unzip_array(sdfg: dace.SDFG, name: str, into: Sequence[str], dim: int | None
     if not desc.transient:
         shape = [str(extent) for k, extent in enumerate(desc.shape) if k != dim]
         written = any(is_written(sdfg, part) for part in into)
-        if is_read_in_parts(sdfg, into) or (written and not all(fully_written(sdfg, part) for part in into)):
+        if any(is_read(sdfg, part) for part in into) or (
+            written and not all(fully_written(sdfg, part) for part in into)
+        ):
             start = sdfg.add_state_before(sdfg.start_block, f"unzip_in_{name}")
             for c, part in enumerate(into):
                 conversion(start, part, name, shape, Field(c, dim), inward=False)
@@ -153,59 +153,100 @@ def unzip_array(sdfg: dace.SDFG, name: str, into: Sequence[str], dim: int | None
     return list(into)
 
 
+def reroute(
+    state: SDFGState,
+    leaf: MultiConnectorEdge[dace.Memlet],
+    old: nodes.AccessNode,
+    new: nodes.AccessNode,
+    memlet: dace.Memlet,
+    conn: str | None = None,
+) -> None:
+    """A path carrying ``memlet`` between ``new`` and the code node of ``leaf``, through the scopes of ``leaf``'s
+    path from (or to) ``old``, at connector ``conn`` (None: the one ``leaf`` has)."""
+    path = state.memlet_path(leaf)
+    if path[0].src is old:
+        scopes = [e.dst for e in path[:-1]]
+        state.add_memlet_path(new, *scopes, leaf.dst, dst_conn=conn or leaf.dst_conn, memlet=memlet)
+    else:
+        scopes = [e.src for e in path[1:]]
+        state.add_memlet_path(leaf.src, *scopes, new, src_conn=conn or leaf.src_conn, memlet=memlet)
+
+
+def remove_replaced(state: SDFGState, node: nodes.AccessNode) -> None:
+    """Remove ``node`` and every memlet path through it, each one :func:`reroute`d."""
+    for edge in state.all_edges(node):
+        for old in list(state.memlet_tree(edge)):
+            remove_path_edge(state, old)
+    state.remove_node(node)
+
+
+def store_where_assigned(code: str, name: str, store: str) -> str:
+    """Python ``code`` with the statements ``store`` in each block that assigns ``name``: a name assigned in a
+    branch is a C++ local of that branch, and a conditional write has to stay conditional."""
+
+    def assigns(statement: ast.stmt) -> bool:
+        return any(
+            isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Store) for n in ast.walk(statement)
+        )
+
+    def place(block: list[ast.stmt]) -> None:
+        found = [statement for statement in block if assigns(statement)]
+        if not all(isinstance(statement, ast.If) for statement in found):
+            if not any(isinstance(statement, ast.Assign | ast.AugAssign | ast.AnnAssign) for statement in found):
+                raise LayoutError(f"{name!r} is assigned in a loop only in {code!r}, which leaves no place to store it")
+            block.extend(ast.parse(store).body)
+            return
+        for statement in found:
+            assert isinstance(statement, ast.If)
+            place(statement.body)
+            place(statement.orelse)
+
+    tree = ast.parse(code)
+    if not any(assigns(statement) for statement in tree.body):
+        raise LayoutError(f"{name!r} is no name the code {code!r} assigns")
+    place(tree.body)
+    return ast.unparse(tree)
+
+
 def split_access(state: SDFGState, node: nodes.AccessNode, into: Sequence[str], dim: int) -> None:
-    """Each memlet path through access node ``node`` rebuilt from a new access node of the part its leaf
-    (the point access inside the scopes) names on ``dim``, through the same scopes; a leaf whose index there
-    is data-dependent goes to every part (:func:`select_part`). ``node`` is then removed."""
+    """``node`` replaced by one access node per part its leaves (the point accesses inside the scopes) name on
+    ``dim``; a leaf whose index there is data-dependent goes to every part (:func:`select_part`)."""
     accesses: dict[str, nodes.AccessNode] = {}
-
-    def rebuild(leaf: MultiConnectorEdge[dace.Memlet], part: str, memlet: dace.Memlet, conn: str | None) -> None:
-        """The path of ``leaf`` from (or to) a new access node of ``part`` carrying ``memlet``, at connector
-        ``conn`` of its code node (None: the connector it had)."""
-        path = state.memlet_path(leaf)
-        access = accesses.setdefault(part, state.add_access(part))
-        if path[0].src is node:
-            scopes = [e.dst for e in path[:-1]]
-            state.add_memlet_path(access, *scopes, leaf.dst, dst_conn=conn or leaf.dst_conn, memlet=memlet)
-        else:
-            scopes = [e.src for e in path[1:]]
-            state.add_memlet_path(leaf.src, *scopes, access, src_conn=conn or leaf.src_conn, memlet=memlet)
-
-    for edge in list(state.out_edges(node)) + list(state.in_edges(node)):
-        if edge not in state.edges():
-            continue
-        tree = state.memlet_tree(edge)
-        for leaf in list(tree.leaves()):
+    for edge in state.all_edges(node):
+        for leaf in list(state.memlet_tree(edge).leaves()):
             named = leaf.data.data == node.data
             ranges = list(as_range(leaf.data.subset if named else leaf.data.other_subset).ranges)
             index = ranges.pop(dim)[0]
             rest = subsets.Range(ranges or [(0, 0, 1)])
             position = constant(index)
+            chosen = into if position is None else [into[position]]
+            for part in chosen:
+                if part not in accesses:
+                    accesses[part] = state.add_access(part)
             if position is None:
-                select_part(leaf, into, rest, index, rebuild)
+                select_part(state, leaf, node, [accesses[part] for part in into], rest, index)
                 continue
             view = leaf.dst if state.memlet_path(leaf)[0].src is node else leaf.src
             if is_view(state.sdfg, view) and get_view_edge(state, view) is leaf:
-                part = array_desc(state.sdfg, into[position])
-                logical = Laid(IndexMap.identity([str(extent) for extent in part.shape]))
-                restride_view(state.sdfg, view.data, rest, logical, part)
+                desc = array_desc(state.sdfg, into[position])
+                logical = Laid(IndexMap.identity([str(extent) for extent in desc.shape]))
+                restride_view(state.sdfg, view.data, rest, logical, desc)
             if named:
                 memlet = dace.Memlet(data=into[position], subset=rest, wcr=leaf.data.wcr, dynamic=leaf.data.dynamic)
             else:
                 leaf.data.other_subset = rest
                 memlet = leaf.data
-            rebuild(leaf, into[position], memlet, None)
-        for old in list(tree):
-            remove_path_edge(state, old)
-    state.remove_node(node)
+            reroute(state, leaf, node, accesses[into[position]], memlet)
+    remove_replaced(state, node)
 
 
 def select_part(
+    state: SDFGState,
     leaf: MultiConnectorEdge[dace.Memlet],
-    into: Sequence[str],
+    node: nodes.AccessNode,
+    accesses: Sequence[nodes.AccessNode],
     rest: subsets.Range,
     index: object,
-    rebuild: Callable[[MultiConnectorEdge[dace.Memlet], str, dace.Memlet, str | None], None],
 ) -> None:
     """A point access of a Python tasklet through the data-dependent ``index``: a read takes every part on a
     connector of its own and picks the one ``index`` names, a write stores into that one through dynamic
@@ -216,7 +257,7 @@ def select_part(
     if not isinstance(tasklet, nodes.Tasklet) or tasklet.language is not dace.Language.Python or conn is None:
         raise LayoutError(f"{leaf.data} is indexed by {index}, not a constant, outside a Python tasklet")
     which = symbolic.symstr(index)
-    parts = [f"{conn}__{k}" for k in range(len(into))]
+    parts = [f"{conn}__{k}" for k in range(len(accesses))]
     code = tasklet.code.as_string
     if reads:
         tasklet.remove_in_connector(conn)
@@ -227,20 +268,16 @@ def select_part(
         stores = "\n".join(
             f"{'if' if k == 0 else 'elif'} ({which}) == {k}:\n    {p} = {conn}" for k, p in enumerate(parts)
         )
-        tasklet.code = CodeBlock(f"{code}\n{stores}")
-    for k, part in enumerate(into):
+        tasklet.code = CodeBlock(store_where_assigned(code, conn, stores))
+    for part_conn, access in zip(parts, accesses, strict=True):
         if reads:
-            tasklet.add_in_connector(parts[k])
+            tasklet.add_in_connector(part_conn)
         else:
-            tasklet.add_out_connector(parts[k])
+            tasklet.add_out_connector(part_conn)
         memlet = dace.Memlet(
-            data=part, subset=copy.deepcopy(rest), wcr=leaf.data.wcr, dynamic=not reads or leaf.data.dynamic
+            data=access.data, subset=copy.deepcopy(rest), wcr=leaf.data.wcr, dynamic=not reads or leaf.data.dynamic
         )
-        rebuild(leaf, part, memlet, parts[k])
-
-
-def is_read_in_parts(sdfg: dace.SDFG, parts: Sequence[str]) -> bool:
-    return any(is_read(sdfg, part) for part in parts)
+        reroute(state, leaf, node, access, memlet, part_conn)
 
 
 def split_subscripts(text: str, name: str, into: Sequence[str], dim: int) -> str:
@@ -263,17 +300,10 @@ def split_subscripts(text: str, name: str, into: Sequence[str], dim: int) -> str
     return ast.unparse(Replace().visit(ast.parse(text)))
 
 
-def unzip_record(
-    sdfg: dace.SDFG, name: str, desc: data.ContainerArray, into: Sequence[str], dim: int | None
-) -> list[str]:
-    """Split the record ``name`` (a :class:`~dace.data.ContainerArray` of :class:`~dace.data.Structure`)
-    into one independent ordinary array per member, ``into[k]`` the member the structure declares at
-    ``k``: the common outer shape followed by the member's own for an array member, the common outer
-    shape alone for a scalar one. A member access of one record element becomes an access of that
-    member's array at the outer and inner indices concatenated; a whole record access names no member
-    and is refused. The record, its access nodes and its descriptor are removed; nothing generated
-    needs its C++ type. The record must be transient; interface conversion belongs to the ordinary-array path.
-    ``dim`` names no member and is ignored."""
+def unzip_record(sdfg: dace.SDFG, name: str, desc: data.ContainerArray, into: Sequence[str]) -> list[str]:
+    """Split the record ``name`` into one array per member, in the order the structure declares them: the outer
+    shape followed by the member's own. Refused: a record argument (its conversion belongs to the array form) and an
+    access of a whole element."""
     if not desc.transient:
         raise LayoutError(f"unzip of non-transient record {name!r} would lose its native interface")
     structure = desc.stype
@@ -315,10 +345,7 @@ def unzip_record(
 
 
 def check_record_split(sdfg: dace.SDFG, name: str, structure: data.Structure) -> None:
-    """Every access of the record ``name`` fit for the split: a tasklet at its leaf, the record
-    element's outer subset an exact scalar one, and the member its tasklet names one of the structure,
-    indexed by as many points as the member has dimensions; anything else is refused before the record
-    is split."""
+    """Refuse every access of the record that is no exact point access of one member by a tasklet."""
     for edge in sdfg.all_interstate_edges():
         named = sorted({name} & {str(s) for s in edge.data.read_symbols()})
         if named:
@@ -337,9 +364,7 @@ def check_record_split(sdfg: dace.SDFG, name: str, structure: data.Structure) ->
                     "nested use is no record member access"
                 )
         for node in access_nodes:
-            for edge in list(state.out_edges(node)) + list(state.in_edges(node)):
-                if edge not in state.edges():
-                    continue
+            for edge in state.all_edges(node):
                 for leaf in state.memlet_tree(edge).leaves():
                     if leaf.data.is_empty():
                         raise LayoutError(
@@ -366,10 +391,7 @@ def check_record_split(sdfg: dace.SDFG, name: str, structure: data.Structure) ->
 
 
 def split_points(text: str) -> list[str]:
-    """The comma-separated expressions of a member's subscript ``text``, split on the commas it holds
-    at no nesting depth of a call, a bracket or a brace: an index spelled as a call (``CMod(i, 4)``,
-    ``__int_floor(i, 4)``) keeps the comma of its arguments, so the subscript splits into one
-    expression per index of the member."""
+    """``text`` split on its top-level commas: an index may be a call (``CMod(i, 4)``) with commas of its own."""
     parts: list[str] = []
     depth = 0
     start = 0
@@ -386,9 +408,7 @@ def split_points(text: str) -> list[str]:
 
 
 def bracket_points(code: str, open_at: int) -> tuple[str, int]:
-    """The subscript text between the brackets opening at ``open_at`` and their matching close, and
-    the offset just past that close: a subscript holding an inner bracket (``values[B[i]]``) keeps it,
-    and an unterminated one is refused."""
+    """The subscript that opens at ``open_at``, with any bracket nested in it, and the offset past its close."""
     depth = 0
     for at in range(open_at, len(code)):
         if code[at] == "[":
@@ -403,13 +423,8 @@ def bracket_points(code: str, open_at: int) -> tuple[str, int]:
 def record_member(
     tasklet: nodes.Tasklet, conn: str, structure: data.Structure
 ) -> tuple[str, list[str], tuple[int, int]]:
-    """The member (and its raw index expressions, and the exact span of the access) the record
-    connector ``conn`` of ``tasklet``'s code accesses: the one member per connector the zip record
-    path writes. A member the structure does not have, or two members through one connector, is
-    refused. The subscript splits on the commas it holds at no nesting depth, so a lane spelled as a
-    call (``CMod(i, 4)``, ``__int_floor(i, 4)``) keeps the comma of its arguments; the span covers
-    the connector, the member and the whole subscript, so the access leaves the code as one exact
-    splice."""
+    """The one member the code of ``tasklet`` accesses through the record connector ``conn``: its name, its index
+    expressions and the span of the whole access in the code."""
     code = tasklet.code.as_string
     pattern = re.compile(rf"(?<![\w]){re.escape(conn)}\.(\w+)")
     matches = list(pattern.finditer(code))
@@ -427,8 +442,7 @@ def record_member(
 
 
 def record_inner(structure: data.Structure, member: str, inner: Sequence[str]) -> list[object]:
-    """The member's index expressions as one point index each: a member of that rank, indexed by a
-    point; a range or a wrong rank is refused."""
+    """``inner`` as the point index of ``member``, one expression per dimension."""
     own = structure.members[member]
     rank = len(own.shape) if isinstance(own, data.Array) else 0
     if len(inner) != rank:
@@ -447,35 +461,16 @@ def record_inner(structure: data.Structure, member: str, inner: Sequence[str]) -
 def split_record_access(
     state: SDFGState, node: nodes.AccessNode, structure: data.Structure, outputs: dict[str, str]
 ) -> None:
-    """Each memlet path through access node ``node`` of the record rebuilt from a new access node of
-    the member its tasklet names, the record element's outer indices and the member's inner ones
-    concatenated addressing that member's array; the member access the tasklet's code names is folded
-    into the memlet. ``node`` is then removed."""
+    """``node`` replaced by one access node per member its tasklets name, each member's index folded from the code
+    into the memlet."""
     accesses: dict[str, nodes.AccessNode] = {}
-
-    def rebuild(leaf: MultiConnectorEdge[dace.Memlet], part: str, memlet: dace.Memlet, conn: str | None) -> None:
-        """The path of ``leaf`` from (or to) a new access node of ``part`` carrying ``memlet``, at
-        connector ``conn`` of its code node (None: the connector it had)."""
-        path = state.memlet_path(leaf)
-        access = accesses.setdefault(part, state.add_access(part))
-        if path[0].src is node:
-            scopes = [e.dst for e in path[:-1]]
-            state.add_memlet_path(access, *scopes, leaf.dst, dst_conn=conn or leaf.dst_conn, memlet=memlet)
-        else:
-            scopes = [e.src for e in path[1:]]
-            state.add_memlet_path(leaf.src, *scopes, access, src_conn=conn or leaf.src_conn, memlet=memlet)
-
-    for edge in list(state.out_edges(node)) + list(state.in_edges(node)):
-        if edge not in state.edges():
-            continue
-        tree = state.memlet_tree(edge)
-        for leaf in list(tree.leaves()):
+    for edge in state.all_edges(node):
+        for leaf in list(state.memlet_tree(edge).leaves()):
             reads = state.memlet_path(leaf)[0].src is node
             tasklet = leaf.dst if reads else leaf.src
             conn = leaf.dst_conn if reads else leaf.src_conn
-            if not isinstance(tasklet, nodes.Tasklet) or conn is None:
-                raise LayoutError(f"{state.label}: {leaf.data} reaches a record member outside a tasklet")
-            member, inner, span = record_member(tasklet, conn, structure)
+            assert isinstance(tasklet, nodes.Tasklet) and conn is not None, "check_record_split lets only these through"
+            member, inner, (begin, end) = record_member(tasklet, conn, structure)
             indices = record_inner(structure, member, inner)
             part = outputs[member]
             outer = copy.deepcopy(list(as_range(leaf.data.subset).ranges))
@@ -486,9 +481,8 @@ def split_record_access(
                 dynamic=leaf.data.dynamic,
             )
             code = tasklet.code.as_string
-            begin, finish = span
-            tasklet.code = CodeBlock(f"{code[:begin]}{conn}{code[finish:]}", tasklet.language)
-            rebuild(leaf, part, memlet, None)
-        for old in list(tree):
-            remove_path_edge(state, old)
-    state.remove_node(node)
+            tasklet.code = CodeBlock(f"{code[:begin]}{conn}{code[end:]}", tasklet.language)
+            if part not in accesses:
+                accesses[part] = state.add_access(part)
+            reroute(state, leaf, node, accesses[part], memlet)
+    remove_replaced(state, node)
