@@ -66,7 +66,7 @@ def strided_slice(A: dace.float64[6, 6], B: dace.float64[6, 6]) -> None:
 def test_view_of_a_strided_slice(simplify: bool) -> None:
     # Reproducer (never remove): the view of A[0:6:2] lost the step and read rows 0, 1, 2.
     sdfg = strided_slice.to_sdfg(simplify=simplify)
-    sdfg.name = f"strided_slice_{simplify}"
+    variant(sdfg, f"{simplify}")
     same(sdfg, [permute("A")], data())
 
 
@@ -83,7 +83,7 @@ def test_views_of_views_in_a_map(simplify: bool) -> None:
     # Reproducer (never remove): a view of a view kept the old strides, and simplified views of one map entry
     # could not be copied apart.
     sdfg = two_views.to_sdfg(simplify=simplify)
-    sdfg.name = f"two_views_{simplify}"
+    variant(sdfg, f"{simplify}")
     same(sdfg, [permute("A")], data())
 
 
@@ -98,7 +98,7 @@ def mirrored_rows(A: dace.float64[6, 6], B: dace.float64[6, 6]) -> None:
 def test_nested_sdfg_in_a_nested_sdfg(operations: list[dict[str, object]]) -> None:
     # Reproducer (never remove): only the first level of nested SDFGs was rewritten.
     sdfg = mirrored_rows.to_sdfg(simplify=False)
-    sdfg.name = f"mirrored_rows_{operations[0]['array']}"
+    variant(sdfg, f"{operations[0]['array']}")
     same(sdfg, operations, data())
 
 
@@ -128,7 +128,7 @@ def leave_early(A: dace.float64[6, 6], B: dace.float64[6, 6], k: dace.int64) -> 
 def test_early_return_converts_back(operations: list[dict[str, object]]) -> None:
     # Reproducer (never remove): a return left the arguments as they came in.
     sdfg = leave_early.to_sdfg(simplify=True)
-    sdfg.name = f"leave_early_{operations[0]['action']}"
+    variant(sdfg, f"{operations[0]['action']}")
     same(sdfg, operations, data(), k=2)
 
 
@@ -142,7 +142,7 @@ def copy_slices(A: dace.float64[6, 6], B: dace.float64[6, 6]) -> None:
 def test_slices_of_zipped_arrays(simplify: bool) -> None:
     # Reproducer (never remove): zipping the second field moved the view side of the first field's view edge.
     sdfg = copy_slices.to_sdfg(simplify=simplify)
-    sdfg.name = f"copy_slices_{simplify}"
+    variant(sdfg, f"{simplify}")
     same(sdfg, [{"action": "zip", "arrays": ["A", "B"], "into": "W"}], data())
 
 
@@ -157,7 +157,7 @@ def test_slices_of_an_unzipped_array(simplify: bool) -> None:
     # Reproducer (never remove): a view of one part kept the strides of the whole array, and a memlet copy lost
     # its other side.
     sdfg = copy_lanes.to_sdfg(simplify=simplify)
-    sdfg.name = f"copy_lanes_{simplify}"
+    variant(sdfg, f"{simplify}")
     arrays = {"W": np.arange(72.0).reshape(6, 6, 2), "B": np.zeros((6, 6))}
     same(sdfg, [{"action": "unzip", "array": "W", "into": ["W0", "W1"], "dim": 2}], arrays)
 

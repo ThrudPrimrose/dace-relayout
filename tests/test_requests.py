@@ -3,6 +3,8 @@
 """The JSON form of a request: one object per operation, mapped one to one onto the operation classes,
 its refusals, and the JSON Schema generated from the registry."""
 
+from collections.abc import Mapping
+
 import pytest
 
 from relayout.ops import OPERATIONS, ArraySpec, Block, Cast, Distribute, Precision, Requests, Scheme, Startup
@@ -152,7 +154,7 @@ if __name__ == "__main__":
     test_the_json_schema_has_one_branch_per_action()
 
 
-def refusal(*operations: dict[str, object], grid: list[str] | None = None, ranks: int | None = None) -> str:
+def refusal(*operations: Mapping[str, object], grid: list[str] | None = None, ranks: int | None = None) -> str:
     """What a request on a 2-d array ``A`` refuses, through the public request interface."""
     raw = {"operations": list(operations)} | ({} if grid is None else {"startup": {"grid": grid}})
     with pytest.raises(ValueError) as refused:

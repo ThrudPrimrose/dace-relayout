@@ -126,7 +126,7 @@ def test_every_layout_case_moves_the_logical_rows(case: str, both: bool) -> None
 
 
 @dace.program
-def broadcast(X: dace.float64[P, N], Y: dace.float64[P, N], Z: dace.float64[P, N]):
+def broadcast(X: dace.float64[P, N], Y: dace.float64[P, N], Z: dace.float64[P, N]) -> None:
     dace.comm.Bcast(X, root=1)
     Z[:] = X + Y
 
@@ -157,18 +157,18 @@ def test_a_broadcast_of_a_packed_buffer_arrives(zipped: bool) -> None:
 
 
 @dace.program
-def broadcast_parts(X: dace.complex128[P, N]):
+def broadcast_parts(X: dace.complex128[P, N]) -> None:
     dace.comm.Bcast(X, root=1)
 
 
 @dace.program
-def pairwise(X: dace.complex128[P, N], Y: dace.complex128[P, N], peer: dace.int32):
+def pairwise(X: dace.complex128[P, N], Y: dace.complex128[P, N], peer: dace.int32) -> None:
     dace.comm.Send(X[:, 2], peer, 0)
     dace.comm.Recv(Y[:, 0], peer, 0)
 
 
 @dace.program
-def nonblocking(X: dace.complex128[P, N], peer: dace.int32):
+def nonblocking(X: dace.complex128[P, N], peer: dace.int32) -> None:
     request = np.empty([1], dtype=np.int32)
     dace.comm.Isend(X[0, :], peer, 0, request[0])
     dace.comm.Waitall(request)

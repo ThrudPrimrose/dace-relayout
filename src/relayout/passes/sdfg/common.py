@@ -296,7 +296,9 @@ def control_flow_reads(sdfg: dace.SDFG) -> set[str]:
     for state in sdfg.states():
         for node in state.nodes():
             if isinstance(node, nodes.NestedSDFG):
-                read.update(str(s) for value in node.symbol_mapping.values() for s in symbolic.free_symbols_and_functions(value))
+                read.update(
+                    str(s) for value in node.symbol_mapping.values() for s in symbolic.free_symbols_and_functions(value)
+                )
     return read
 
 

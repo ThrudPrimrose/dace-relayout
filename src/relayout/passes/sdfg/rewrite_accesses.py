@@ -11,8 +11,10 @@ import ast
 import copy
 from collections.abc import Callable, Collection, Iterator, Sequence
 from dataclasses import dataclass
+from typing import cast
 
 import dace
+import sympy
 from dace import data, nodes, subsets, symbolic
 from dace.libraries.standard.nodes.copy import CopyLibraryNode
 from dace.sdfg.state import ControlFlowBlock, SDFGState
@@ -29,7 +31,6 @@ from relayout.passes.sdfg.common import (
     fully_written,
     is_read,
     is_written,
-    remove_path_edge,
     rewrite_control_flow,
 )
 from relayout.passes.sdfg.library_rules import library_rule
@@ -197,7 +198,7 @@ def restride_view(
     strides = placement.view_strides(varying, target)
     if strides is None:
         raise LayoutError(f"{view!r} views a slice of an array laid out by cuts or a shuffle; copy the slice instead")
-    desc.strides = tuple(stride * ranges[d][2] for stride, d in zip(strides, varying, strict=True))
+    desc.strides = tuple(cast("sympy.Expr", stride) * ranges[d][2] for stride, d in zip(strides, varying, strict=True))
     restride_users(sdfg, view)
 
 
@@ -250,7 +251,9 @@ def expand_direct_copies(state: SDFGState, name: str) -> None:
             if boxes[k] is None:  # as DaCe places it: the whole array unless the volumes differ, else the same indices
                 other = as_range(boxes[1 - k])
                 whole = subsets.Range.from_array(state.sdfg.arrays[end.data])
-                differ = symbolic.equal(other.num_elements(), whole.num_elements()) is False
+                differ = (
+                    symbolic.equal(sympy.sympify(other.num_elements()), sympy.sympify(whole.num_elements())) is False
+                )
                 boxes[k] = other if differ else whole
         read = dace.Memlet(data=source.data, subset=copy.deepcopy(boxes[0]))
         write = dace.Memlet(data=target.data, subset=copy.deepcopy(boxes[1]), wcr=memlet.wcr)

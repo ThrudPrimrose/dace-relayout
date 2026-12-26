@@ -61,7 +61,9 @@ def zip_arrays(
     has no such boundary and refuses them."""
     named = kept_uses(sdfg, fields, keep)
     if named and (outer_rank is not None or len({sdfg.arrays[field].dtype for field in fields}) != 1):
-        raise LayoutError(f"zip of {list(fields)} into a struct: keep_layout {named} touch a field; zip arrays of one type")
+        raise LayoutError(
+            f"zip of {list(fields)} into a struct: keep_layout {named} touch a field; zip arrays of one type"
+        )
     if outer_rank is not None:
         return zip_struct(sdfg, fields, into, outer_rank=outer_rank)
     descs = [array_desc(sdfg, field) for field in fields]
