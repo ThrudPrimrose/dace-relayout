@@ -10,8 +10,11 @@
 - Python `keep_layout` refuses a call that takes a slice, a transpose or a reshape of a requested array, which got
   the laid-out cells. A local that may view another array is refused, not copied. A write through an array held in a
   dict now comes back.
-- The `zip_complex` pass refuses parts whose complex name is an array the program uses, which it overwrote. It keeps real code
-  that it wrongly turned into complex code where a name is assigned twice or a part of a local value is taken.
+- The `zip_complex` pass refuses parts whose complex name is an array the program uses, which it overwrote. It keeps
+  real code that it wrongly turned into complex code where a name is assigned twice or a part of a local value is
+  taken.
+- SDFG `keep_layout` is honoured by `zip`, which ignored it. A request that splits an array a kept node takes is
+  refused.
 
 ## 0.6.1 (2026-12-26)
 

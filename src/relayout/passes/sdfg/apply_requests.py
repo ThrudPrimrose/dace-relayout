@@ -40,7 +40,7 @@ from relayout.passes.sdfg.zip_complex import zip_complex
 from relayout.passes.sdfg.zip_arrays import zip_arrays
 from relayout.passes.sdfg.common import LayoutError, array_desc
 from relayout.passes.sdfg.placement import Laid
-from relayout.passes.sdfg.rewrite_accesses import Kept, bridge, isolate
+from relayout.passes.sdfg.rewrite_accesses import Kept, bridge, isolate, kept_uses
 from relayout.passes.single_node import unapplied
 
 __all__ = ["SdfgCast", "apply_requests"]
@@ -104,12 +104,20 @@ def apply_requests(
         return {n: d for n, d in sdfg.arrays.items() if isinstance(d, data.Array) and not isinstance(d, data.View)}
 
     state = requests.run([spec(name, desc) for name, desc in arrays().items()])
+
+    def split_apart(names: list[str]) -> None:
+        """Refuse a split of an array that a ``keep_layout`` node takes: it changes the node's interior."""
+        named = kept_uses(sdfg, names, requests.keep_layout)
+        if named:
+            raise LayoutError(f"keep_layout {named} touch {names}, which the request splits into parts")
+
     working: dict[str, str] = {}
     stacked: dict[str, int] = {}  # a zipped array's field dimension, which its unzip splits along by default
     for op in requests.operations:
         if isinstance(op, UnzipComplex):
             names = list(op.arrays) if op.arrays is not None else complex_arrays(sdfg)
             sources = {working.pop(n, n): complex_parts(n) for n in names}
+            split_apart(list(sources))
             split_complex(sdfg, with_copies(sdfg, sources), op.compute.value, () if convert else tuple(sources))
             continue
         if isinstance(op, ZipComplex):
@@ -119,6 +127,7 @@ def apply_requests(
         if splits_complex(sdfg, working, op):
             assert isinstance(op, Unzip)
             source = working.pop(op.array, op.array)
+            split_apart([source])
             split_complex(sdfg, with_copies(sdfg, {source: op.into}), passed=() if convert else (source,))
             continue
         if isinstance(op, Cast):
@@ -132,13 +141,15 @@ def apply_requests(
             shape = [str(extent) for extent in original.shape]
             bridge(kept, working[op.array], shape, Laid(IndexMap.identity(shape)))
         elif isinstance(op, Zip):
-            zip_arrays(sdfg, [working.pop(name, name) for name in op.arrays], op.into, op.dim)
+            fields = [working.pop(name, name) for name in op.arrays]
+            zip_arrays(sdfg, fields, op.into, op.dim, keep=requests.keep_layout)
             if not isinstance(sdfg.arrays[op.into].dtype, dace.struct):
                 stacked[op.into] = len(sdfg.arrays[op.into].shape) - 1 if op.dim is None else op.dim
         elif isinstance(op, Unzip):
             source = working.pop(op.array, op.array)  # a cast array splits as cast
             last = len(sdfg.arrays[source].shape) - 1
             dim = stacked.pop(op.array, last) if op.dim is None else op.dim
+            split_apart([source])
             unzip_array(sdfg, source, op.into, dim)
     pending: list[MpiBuffer] = []
     for name in sorted(laid_out):

@@ -186,3 +186,43 @@ def test_a_cast_that_reaches_a_kept_node_is_refused() -> None:
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__]))
+
+
+def test_zip_honours_keep_layout() -> None:
+    # Reproducer (never remove): the kept nested SDFG got the zipped array, its interior rewritten.
+    sdfg = outer("keep_zipped")
+    zipped = {"action": "zip", "arrays": ["A", "B"], "into": "W"}
+    apply_requests(sdfg, parse_requests({"operations": [zipped], "keep_layout": [inner.name]}))
+    (nested,) = [n for n, _ in sdfg.all_nodes_recursive() if isinstance(n, dace.nodes.NestedSDFG)]
+    assert len(nested.sdfg.arrays["A"].shape) == 2
+    a = np.random.default_rng(0).standard_normal((6, 12))
+    b = np.zeros((6, 12))
+    expected = (a + np.arange(12)) * 3.0 + np.arange(6)[:, None]
+    sdfg(A=a, B=b, N=6, M=12)
+    np.testing.assert_allclose(b, expected - 1.0)
+
+
+@pytest.mark.parametrize(
+    "operation", [{"action": "unzip_complex", "arrays": ["Z"]}, {"action": "unzip", "array": "Z", "into": ["r", "i"]}]
+)
+def test_a_split_of_an_array_a_kept_node_takes_is_refused(operation: dict[str, object]) -> None:
+    # Reproducer (never remove): the split reached into the kept nested SDFG.
+    body = dace.SDFG("keep_split_body")
+    body.add_array("x", [4], dace.complex128)
+    state = body.add_state()
+    state.add_mapped_tasklet(
+        "twice",
+        {"i": "0:4"},
+        {"a": dace.Memlet("x[i]")},
+        "b = a * 2",
+        {"b": dace.Memlet("x[i]")},
+        external_edges=True,
+    )
+    sdfg = dace.SDFG("keep_split")
+    sdfg.add_array("Z", [4], dace.complex128)
+    call = sdfg.add_state()
+    node = call.add_nested_sdfg(body, {"x"}, {"x"})
+    call.add_edge(call.add_read("Z"), None, node, "x", dace.Memlet("Z[0:4]"))
+    call.add_edge(node, "x", call.add_write("Z"), None, dace.Memlet("Z[0:4]"))
+    with pytest.raises(LayoutError, match="keep_layout"):
+        apply_requests(sdfg, parse_requests({"operations": [operation], "keep_layout": [body.name]}))

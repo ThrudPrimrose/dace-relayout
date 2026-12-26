@@ -8,7 +8,7 @@ outer rank and a scalar member per source without one.
 """
 
 import copy
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 
 import dace
 from dace import data, nodes, subsets
@@ -34,6 +34,7 @@ from relayout.passes.sdfg.common import (
 from relayout.passes.sdfg.placement import Field
 from relayout.passes.sdfg.rewrite_accesses import (
     expand_direct_copies,
+    kept_uses,
     move_array,
     nested_uses,
 )
@@ -48,13 +49,19 @@ def zip_arrays(
     dim: int | None = None,
     *,
     outer_rank: int | None = None,
+    keep: Collection[str] = (),
 ) -> str:
     """Fuse ``sdfg``'s arrays ``fields`` (one shape, one element type) into the new transient ``into``,
     stacked along a new dimension at ``dim`` (None: last; ``into[..., k]`` is ``fields[k]``), the inverse of
     :func:`unzip_array`. Arguments keep their descriptors and are converted in and out (:func:`move_array`).
     With ``outer_rank``, the arrays instead become the members of one block record: a common outer shape
     of that rank, an array member per source with a nonempty shape suffix beyond it and a scalar member
-    per source without one, :func:`zip_struct`'s record path."""
+    per source without one, :func:`zip_struct`'s record path. The nested SDFGs and library nodes in ``keep``
+    keep the field's own array (:func:`~relayout.passes.sdfg.rewrite_accesses.bridge`); a struct or record zip
+    has no such boundary and refuses them."""
+    named = kept_uses(sdfg, fields, keep)
+    if named and (outer_rank is not None or len({sdfg.arrays[field].dtype for field in fields}) != 1):
+        raise LayoutError(f"zip of {list(fields)} into a struct: keep_layout {named} touch a field; zip arrays of one type")
     if outer_rank is not None:
         return zip_struct(sdfg, fields, into, outer_rank=outer_rank)
     descs = [array_desc(sdfg, field) for field in fields]
@@ -74,7 +81,7 @@ def zip_arrays(
     zipped.set_shape(shape, strides=packed_strides(shape), total_size=product(shape))
     sdfg.add_datadesc(into, zipped, find_new_name=False)
     for k, field in enumerate(fields):
-        move_array(sdfg, field, into, Field(k, dim))
+        move_array(sdfg, field, into, Field(k, dim), keep=keep)
     propagation.propagate_memlets_sdfg(sdfg)
     return into
 

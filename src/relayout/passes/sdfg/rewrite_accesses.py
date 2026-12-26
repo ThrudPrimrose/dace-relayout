@@ -17,6 +17,7 @@ from dace import data, nodes, subsets, symbolic
 from dace.libraries.standard.nodes.copy import CopyLibraryNode
 from dace.sdfg.state import ControlFlowBlock, SDFGState
 from dace.sdfg.utils import get_view_edge
+from ordered_set import OrderedSet
 
 from relayout.layout import IndexMap
 from relayout.passes.sdfg.common import (
@@ -46,6 +47,7 @@ __all__ = [
     "expand_direct_copies",
     "is_view",
     "isolate",
+    "kept_uses",
     "keeps_layout",
     "move_array",
     "nested_uses",
@@ -375,6 +377,24 @@ class Kept:
     transient: str
     reads: bool
     writes: bool
+
+
+def kept_uses(sdfg: dace.SDFG, names: Collection[str], keep: Collection[str]) -> list[str]:
+    """The ``keep`` nodes an array of ``names`` reaches, directly or through nested SDFGs."""
+    found = OrderedSet[str]([])
+    for state in sdfg.states():
+        for node in state.nodes():
+            if not isinstance(node, (nodes.NestedSDFG, nodes.LibraryNode)):
+                continue
+            edges = [(e, e.dst_conn) for e in state.in_edges(node)] + [(e, e.src_conn) for e in state.out_edges(node)]
+            inner = {conn for edge, conn in edges if edge.data.data in names and conn is not None}
+            if not inner:
+                continue
+            if keeps_layout(node, keep):
+                found.add(node.sdfg.name if isinstance(node, nodes.NestedSDFG) else node.label)
+            elif isinstance(node, nodes.NestedSDFG):
+                found.update(kept_uses(node.sdfg, inner, keep))
+    return list(found)
 
 
 def isolate(sdfg: dace.SDFG, name: str, original: data.Array, keep: Collection[str]) -> list[Kept]:
