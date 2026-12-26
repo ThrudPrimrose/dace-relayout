@@ -15,6 +15,7 @@
   taken.
 - SDFG `keep_layout` is honoured by `zip`, which ignored it. A request that splits an array a kept node takes is
   refused.
+- An MPI broadcast of a laid-out or zipped array that needs packing reaches every rank. Only the root had the data.
 
 ## 0.6.1 (2026-12-26)
 

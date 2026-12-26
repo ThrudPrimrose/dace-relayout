@@ -33,7 +33,7 @@ from relayout.passes.sdfg.common import (
     rewrite_control_flow,
 )
 from relayout.passes.sdfg.library_rules import library_rule
-from relayout.passes.sdfg.pack_mpi_buffers import MpiBuffer, mpi_buffer, packed_transfer
+from relayout.passes.sdfg.pack_mpi_buffers import MpiBuffer, mpi_buffer, pack_mpi_buffers
 from relayout.passes.sdfg.placement import (
     Laid,
     Placement,
@@ -142,6 +142,7 @@ def rewrite_accesses_in(
 ) -> None:
     """:func:`rewrite_accesses` within ``sdfg`` itself (its nested SDFGs done)."""
     target_desc = array_desc(sdfg, target)
+    own: list[MpiBuffer] = [] if pending is None else pending
     for state in sdfg.states() if states is None else states:
         expand_direct_copies(state, name)
         for copy_node in [n for n in state.nodes() if isinstance(n, CopyLibraryNode)]:
@@ -157,11 +158,9 @@ def rewrite_accesses_in(
             subset = memlet.subset
             assert subset is not None, "a non-empty memlet has a subset"
             packs = memlet.data == name and mpi_buffer(edge) and not placement.in_order(subset, target_desc)
-            if packs and pending is None:
-                packed_transfer(sdfg, state, edge, target, placement, subset)
-            elif memlet.data == name:
-                if packs and pending is not None:
-                    pending.append(MpiBuffer(sdfg, state, edge, target, placement, copy.deepcopy(subset)))
+            if memlet.data == name:
+                if packs:
+                    own.append(MpiBuffer(sdfg, state, edge, target, placement, copy.deepcopy(subset)))
                 view = next((n for n in (edge.src, edge.dst) if is_view(sdfg, n)), None)
                 if view is not None:
                     restride_view(sdfg, view.data, subset, placement, target_desc)
@@ -171,6 +170,8 @@ def rewrite_accesses_in(
                 library_rule(state, edge, placement)
             elif memlet.other_subset is not None and (edge.src in renamed or edge.dst in renamed):
                 memlet.other_subset = placement.box(memlet.other_subset)
+    if pending is None:
+        pack_mpi_buffers(own)
     if states is None:
         rewrite_control_flow(sdfg, lambda text: rewrite_subscripts(text, name, target, placement.point))
 

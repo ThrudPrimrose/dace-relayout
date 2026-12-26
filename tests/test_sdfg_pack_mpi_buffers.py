@@ -15,6 +15,7 @@ from dace import nodes
 from dace.sdfg.utils import distributed_compile
 from relayout.passes.sdfg.pack_mpi_buffers import MpiBuffer, pack_mpi_buffers
 from relayout.passes.sdfg.relayout_array import relayout_array
+from relayout.passes.sdfg.zip_arrays import zip_arrays
 from dace.libraries.standard.nodes.copy import CopyLibraryNode
 from relayout.layout import IndexMap
 from relayout.ops import ArraySpec, Block, Operation, Pad, Permute, Shuffle, run
@@ -118,6 +119,37 @@ def test_every_layout_case_moves_the_logical_rows(case: str, both: bool) -> None
         relayout_array(sdfg, "B", layout, pending)
     pack_mpi_buffers(pending)
     check_exchange(sdfg, 6)
+
+
+@dace.program
+def broadcast(X: dace.float64[P, N], Y: dace.float64[P, N], Z: dace.float64[P, N]):
+    dace.comm.Bcast(X, root=1)
+    Z[:] = X + Y
+
+
+@pytest.mark.mpi
+@pytest.mark.parametrize("zipped", [False, True], ids=["permuted", "zipped"])
+def test_a_broadcast_of_a_packed_buffer_arrives(zipped: bool) -> None:
+    """Reproducer (never remove): a Bcast works in place, but a packed laid-out buffer got one transient to send
+    from and another to receive into, so no rank but the root saw the data."""
+    comm = mpi_or_skip().COMM_WORLD
+    size, rank = comm.Get_size(), comm.Get_rank()
+    if size < 2:
+        pytest.skip("needs mpirun -n >= 2")
+    sdfg = broadcast.to_sdfg(simplify=True)
+    variant(sdfg, f"zipped_{zipped}")
+    if zipped:
+        zip_arrays(sdfg, ["X", "Y"], "XY")
+    else:
+        relayout_array(sdfg, "X", laid([Permute("A", ("i1", "i0"))]))
+    function = distributed_compile(sdfg, comm)
+    x = np.arange(size * 3, dtype=np.float64).reshape(size, 3) + 100 * rank
+    y = np.ones((size, 3))
+    z = np.zeros((size, 3))
+    function(X=x, Y=y, Z=z, P=size, N=3)
+    root = np.arange(size * 3, dtype=np.float64).reshape(size, 3) + 100
+    np.testing.assert_array_equal(x, root)
+    np.testing.assert_array_equal(z, root + 1)
 
 
 if __name__ == "__main__":
