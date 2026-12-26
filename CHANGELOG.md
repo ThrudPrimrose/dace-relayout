@@ -15,6 +15,16 @@ Every fix below is for a request that changed what a program computes, or that w
 - Python passes fill the receive buffer of an MPI call before it is packed, and refuse a permuted array in an mpi4py call
   they do not know. They read masks, negative indices and `np.newaxis` right on padded and blocked arrays, count tiles of
   loops with composite bounds right, and take array sizes as they were at the call when the function reassigns them.
+- An MPI call moves both sides in one element type when a cast covers only one of them, and sends a result computed from a
+  permuted array in the program's order. Writes and receives through `A.reshape(-1)` or `A.ravel()` reach the array.
+- SDFG `zip` keeps a write before the reads that follow it. Conditional writes work in struct `zip`, `unzip` and
+  `unzip_complex`, and `unzip` takes stencils that it refused as an isolated node.
+- A receive is unpacked after the wait on its own request, and nonblocking collectives after theirs. Ranks that receive
+  nothing keep their buffer.
+- The search converts an argument before a loop that may run zero times, and refuses an array that a condition reads.
+- `Requests.named` includes the arrays of `unzip_complex` and `zip_complex`.
+- Removed: `zip_struct`, `indirect_accesses`, `IndirectAccess`, `conflict_report`, `ConflictRow`,
+  `brute_force_trajectories`, and the option `pending` of the Python `zip_arrays`.
 
 ## 0.7.0 (2026-12-26)
 
