@@ -20,7 +20,7 @@ from dace.libraries.standard.nodes.fill import FillLibraryNode
 from dace.libraries.standard.nodes.reduce import Reduce
 from dace.properties import CodeBlock
 from dace.sdfg.graph import MultiConnectorEdge
-from dace.sdfg.state import ConditionalBlock, LoopRegion, ReturnBlock, SDFGState
+from dace.sdfg.state import AbstractControlFlowRegion, ConditionalBlock, LoopRegion, ReturnBlock, SDFGState
 from dace.sdfg.utils import get_view_edge
 
 from relayout.layout import IndexMap
@@ -347,7 +347,7 @@ def control_flow_reads(sdfg: dace.SDFG) -> set[str]:
     statements and in the symbol mappings of its nested SDFGs."""
     read = {str(s) for edge in sdfg.all_interstate_edges() for s in edge.data.read_symbols()}
     for block in sdfg.all_control_flow_blocks():
-        if not isinstance(block, SDFGState):  # a state holds no condition
+        if isinstance(block, AbstractControlFlowRegion):  # states, break, continue and return hold no expression
             read.update(str(s) for code in block.get_meta_codeblocks() for s in code.get_free_symbols())
     for state in sdfg.states():
         for node in state.nodes():
