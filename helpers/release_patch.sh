@@ -13,7 +13,7 @@
 #   helpers/release_patch.sh --without-green-ci  # release without the CI check (CI down); test locally first
 #   helpers/release_patch.sh --minor    # minor release vX.Y.Z -> vX.(Y+1).0; combines with any flag above
 # Needs gh (authenticated), uv, and for the upload TWINE_USER and TWINE_TOKEN in the environment (never in a file).
-# The same script lives in dace-relayout, dace-alloy, dace-fortran and tactics; keep the copies identical.
+# The same script lives in dace-relayout, dace-alloy, dace-fortran, tactics and fp-arena; keep the copies identical.
 set -euo pipefail
 ulimit -c 0
 die() { echo "release_patch.sh: $*" >&2; exit 1; }
@@ -44,7 +44,7 @@ slug="$(gh repo view --json nameWithOwner -q .nameWithOwner)"
 # dropped, so the package resolves to that PyPI release: our packages pin released versions, never git tags or commits.
 # The bumps (and the relocked uv.lock) go into the release commit itself, pushed to main with the tag; no pull request.
 # When the CI of that commit fails because a dependency's release broke this repository, fix it in the dependency and
-# release that again. Release order (dependencies first): dace-extended, dace-fortran, dace-relayout and
+# release that again. Release order (dependencies first): dace-extended, dace-fortran, fp-arena, dace-relayout and
 # dace-alloy, hpcagent-bench, tactics.
 pin_bumps() { python3 - "$1" <<'EOF'
 import json
@@ -57,7 +57,7 @@ import urllib.error
 import urllib.request
 
 # hpcagent-bench is left out: its pin moves by hand, together with the hpcagent-agent git source it needs.
-OURS = ["dace-extended", "dace-fortran", "dace-relayout", "dace-alloy", "dace-tactics"]
+OURS = ["dace-extended", "dace-fortran", "fp-arena", "dace-relayout", "dace-alloy", "dace-tactics"]
 dry = sys.argv[1] == "1"
 path = pathlib.Path("pyproject.toml")
 text = path.read_text()
@@ -73,10 +73,19 @@ def newest(name: str) -> str:
         return ""
 
 
+def order(version: str) -> tuple[tuple[int, ...], str, int]:
+    """Sort key of X.Y.Z or a pre-release of it (2.0.0a8), which comes before its final version."""
+    match = re.fullmatch(r"([0-9]+(?:\.[0-9]+)*)(?:(a|b|rc)([0-9]+))?", version)
+    if match is None:
+        sys.exit(f"cannot order version {version!r}")
+    numbers = tuple(int(part) for part in match.group(1).split("."))
+    return numbers + (0,) * (4 - len(numbers)), match.group(2) or "z", int(match.group(3) or 0)
+
+
 for name in OURS:
     if name == own:
         continue
-    bound = re.compile(rf'(["\']{re.escape(name)}(?:\[[^\]]*\])?>=)([0-9][0-9.]*)')
+    bound = re.compile(rf'(["\']{re.escape(name)}(?:\[[^\]]*\])?>=)([0-9][0-9a-z.]*)')
     source = re.compile(rf'^{re.escape(name)} = \{{ git = "([^"]+)", (?:rev|tag|branch) = "([^"]+)" \}}\n', re.MULTILINE)
     if not bound.search(text) and not source.search(text):
         continue
@@ -88,10 +97,11 @@ for name in OURS:
     version = newest(name)
     if not version:
         continue
+    # Only up: a floor on a pre-release (2.0.0a8) stays while PyPI's newest final version is older (1.7.0)
     for match in bound.finditer(text):
-        if match.group(2) != version:
+        if order(match.group(2)) < order(version):
             print(f"{name}>={match.group(2)} -> >={version}")
-    text = bound.sub(rf"\g<1>{version}", text)
+    text = bound.sub(lambda m: m.group(1) + max(m.group(2), version, key=order), text)
     match = source.search(text)
     if match is not None:
         print(f"{name} source git {match.group(2)[:12]} -> PyPI {version}")
