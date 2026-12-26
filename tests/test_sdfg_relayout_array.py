@@ -323,6 +323,7 @@ def test_a_reduction_that_keeps_an_axis_of_extent_one_keeps_its_place() -> None:
         relayout_array(columns.to_sdfg(simplify=True), "A", layout_of_a)
 
 
+@pytest.mark.extended  # spcl's node takes no ordering edge
 def test_a_reduction_may_wait_for_another_node() -> None:
     """Reproducer (never remove): an ordering edge ahead of the input edge was taken for the input."""
     sdfg = dace.SDFG("ordered_reduce")

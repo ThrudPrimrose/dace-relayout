@@ -423,15 +423,18 @@ def split_state(
 
 
 def wait_for_both(state: SDFGState, pair: tuple[nodes.Node, nodes.Node]) -> None:
-    """Run what reads one part of a value after both parts are written, as it ran after the whole value: it may
-    overwrite what the other part is still computed from."""
+    """Run what reads one part of a value after both parts are written, as it ran after the whole value, where it
+    overwrites an array that the other part is still computed from."""
     if not all(state.in_degree(part) for part in pair):
         return
     for part, other in (pair, pair[::-1]):
-        waiting = set(state.successors(other))
+        before = {e.src.data for e in state.edge_bfs(other, reverse=True) if isinstance(e.src, nodes.AccessNode)}
         for reader in OrderedDict.fromkeys(state.successors(part)):
-            if reader not in waiting and reader is not other:
-                state.add_nedge(other, reader, dace.Memlet())
+            after = {e.dst.data for e in state.edge_bfs(reader) if isinstance(e.dst, nodes.AccessNode)}
+            if reader is not other and before & after and reader not in {e.dst for e in state.edge_bfs(other)}:
+                # an edge into the part orders every reader, and spcl's library nodes take no ordering edge themselves
+                follows = other in {e.dst for e in state.edge_bfs(part)}
+                state.add_nedge(other, reader if follows else part, dace.Memlet())
 
 
 def part_properties(node: Any, k: int) -> None:
