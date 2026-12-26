@@ -10,7 +10,8 @@
   knows nothing of reads ``np.arange(extent)``, which turns a boolean mask into its positions too;
 - any other use of ``A`` (a slice, a whole-array operation, a call) uses the logical view of the target
   (:meth:`~relayout.passes.py.placement.Placement.view`), which numpy reads and writes through; a layout that
-  cuts or renumbers a dimension has no such view, and the use is refused by its line;
+  cuts or renumbers a dimension has no such view, and the use is refused by its line. Uses that see more than the
+  cells are rewritten first (:mod:`relayout.passes.py.logical_order`);
 - ``A.shape`` is the logical shape and ``A.dtype`` the element type;
 - an mpi4py buffer of ``A`` is recorded for :func:`~relayout.passes.py.pack_mpi_buffers.pack_mpi_buffers`.
 
@@ -53,6 +54,7 @@ from relayout.passes.py.common import (
     statement,
     where,
 )
+from relayout.passes.py.logical_order import keep_order
 from relayout.passes.py.pack_mpi_buffers import Box, MpiBuffer, pack_mpi_buffers
 from relayout.passes.py.placement import Laid, Placement
 
@@ -71,6 +73,7 @@ class Rewriter(OuterScope):
         shape: Sequence[str],
         buffers: list[MpiBuffer],
         positions: Sequence[str],
+        element: str | None = None,
     ) -> None:
         self.name = name
         self.target = target
@@ -79,6 +82,7 @@ class Rewriter(OuterScope):
         self.buffers = buffers
         self.current: ast.stmt | None = None
         self.positions = positions  # per dimension, the name its ``np.arange(extent)`` would have
+        self.element = element  # the type its MPI buffers move in (None = the target's)
         self.used: set[int] = set()  # the dimensions whose name the rewritten accesses read
         self.lower: dict[str, int] = {}  # a lower bound of each enclosing range loop's variable
 
@@ -268,7 +272,18 @@ class Rewriter(OuterScope):
         box = None if isinstance(array, ast.Name) else self.box(array)
         self.buffers.append(
             MpiBuffer(
-                call, slot, self.current, self.target, self.placement, self.shape, box, send, receive, request, listed
+                call,
+                slot,
+                self.current,
+                self.target,
+                self.placement,
+                self.shape,
+                box,
+                send,
+                receive,
+                request,
+                listed,
+                self.element,
             )
         )
         if listed is not None:
@@ -333,6 +348,10 @@ def rewrite_accesses(
     """Every access to ``name`` in ``func`` moved to ``target`` through ``placement``. With ``pending``, an MPI
     buffer is recorded there for :func:`pack_mpi_buffers`; without it, it is packed at once. Returns the statements
     the accesses need run where the array starts."""
+    view, layout = placement.view(target), placement.layout()
+    axes = None if layout is None else layout.view()
+    if view not in (None, target):  # a cut layout has no view: its whole-array uses are refused
+        keep_order(func, name, range(len(shape)) if axes is None else axes[1])
     own: list[MpiBuffer] = []
     taken = names_in(func)
     positions = [fresh_name(taken, f"relayout_at_{target}_{dim}_") for dim in range(len(shape))]

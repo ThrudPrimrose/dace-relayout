@@ -90,7 +90,9 @@ def apply_requests(
         if isinstance(op, Cast):
             source = working.get(op.array, op.array)
             convert = op.array not in requests.resident
-            target = cast_array(tree, source, op.to, known, function, convert)
+            others = {o.array for o in requests.operations if isinstance(o, Cast) and o.to == op.to}
+            alike = others | {working[other] for other in others if other in working}
+            target = cast_array(tree, source, op.to, known, function, convert, alike)
             known[target] = Array(known[source].shape, cast_element(known[source].element, op.to))
             working[op.array] = target
         elif isinstance(op, Zip):

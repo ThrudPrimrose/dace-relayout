@@ -44,7 +44,8 @@ class MpiBuffer:
     argument ``slot`` (a position or a keyword), the statement the call is in, the buffer ``target`` holding the
     array through ``placement`` (logical ``shape``), the logical ``box`` it moves (None = the whole array),
     whether it sends and receives, the request name of an ``Irecv``, and the ``[array, count, datatype]`` list or
-    tuple of the program that names the array first (None = the bare array)."""
+    tuple of the program that names the array first (None = the bare array). ``element`` is the type
+    to move the cells in (None = the target's)."""
 
     call: ast.Call
     slot: int | str
@@ -57,6 +58,7 @@ class MpiBuffer:
     receive: bool
     request: str | None
     listed: ast.List | ast.Tuple | None = None
+    element: str | None = None
 
     def put(self, value: ast.expr) -> None:
         if self.listed is not None:
@@ -100,7 +102,8 @@ def packed_moves(buffer: MpiBuffer, packed: str) -> tuple[list[ast.stmt], list[a
     if view is not None:
         cells = f"{view}[{box_subscript(buffer.ranges())}]"
         unpack = statements(f"{cells}[...] = {packed}") if buffer.receive else []
-        return [], unpack, f"np.ascontiguousarray({cells})"
+        wire = "" if buffer.element is None else f", dtype=np.{buffer.element}"
+        return [], unpack, f"np.ascontiguousarray({cells}{wire})"
     ranges = buffer.ranges()
     spans = [element for element in ranges if not isinstance(element, str)]
     params = [f"__j{k}" for k in range(len(spans))]
@@ -148,7 +151,7 @@ def shared(group: Sequence[MpiBuffer]) -> bool:
         any(b.send for b in group)
         and any(b.receive for b in group)
         and {b.slot for b in group} == slots
-        and all(b.box is None and b.listed is None for b in group)
+        and all(b.box is None and b.listed is None and b.element is None for b in group)
         and layout is not None
         and rows_outermost(layout)
     )
