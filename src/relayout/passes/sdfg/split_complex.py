@@ -32,6 +32,7 @@ from dace.sdfg.state import SDFGState
 from relayout.passes.sdfg.common import (
     LayoutError,
     as_range,
+    control_flow_reads,
     data_name,
     exit_states,
     fully_written,
@@ -156,17 +157,9 @@ def check(sdfg: dace.SDFG, parts: Mapping[str, Sequence[str]], compute: str) -> 
         taken = [p for p in pair if p in sdfg.arrays or p in sdfg.symbols]
         if taken:
             raise LayoutError(f"split of {name!r}: the parts {taken} are names the program has already")
-    for edge in sdfg.all_interstate_edges(recursive=False):
-        read = sorted(set(parts) & {str(s) for s in edge.data.read_symbols()})
-        if read:
-            raise LayoutError(f"split of {read}: an interstate edge reads them")
-    for block in sdfg.all_control_flow_blocks():
-        if isinstance(block, SDFGState):  # holds no condition
-            continue
-        for code in block.get_meta_codeblocks():
-            read = sorted(set(parts) & {str(s) for s in code.get_free_symbols()})
-            if read:
-                raise LayoutError(f"split of {read}: the condition {code.as_string!r} reads them")
+    read = sorted(set(parts) & control_flow_reads(sdfg))
+    if read:
+        raise LayoutError(f"split of {read}: an interstate edge or a condition reads them")
     everything = set(complex_arrays(sdfg)) <= set(parts)
     for state in sdfg.states():
         for node in state.nodes():

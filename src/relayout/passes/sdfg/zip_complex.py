@@ -28,7 +28,13 @@ from dace.sdfg.state import SDFGState
 from dace.sdfg.utils import dfs_topological_sort
 from dace.transformation.dataflow.tasklet_fusion import TaskletFusion
 
-from relayout.passes.sdfg.common import LayoutError, copy_through_tasklets, data_name, remove_path_edge
+from relayout.passes.sdfg.common import (
+    LayoutError,
+    control_flow_reads,
+    copy_through_tasklets,
+    data_name,
+    remove_path_edge,
+)
 from relayout.passes.sdfg.complex_arithmetic import raise_complex
 from relayout.passes.sdfg.complex_gemm import PRODUCT_NODES, merge_gemms, mergeable_products
 from relayout.passes.sdfg.split_complex import moves_data
@@ -88,10 +94,9 @@ def check(sdfg: dace.SDFG, pairs: Mapping[str, tuple[str, ...]]) -> None:
         if any(n.data == name for state in sdfg.states() if state.label not in conversions for n in state.data_nodes()):
             raise LayoutError(f"zip of {name!r}: the program uses an array of that name beside the parts")
     named = {p for pair in pairs.values() for p in pair}
-    for edge in sdfg.all_interstate_edges():
-        read = sorted(named & {str(s) for s in edge.data.read_symbols()})
-        if read:
-            raise LayoutError(f"zip of {read}: an interstate edge reads them")
+    read = sorted(named & control_flow_reads(sdfg))
+    if read:
+        raise LayoutError(f"zip of {read}: an interstate edge or a condition reads them")
     by_part = {part: (name, k) for name, pair in pairs.items() for k, part in enumerate(pair)}
     for state in sdfg.states():
         merged = {node for group in mergeable_products(state, by_part) for node in group.products.values()}

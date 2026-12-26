@@ -27,6 +27,7 @@ from relayout.passes.sdfg.common import (
     as_expr,
     as_range,
     constant,
+    control_flow_reads,
     copy_through_tasklets,
     exit_states,
     expr,
@@ -346,10 +347,10 @@ def unzip_record(sdfg: dace.SDFG, name: str, desc: data.ContainerArray, into: Se
 
 def check_record_split(sdfg: dace.SDFG, name: str, structure: data.Structure) -> None:
     """Refuse every access of the record that is no exact point access of one member by a tasklet."""
-    for edge in sdfg.all_interstate_edges():
-        named = sorted({name} & {str(s) for s in edge.data.read_symbols()})
-        if named:
-            raise LayoutError(f"unzip of {name!r}: an interstate edge reads {named}; it would read a record member")
+    if name in control_flow_reads(sdfg):
+        raise LayoutError(
+            f"unzip of {name!r}: an interstate edge or a condition reads it; it would read a record member"
+        )
     if any(True for _ in nested_uses(sdfg, name)):
         raise LayoutError(f"{name!r} flows into a nested SDFG; inline it before splitting the record")
     for state in sdfg.states():

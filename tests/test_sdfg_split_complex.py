@@ -16,6 +16,7 @@ from dace.libraries.blas.nodes.dot import Dot
 from dace.libraries.blas.nodes.gemm import Gemm
 from dace.libraries.blas.nodes.gemv import Gemv
 from dace.libraries.blas.nodes.matmul import MatMul
+from dace.sdfg.state import LoopRegion
 
 from relayout.passes.sdfg.apply_requests import apply_requests, part_pairs
 from relayout.passes.sdfg.common import LayoutError
@@ -592,6 +593,19 @@ def test_a_program_that_returns_early_converts_back_on_every_way_out(stop: int) 
     want = a * 2 if stop else a * 2 + 1
     sdfg(A=a, stop=stop, N=8)
     np.testing.assert_allclose(a, want)
+
+
+@pytest.mark.parametrize("change", ["split", "zip"])
+def test_an_array_a_condition_reads_is_refused(change: str) -> None:
+    """Reproducer (never remove): zip_complex looked at interstate edges only, so a loop condition kept reading a
+    part it had removed."""
+    sdfg = dace.SDFG("read_by_a_condition")
+    names, dtype = (["A"], dace.complex128) if change == "split" else (["A_re", "A_im"], dace.float64)
+    for name in names:
+        sdfg.add_transient(name, [4], dtype)
+    sdfg.add_node(LoopRegion("until", f"{names[0]}[1] < 100"), is_start_block=True)
+    with pytest.raises(LayoutError, match="a condition reads them"):
+        split_all(sdfg) if change == "split" else zip_complex(sdfg, {"A": ("A_re", "A_im")})
 
 
 def test_a_conditional_complex_write_stays_conditional() -> None:
