@@ -19,6 +19,7 @@ from relayout.passes.py.common import (
     arguments,
     definition,
     ensure_numpy,
+    keep_sizes,
     kernel,
     parse,
     refuse_view,
@@ -89,9 +90,10 @@ def cast_array(
             stmt.value = parse(f"({ast.unparse(stmt.value)}).astype({dtype})")
         return name
     cast = f"{name}_{target}"
+    shape = keep_sizes(func, name, spec.shape)
 
     def allocate(_: str) -> list[ast.stmt]:
-        return [statement(f"{cast} = np.empty({tuple_text(spec.shape)}, dtype={dtype})")]
+        return [statement(f"{cast} = np.empty({tuple_text(shape)}, dtype={dtype})")]
 
-    move_array(func, name, cast, Laid(IndexMap.identity(spec.shape)), spec.shape, allocate)
+    move_array(func, name, cast, Laid(IndexMap.identity(shape)), shape, allocate)
     return cast

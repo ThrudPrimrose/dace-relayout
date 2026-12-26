@@ -6,8 +6,8 @@
 - an element access ``A[i, j]`` (one scalar index per dimension) reads and writes the target's cell
   (:meth:`~relayout.passes.py.placement.Placement.access`), for every placement; a negative index counts from
   the end, as in numpy: a negative constant is offset by the extent, and where the layout pads or cuts the
-  dimension, an index the pass cannot prove non-negative (from constants and the ``range`` loops around it) is
-  taken modulo the extent;
+  dimension, a negative index of the ``range`` loops around it is taken modulo the extent, and an index the pass
+  knows nothing of reads ``np.arange(extent)``, which turns a boolean mask into its positions too;
 - any other use of ``A`` (a slice, a whole-array operation, a call) uses the logical view of the target
   (:meth:`~relayout.passes.py.placement.Placement.view`), which numpy reads and writes through; a layout that
   cuts or renumbers a dimension has no such view, and the use is refused by its line;
@@ -28,6 +28,7 @@ from relayout.passes.py.common import (
     MPI_BUFFERS,
     MPI_UNPACKED,
     LayoutError,
+    OuterScope,
     Uses,
     add_entry,
     add_exit,
@@ -35,6 +36,7 @@ from relayout.passes.py.common import (
     arguments,
     definition,
     element_loops,
+    fresh_name,
     fully_written,
     index_elements,
     is_read,
@@ -42,6 +44,7 @@ from relayout.passes.py.common import (
     keyword_role,
     locate,
     named_subscripts,
+    names_in,
     parse,
     refuse_view,
     scalar_indices,
@@ -55,12 +58,18 @@ from relayout.passes.py.placement import Laid, Placement
 __all__ = ["Rewriter", "conversion", "move_array", "rewrite_accesses", "transfer"]
 
 
-class Rewriter(ast.NodeTransformer):
+class Rewriter(OuterScope):
     """The accesses of ``name`` moved to ``target`` through ``placement``, one statement at a time (an MPI
     buffer records the statement its call is in)."""
 
     def __init__(
-        self, name: str, target: str, placement: Placement, shape: Sequence[str], buffers: list[MpiBuffer]
+        self,
+        name: str,
+        target: str,
+        placement: Placement,
+        shape: Sequence[str],
+        buffers: list[MpiBuffer],
+        positions: Sequence[str],
     ) -> None:
         self.name = name
         self.target = target
@@ -68,6 +77,8 @@ class Rewriter(ast.NodeTransformer):
         self.shape = tuple(shape)
         self.buffers = buffers
         self.current: ast.stmt | None = None
+        self.positions = positions  # per dimension, the name its ``np.arange(extent)`` would have
+        self.used: set[int] = set()  # the dimensions whose name the rewritten accesses read
         self.lower: dict[str, int] = {}  # a lower bound of each enclosing range loop's variable
 
     def visit_For(self, node: ast.For) -> ast.AST:
@@ -172,7 +183,7 @@ class Rewriter(ast.NodeTransformer):
 
     def index_text(self, element: ast.expr, dim: int, wrap: bool = False) -> str:
         """An index into dimension ``dim`` as source; a negative constant counts from the end, as in numpy. With
-        ``wrap`` (an element access), so does any index the layout of the dimension would misread negative and the
+        ``wrap`` (no bound of a slice), so does any index the layout of the dimension would misread negative and the
         pass cannot prove non-negative."""
         value = self.visit(element)
         if (
@@ -182,8 +193,12 @@ class Rewriter(ast.NodeTransformer):
         ):
             return f"({self.shape[dim]}) - {ast.unparse(value.operand)}"
         bound = self.lower_bound(value)
-        if wrap and not self.placement.wraps(dim) and (bound is None or bound < 0):
-            return f"({ast.unparse(value)}) % ({self.shape[dim]})"
+        if wrap and not self.placement.wraps(dim):
+            if bound is None:
+                self.used.add(dim)
+                return f"{self.positions[dim]}[{ast.unparse(value)}]"
+            if bound < 0:
+                return f"({ast.unparse(value)}) % ({self.shape[dim]})"
         return ast.unparse(value)
 
     def visit_Subscript(self, node: ast.Subscript) -> ast.AST:
@@ -302,7 +317,7 @@ class Rewriter(ast.NodeTransformer):
             elif shifts_axes(element):
                 raise LayoutError(f"{where(arg)}: an MPI buffer of {self.name!r} through an ellipsis or a new axis")
             else:
-                out.append(self.index_text(element, dim))
+                out.append(self.index_text(element, dim, wrap=True))
         return tuple(out)
 
 
@@ -313,15 +328,20 @@ def rewrite_accesses(
     placement: Placement,
     shape: Sequence[str],
     pending: list[MpiBuffer] | None = None,
-) -> None:
+) -> list[ast.stmt]:
     """Every access to ``name`` in ``func`` moved to ``target`` through ``placement``. With ``pending``, an MPI
-    buffer is recorded there for :func:`pack_mpi_buffers`; without it, it is packed at once."""
+    buffer is recorded there for :func:`pack_mpi_buffers`; without it, it is packed at once. Returns the statements
+    the accesses need run where the array starts."""
     own: list[MpiBuffer] = []
-    func.body = Rewriter(name, target, placement, shape, own).statements(func.body)
+    taken = names_in(func)
+    positions = [fresh_name(taken, f"relayout_at_{target}_{dim}_") for dim in range(len(shape))]
+    rewriter = Rewriter(name, target, placement, shape, own, positions)
+    func.body = rewriter.statements(func.body)
     if pending is None:
         pack_mpi_buffers(func, own)
     else:
         pending.extend(own)
+    return [statement(f"{positions[dim]} = np.arange({shape[dim]})") for dim in sorted(rewriter.used)]
 
 
 def transfer(
@@ -362,8 +382,8 @@ def move_array(
     if name in arguments(func):
         read, written = is_read(func, name), is_written(func, name, len(shape))
         keeps_cells = written and not fully_written(func, name, shape)
-        rewrite_accesses(func, name, target, placement, shape, pending)
-        entry = list(allocate(f"{name}.dtype")) if allocate is not None else []
+        entry = rewrite_accesses(func, name, target, placement, shape, pending)
+        entry += allocate(f"{name}.dtype") if allocate is not None else []
         if read or keeps_cells:  # a write in part must not lose the cells the program leaves
             entry += conversion(name, target, shape, placement, inward=True)
         if written:  # the exit wraps the body only: the entry runs before it
@@ -376,7 +396,7 @@ def move_array(
     refuse_view(stmt, name)
     placeholder = ast.Pass()
     body[index] = placeholder  # the definition is rebuilt below; the rewrite must not see it
-    rewrite_accesses(func, name, target, placement, shape, pending)
+    positions = rewrite_accesses(func, name, target, placement, shape, pending)
     alloc = allocation(stmt.value)
     if alloc is not None and alloc.kind in ("zeros", "empty"):
         dtype = "np.float64" if alloc.dtype is None else ast.unparse(alloc.dtype)
@@ -387,4 +407,4 @@ def move_array(
         made = list(allocate(f"{value}.dtype")) if allocate is not None else []
         replacement = [stmt, *made, *conversion(value, target, shape, placement, inward=True)]
     body, at = locate(func, placeholder)
-    body[at : at + 1] = replacement
+    body[at : at + 1] = [*positions, *replacement]

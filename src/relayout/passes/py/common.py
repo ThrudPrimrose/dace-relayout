@@ -13,6 +13,8 @@ import ast
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 
+from relayout.layout import substitute
+
 __all__ = [
     "MPI_BUFFERS",
     "MPI_UNPACKED",
@@ -28,6 +30,8 @@ __all__ = [
     "arguments",
     "breaks",
     "definition",
+    "keep_sizes",
+    "OuterScope",
     "element_loops",
     "fresh_name",
     "fully_written",
@@ -109,6 +113,10 @@ def keyword_role(method: str, keyword: str | None) -> tuple[bool, bool]:
 LAID = "laid_"
 
 
+#: The prefix of a size's copy (:func:`keep_sizes`).
+KEPT_SIZE = "relayout_size_"
+
+
 class LayoutError(ValueError):
     """A use of an array the layout cannot be carried through."""
 
@@ -188,16 +196,22 @@ def arguments(func: ast.FunctionDef) -> list[str]:
 
 
 def body_start(func: ast.FunctionDef) -> int:
-    """The index of the first statement after the docstring."""
+    """The index of the first statement after the docstring and the kept sizes, which every entry statement reads."""
     first = func.body[0] if func.body else None
     docstring = (
         isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str)
     )
-    return 1 if docstring else 0
+    start = 1 if docstring else 0
+    while start < len(func.body):
+        stmt = func.body[start]
+        if not (isinstance(stmt, ast.Assign) and ast.unparse(stmt.targets[0]).startswith(KEPT_SIZE)):
+            break
+        start += 1
+    return start
 
 
 def add_entry(func: ast.FunctionDef, added: Sequence[ast.stmt], at: int | None = None) -> None:
-    """``added`` run at the function's entry (after its docstring), or before top-level statement ``at``."""
+    """``added`` run at the function's entry (:func:`body_start`), or before top-level statement ``at``."""
     index = body_start(func) if at is None else at
     func.body[index:index] = list(added)
 
@@ -382,6 +396,38 @@ def definition(func: ast.FunctionDef, name: str) -> tuple[list[ast.stmt], int]:
         if len(tries) != 1:
             raise LayoutError(f"{name!r} is neither an argument of {func.name!r} nor defined once at its top level")
         body = tries[0].body
+
+
+def keep_sizes(func: ast.FunctionDef, name: str, shape: Sequence[str]) -> tuple[str, ...]:
+    """``shape`` of array ``name`` with each size the function assigns later replaced by a copy taken where the array
+    starts (the function's entry for an argument, its definition for a local): the rewritten accesses and the
+    conversion out read the sizes again."""
+    if name in arguments(func):
+        body, at = func.body, body_start(func)
+    else:
+        body, at = definition(func, name)
+    kept: dict[str, str] = {}
+    for size in sorted(set().union(*(names_in(parse(extent)) for extent in shape))):
+        later = [n for stmt in body[at:] for n in ast.walk(stmt) if isinstance(n, ast.Name) and n.id == size]
+        if any(isinstance(n.ctx, (ast.Store, ast.Del)) for n in later):
+            kept[size] = fresh_name(names_in(func), f"{KEPT_SIZE}{size}_")
+            body.insert(at, statement(f"{kept[size]} = {size}"))
+            at += 1
+    return tuple(substitute(extent, kept) for extent in shape) if kept else tuple(shape)
+
+
+class OuterScope(ast.NodeTransformer):
+    """A rewrite of the array ``name`` that leaves the body of a nested function with a parameter of that name."""
+
+    name: str
+
+    def visit_nested(self, node: ast.Lambda | ast.FunctionDef | ast.AsyncFunctionDef) -> ast.AST:
+        if not any(n.arg == self.name for n in ast.walk(node.args) if isinstance(n, ast.arg)):
+            return self.generic_visit(node)
+        node.args = self.visit(node.args)  # the defaults read the outer array
+        return node
+
+    visit_Lambda = visit_FunctionDef = visit_AsyncFunctionDef = visit_nested  # noqa: N815
 
 
 #: The attributes of an array that read its metadata, not its cells.
@@ -574,8 +620,10 @@ def top_level(func: ast.FunctionDef) -> list[list[ast.stmt]]:
 
 def covering_store(nest: ast.For, name: str, shape: Sequence[str]) -> bool:
     """Whether ``nest`` (loops only, down to its statements) stores every element of ``name``: an assignment whose
-    every index is a distinct variable of an enclosing loop over ``range(extent)`` of its dimension."""
+    every index is a distinct variable of an enclosing loop over ``range(extent)`` of its dimension, and every other
+    loop of the nest runs at least once. An empty index loop is over an empty array, which has nothing to store."""
     ranges: dict[str, str] = {}
+    stored = [n.id for n in ast.walk(nest) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)]
     body: list[ast.stmt] = [nest]
     while len(body) >= 1 and all(isinstance(s, ast.For) for s in body[:1]) and isinstance(body[0], ast.For):
         loop = body[0]
@@ -587,23 +635,25 @@ def covering_store(nest: ast.For, name: str, shape: Sequence[str]) -> bool:
             and len(call.args) == 1
             and not call.keywords
             and isinstance(loop.target, ast.Name)
+            and stored.count(loop.target.id) == 1
             and not loop.orelse
         ) or any(isinstance(n, (ast.Break, ast.Continue, ast.Return, ast.Raise)) for n in ast.walk(loop)):
             return False
         ranges[loop.target.id] = ast.unparse(call.args[0])
         body = loop.body
+    runs = {loop for loop, extent in ranges.items() if extent.isdigit() and int(extent) > 0}
     for stmt in body:
         if not (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1):
             continue
         target = stmt.targets[0]
         if not (isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name) and target.value.id == name):
             continue
-        elements = target.slice.elts if isinstance(target.slice, ast.Tuple) else [target.slice]
-        names = [e.id if isinstance(e, ast.Name) else None for e in elements]
+        names = [e.id if isinstance(e, ast.Name) else None for e in index_elements(target)]
         if (
             len(names) == len(shape)
             and None not in names
             and len(set(names)) == len(names)
+            and ranges.keys() <= {*names, *runs}
             and all(ranges.get(n) == extent for n, extent in zip(names, shape, strict=True))  # type: ignore[arg-type]
         ):
             return True
