@@ -274,6 +274,22 @@ def test_a_cast_complex_array_is_still_complex() -> None:
     for split in (UnzipComplex(("Z",)), UnzipComplex()):
         parts = run([Cast("Z", Precision.FP32), split], complex_z, (), "operations").arrays
         assert {name: part.element_type for name, part in parts.items()} == {"Z_re": "float32", "Z_im": "float32"}
+        # Reproducer (never remove): no complex type holds fp16 parts, so the array cast to it counted as real
+        narrow = run([Cast("Z", Precision.FP16), split], complex_z, (), "operations").arrays
+        assert {name: part.element_type for name, part in narrow.items()} == {"Z_re": "float16", "Z_im": "float16"}
+
+
+def test_the_pieces_of_a_complex_array_split_and_stack_as_complex_arrays() -> None:
+    """Reproducer (never remove): a piece of a complex array was no struct, so unzip_complex refused it, and one of two
+    stacked pieces split along the field in place of into its parts."""
+    complex_z = [ArraySpec("Z", 2, members=("re", "im"), native=True, element="complex128")]
+    pieces = Unzip("Z", ("a", "b"), dim=1)
+    parts = run([Cast("Z", Precision.FP32), pieces, UnzipComplex()], complex_z, (), "operations").arrays
+    assert {name: (p.element_type, p.digits.ndim) for name, p in parts.items()} == dict.fromkeys(
+        ("a_re", "a_im", "b_re", "b_im"), ("float32", 1)
+    )
+    stacked = run([pieces, Zip(("a", "b"), "S"), UnzipComplex()], complex_z, (), "operations").arrays
+    assert {name: part.digits.ndim for name, part in stacked.items()} == {"S_re": 2, "S_im": 2}
 
 
 def test_a_request_names_the_arrays_of_the_complex_operations() -> None:
