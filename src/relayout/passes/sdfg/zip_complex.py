@@ -432,7 +432,9 @@ def complex_connector(tasklet: nodes.Tasklet, part_conns: Mapping[int, str]) -> 
     stems = {conn.removesuffix("__re").removesuffix("__im") for conn in part_conns.values()}
     stem = stems.pop() if len(stems) == 1 else ""
     name = stem or "_".join(part_conns[k] for k in sorted(part_conns))
-    taken = set(tasklet.in_connectors) | set(tasklet.out_connectors)
+    taken = {*tasklet.in_connectors, *tasklet.out_connectors}
+    if tasklet.language is dace.Language.Python:  # a split with ``compute=complex`` left the stem as a local
+        taken |= {n.id for n in ast.walk(ast.parse(tasklet.code.as_string)) if isinstance(n, ast.Name)}
     while name in taken or name in part_conns.values():
         name = f"{name}_z"
     return name

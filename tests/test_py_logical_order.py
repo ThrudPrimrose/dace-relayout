@@ -185,10 +185,32 @@ def called(A: np.ndarray, B: np.ndarray, L: int, N: int, M: int) -> Any:  # noqa
     return shift(A)
 
 
+def copied(A: np.ndarray, B: np.ndarray, L: int, N: int, M: int) -> Any:  # noqa: N803
+    C = np.copy(A)
+    C.reshape(-1)[1] = 100.0
+    return sent(C)
+
+
+def sorted_rows(A: np.ndarray, B: np.ndarray, L: int, N: int, M: int) -> Any:  # noqa: N803
+    for row in sorted(B[1], key=lambda r: -r[0]):
+        row[0] = 0.0
+
+
+def unpacked(A: np.ndarray, B: np.ndarray, L: int, N: int, M: int) -> Any:  # noqa: N803
+    for i in range(L):
+        v, w, x, y, z = A[i, 1]
+        r = v * w + x * y + z
+        A[i, 1, 0] = r
+
+
 @pytest.mark.parametrize("case", LAYOUTS)
 @pytest.mark.parametrize(
-    "function", [strides, aliases, rows, other_views, containers, one_cell, swapped, called], ids=lambda f: f.__name__
-)
+    "function",
+    [
+        strides, aliases, rows, other_views, containers, one_cell, swapped, called, copied, sorted_rows, unpacked,
+    ],
+    ids=lambda f: f.__name__,
+)  # fmt: skip
 def test_a_use_the_pass_does_not_know_works_on_a_row_major_copy(function: Any, case: str) -> None:
     """Reproducer (never remove): each use not listed as one that shows the order kept the Fortran-ordered view, or
     lost its writes to a copy."""

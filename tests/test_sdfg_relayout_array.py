@@ -311,6 +311,37 @@ def test_reduce_absorbs_a_transposed_operand() -> None:
     np.testing.assert_allclose(r, a.sum(axis=0))
 
 
+@dace.program
+def columns(A: dace.float64[4, 3, 1], out: dace.float64[4, 1]) -> None:
+    out[:] = np.sum(A, axis=1)
+
+
+def test_a_reduction_that_keeps_an_axis_of_extent_one_keeps_its_place() -> None:
+    """Reproducer (never remove): the kept axes came out as (1, 4) for an output of (4, 1), which read past it."""
+    layout_of_a = run([Permute("A", ("i2", "i0", "i1"))], [ArraySpec("A", 3)], (), "ops").layout("A", ["4", "3", "1"])
+    with pytest.raises(LayoutError, match="cannot keep its output order"):
+        relayout_array(columns.to_sdfg(simplify=True), "A", layout_of_a)
+
+
+def test_a_reduction_may_wait_for_another_node() -> None:
+    """Reproducer (never remove): an ordering edge ahead of the input edge was taken for the input."""
+    sdfg = dace.SDFG("ordered_reduce")
+    for name, shape in (("x", (4, 3)), ("y", (4, 3)), ("A", (4, 3)), ("R", (3,))):
+        sdfg.add_array(name, shape, dace.float64)
+    state = sdfg.add_state()
+    y = state.add_access("y")
+    state.add_nedge(state.add_read("x"), y, dace.Memlet("x[0:4, 0:3]"))
+    reduce = state.add_reduce("lambda x, y: x + y", axes=[0], identity=0)
+    source, target = (next(iter(names), None) for names in (reduce.in_connectors, reduce.out_connectors))
+    state.add_nedge(y, reduce, dace.Memlet())
+    state.add_edge(state.add_read("A"), None, reduce, source, dace.Memlet("A[0:4, 0:3]"))
+    state.add_edge(reduce, target, state.add_write("R"), None, dace.Memlet("R[0:3]"))
+    relayout_array(sdfg, "A", transposed("A", (4, 3)))
+    a, r = np.random.default_rng(8).standard_normal((4, 3)), np.zeros(3)
+    sdfg(A=a.copy(), R=r, x=a.copy(), y=np.zeros((4, 3)))
+    np.testing.assert_allclose(r, a.sum(axis=0))
+
+
 def test_a_library_node_without_a_rule_is_refused() -> None:
     @dace.program
     def product(A: dace.float64[N, N], x: dace.float64[N], y: dace.float64[N]) -> None:

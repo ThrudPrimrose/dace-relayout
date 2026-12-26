@@ -404,8 +404,13 @@ def mergeable_products(state: SDFGState, by_part: Mapping[str, tuple[str, int]])
     chains: dict[object, list[tuple[int, dict[tuple[int, int], ProductNode], nodes.AccessNode]]] = {}
     products: list[ProductNode] = [n for n in state.nodes() if isinstance(n, MatMul | Gemm)]
     for second in [n for n in products if n.beta == 1]:
-        before = [e.src for e in state.in_edges(second) if e.data.is_empty() or e.dst_conn == "_c"]
-        if len(before) != 1 or not isinstance(before[0], nodes.AccessNode) or before[0].data not in by_part:
+        made = {e.data.data for e in state.out_edges(second)}
+        before = [
+            e.src
+            for e in state.in_edges(second)
+            if (e.data.is_empty() or e.dst_conn == "_c") and isinstance(e.src, nodes.AccessNode) and e.src.data in made
+        ]
+        if len(before) != 1 or before[0].data not in by_part:
             continue
         between = before[0]
         writers = state.in_edges(between)

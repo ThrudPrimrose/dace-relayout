@@ -105,15 +105,21 @@ def tensor_dot_rule(state: SDFGState, node: TensorDot, connector: str, perm: tup
 
 def reduce_rule(state: SDFGState, node: Reduce, connector: str, perm: tuple[int, ...], output: bool) -> None:
     """A reduction of an input stored permuted reduces the stored positions of its axes (``None``: all of them), as
-    long as the axes it keeps stay in their order (the output's; an axis of extent 1 has none); an output stored
-    permuted is refused."""
+    long as the axes it keeps stay in their order (the output's; an axis of extent 1 has none unless the output has
+    it too, since the expansion pairs them by position); an output stored permuted is refused."""
     if node.axes is None and not output:
         return
     axes: list[int] = node.axes or []
     kept_order: list[int] = []
     if not output:
-        sizes = as_range(next(iter(state.in_edges(node))).data.subset).size()
-        kept_order = [axis for axis, size in zip(perm, sizes, strict=True) if axis not in axes and size != 1]
+        given, made = (
+            as_range(next(e.data for e in edges if not e.data.is_empty()).subset).size()
+            for edges in (state.in_edges(node), state.out_edges(node))
+        )
+        squeezed = len(made) < len(perm) - len(axes)
+        kept_order = [
+            axis for axis, size in zip(perm, given, strict=True) if axis not in axes and not (squeezed and size == 1)
+        ]
     if output or kept_order != sorted(kept_order):
         raise LayoutError(f"{state.label}: reduce {node.label!r} cannot keep its output order under this layout")
     node.axes = sorted(perm.index(axis) for axis in axes)

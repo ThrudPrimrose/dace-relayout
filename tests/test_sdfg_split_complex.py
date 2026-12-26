@@ -90,6 +90,49 @@ def test_split_arrays_compute_what_the_complex_program_computes(
     np.testing.assert_allclose(c, a * b.T + 2.0, rtol=tolerance)
 
 
+@pytest.mark.parametrize("join", [False, True], ids=["split", "joined"])
+def test_a_product_that_overwrites_an_operand_waits_for_both_parts(join: bool) -> None:
+    """Reproducer (never remove): ``A = C @ B`` wrote the real part of ``A`` once that of ``C = A @ B`` was done,
+    while its imaginary part still read ``A``."""
+    sdfg = dace.SDFG("overwritten_operand")
+    for name in "ABC":
+        sdfg.add_array(name, (3, 3), dace.complex128)
+    state = sdfg.add_state()
+    a, b, c = state.add_access("A"), state.add_access("B"), state.add_access("C")
+    for label, left, result in (("first", a, c), ("second", c, state.add_access("A"))):
+        node = MatMul(label)
+        state.add_node(node)
+        for conn, operand in (("_a", left), ("_b", b)):
+            node.add_in_connector(conn)
+            state.add_edge(operand, None, node, conn, dace.Memlet(f"{operand.data}[0:3, 0:3]"))
+        out = next(iter(node.out_connectors))
+        state.add_edge(node, out, result, None, dace.Memlet(f"{result.data}[0:3, 0:3]"))
+    variant(sdfg, f"{join}")
+    operations = unzip_all() + ([{"action": "zip_complex"}] if join else [])
+    apply_requests(sdfg, parse_requests({"operations": operations}))
+    first, second = draw((3, 3), np.complex128, 1), draw((3, 3), np.complex128, 2)
+    got_a, got_c = first.copy(), np.zeros((3, 3), np.complex128)
+    sdfg(A=got_a, B=second, C=got_c)
+    np.testing.assert_allclose(got_c, first @ second, rtol=1e-12)
+    np.testing.assert_allclose(got_a, first @ second @ second, rtol=1e-12)
+
+
+def test_a_split_that_computes_complex_can_be_joined_again() -> None:
+    """Reproducer (never remove): the joined value got the name of a local of the tasklet, and C++ did not compile."""
+
+    @dace.program
+    def squares(A: dace.complex128[4], B: dace.complex128[4]) -> None:
+        for i in dace.map[0:4]:
+            B[i] = A[i] * A[i] + 1j
+
+    sdfg = squares.to_sdfg(simplify=True)
+    variant(sdfg, "joined")
+    apply_requests(sdfg, parse_requests({"operations": [*unzip_all("complex"), {"action": "zip_complex"}]}))
+    a, b = draw((4,), np.complex128, 1), np.zeros(4, np.complex128)
+    sdfg(A=a, B=b)
+    np.testing.assert_allclose(b, a * a + 1j, rtol=1e-12)
+
+
 def test_a_sum_into_a_split_array_keeps_accumulating() -> None:
     sdfg = dot.to_sdfg(simplify=True)
     variant(sdfg, "split_dot")

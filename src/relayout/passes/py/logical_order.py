@@ -56,6 +56,11 @@ FOLDS = frozenset({"abs", "all", "any", "max", "min", "sorted", "sum"})
 READERS = frozenset({"enumerate", "list", "reversed", "tuple", "zip"})
 
 
+def is_names(target: ast.expr) -> bool:
+    """Whether ``target`` is a tuple or list of plain names."""
+    return isinstance(target, (ast.Tuple, ast.List)) and all(isinstance(e, ast.Name) for e in target.elts)
+
+
 class Kind(IntEnum):
     """What an expression made of the array is (a slice of it, another view or a container of views, what a call that
     copies gapped cells returned, or a call that may return a view, an array of its own), or what the program does with
@@ -237,6 +242,8 @@ class Scan:
             ast.unparse(t).startswith(("relayout_flat_", "relayout_packed_")) for t in kept
         ):
             return Kind.BLIND  # the copy of a pass
+        if kind is Kind.SLICE and rank == 1 and all(is_names(t) for t in kept):
+            return Kind.BLIND  # a row unpacked into its elements
         for target in kept:
             if (
                 not isinstance(target, ast.Name) and kind is not Kind.OWN
@@ -265,10 +272,11 @@ class Scan:
                 )
             return Kind.WRITE if receive else Kind.BLIND
         if not numpy and not (isinstance(call.func, ast.Attribute) and call.func.value is node):
-            made = Kind.OWN if name in FOLDS else Kind.VIEW if name in READERS else Kind.RUN
+            rows = name in ("max", "min", "sorted") and self.ranks[out.node.id] != 1  # which it returns or lists
+            made = Kind.VIEW if rows or name in READERS else Kind.OWN if name in FOLDS else Kind.RUN
             made = Kind.READ if made is Kind.RUN and kind is Kind.OWN else made
             return Kind.BLIND if name in SCALARS else max(kind, made)
-        if name in ORDERLESS and alone:
+        if name in ORDERLESS and alone and not (numpy and name == "copy"):  # np.copy keeps the stored order
             return Kind.BLIND
         function = np.__dict__.get(name)
         operands = function.nin if isinstance(function, np.ufunc) else 9 if name in ("einsum", "where") else 2
@@ -317,7 +325,13 @@ def keep_order(func: ast.FunctionDef, name: str, target: str, order: Sequence[in
         use = min(todo, key=lambda u: (scan.ranks[u.node.id] is None, order_of.get(u.kind, 0)))
         alias, later = use.node.id, scan.later(use)
         beside = [u for u in scan.uses if u.stmt is use.stmt and (u.node.id == alias or use.kind is Kind.RUN)]
-        if scan.ranks[alias] is None or (use.kind is Kind.RUN and {u.node.id for u in beside} != {alias}):
+        others = sorted({u.node.id for u in beside} - {alias})
+        if use.kind is Kind.RUN and others and scan.ranks[alias] is not None:
+            raise LayoutError(
+                f"{where(use.stmt)}: {alias!r} and {others} are views of {name!r} in one statement that calls a function, "
+                f"which would get a copy of each; name one of them there"
+            )
+        if scan.ranks[alias] is None:
             raise LayoutError(
                 f"{where(use.stmt)}: {alias!r} is a view of {name!r}, whose layout reorders its cells; use {name!r} itself "
                 f"here, and no other name for it"

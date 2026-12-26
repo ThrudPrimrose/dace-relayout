@@ -23,7 +23,7 @@ Every fix below is for a request that changed what a program computes, or that w
   nothing keep their buffer.
 - The search converts an argument before a loop that may run zero times, and refuses an array that a condition reads.
 - `Requests.named` includes the arrays of `unzip_complex` and `zip_complex`.
-- Python code passes a function a row-major copy of a permuted, padded or blocked array, and the function's writes come
+- Python code passes a function a row-major copy of a permuted or padded array, and the function's writes come
   back, also out of branches, loops and `return`. A function that keeps the copy while the program writes the array
   later raises a `ValueError` at run time. An array and its alias in one call, `np.diag(A)`, `np.nditer(A)` and an array
   kept in a list and written later are refused.
@@ -42,7 +42,7 @@ Every fix below is for a request that changed what a program computes, or that w
   over a range whose strides change, a range combined with an `unzip` index read from data, and TensorDot with explicit
   `*_dims`.
 - `split_complex(compute=)` takes `ComplexCompute`, `part_pairs` takes the arrays, and kernel parameters are named
-  `relayout_*`. The result of `apply_requests` also names zipped arrays and cast parts. `UnblockDimensions.verbose` is gone.
+  `relayout_*`. The result of `apply_requests` also names arrays of `zip_complex` and cast parts. `UnblockDimensions.verbose` is gone.
 - Removed: `zip_struct`, `indirect_accesses`, `IndirectAccess`, `conflict_report`, `ConflictRow`,
   `brute_force_trajectories`, and the option `pending` of the Python `zip_arrays`.
 

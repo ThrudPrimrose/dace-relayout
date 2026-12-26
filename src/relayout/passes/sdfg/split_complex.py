@@ -400,6 +400,9 @@ def split_state(
             for after in entering.get(target, [target]):
                 if before is not after:
                     state.add_nedge(before, after, dace.Memlet())
+    if len({n.data for n in old}) < len(old):  # an array is written again after a read of its old values
+        for node in old:
+            wait_for_both(state, twins[node])
     for tasklet in OrderedDict.fromkeys([*reads, *writes]):
         whole = any(state.sdfg.arrays[e.data.data].dtype in COMPONENT for e in state.all_edges(tasklet) if e.data.data)
         how = ComplexCompute.COMPLEX if whole else compute  # one end stays complex
@@ -417,6 +420,18 @@ def split_state(
         n for n in state.data_nodes() if state.degree(n) == 0 and n.data in {p for v in parts.values() for p in v}
     ]:
         state.remove_node(node)
+
+
+def wait_for_both(state: SDFGState, pair: tuple[nodes.Node, nodes.Node]) -> None:
+    """Run what reads one part of a value after both parts are written, as it ran after the whole value: it may
+    overwrite what the other part is still computed from."""
+    if not all(state.in_degree(part) for part in pair):
+        return
+    for part, other in (pair, pair[::-1]):
+        waiting = set(state.successors(other))
+        for reader in OrderedDict.fromkeys(state.successors(part)):
+            if reader not in waiting and reader is not other:
+                state.add_nedge(other, reader, dace.Memlet())
 
 
 def part_properties(node: Any, k: int) -> None:
