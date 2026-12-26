@@ -5,7 +5,7 @@ descriptors, whether a program reads or (fully) writes an array, and memlet-path
 """
 
 import copy
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 
 import dace
 import sympy
@@ -47,6 +47,7 @@ __all__ = [
     "is_read",
     "is_view",
     "is_written",
+    "keeps_prior_operand",
     "laid_name",
     "laid_out_descriptor",
     "overwrites",
@@ -282,12 +283,10 @@ def constant(value: object) -> int | None:
         return None
 
 
-def copy_through_tasklets(
-    state: SDFGState, name: str, needs: Callable[[dace.Memlet], bool], other_ok: Callable[[str], bool] = bool
-) -> None:
+def copy_through_tasklets(state: SDFGState, name: str, needs: Callable[[dace.Memlet], bool]) -> None:
     """Each copy between ``name`` and another container (its memlet named after either end) whose memlet
-    ``needs`` it and whose other container ``other_ok`` accepts goes through a tasklet ``__out = __inp``, which
-    a rewrite of tasklet accesses (:func:`select_part`, :func:`member_access`) can then rewrite."""
+    ``needs`` it goes through a tasklet ``__out = __inp``, which a rewrite of tasklet accesses
+    (:func:`select_part`, :func:`member_access`) can then rewrite."""
     for edge in list(state.edges()):
         if edge not in state.edges() or edge.data.is_empty():
             continue
@@ -303,8 +302,6 @@ def copy_through_tasklets(
             continue
         reads = source.data == name
         other = target if reads else source
-        if not other_ok(other.data):
-            continue
         memlet = edge.data
         own_subset, other_subset = (
             (memlet.subset, memlet.other_subset) if memlet.data == name else (memlet.other_subset, memlet.subset)
@@ -328,6 +325,18 @@ def data_name(memlet: dace.Memlet) -> str:
     if memlet.data is None:
         raise LayoutError(f"{memlet} names no container")
     return str(memlet.data)
+
+
+def keeps_prior_operand(state: SDFGState, node: nodes.LibraryNode, connectors: Collection[str]) -> None:
+    """Refuse a layout of the result of ``node``, or of the prior value it adds to (an input in ``connectors``), unless
+    both are one array: they take one flag together, and each is rewritten on its own."""
+    results = {state.memlet_path(e)[-1].dst for e in state.out_edges(node) if not e.data.is_empty()}
+    priors = {state.memlet_path(e)[0].src for e in state.in_edges(node) if e.dst_conn in connectors}
+    names = sorted({end.data for end in results | priors if isinstance(end, nodes.AccessNode)})
+    if priors and len(names) != 1:
+        raise LayoutError(
+            f"{state.label}: {node.label!r} adds to one array and writes another ({names}); lay out neither"
+        )
 
 
 def remove_path_edge(state: SDFGState, edge: MultiConnectorEdge[dace.Memlet]) -> None:

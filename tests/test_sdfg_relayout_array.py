@@ -13,7 +13,9 @@ import pytest
 from tests.conftest import LAYOUT_CASES, variant
 from dace import nodes
 from dace.frontend.python.parser import DaceProgram
+from dace.libraries.blas.nodes.gemm import Gemm
 from dace.libraries.blas.nodes.matmul import MatMul
+from dace.libraries.linalg import TensorTranspose
 from dace.libraries.standard.nodes.fill import FillLibraryNode
 
 from relayout.passes.sdfg.common import LayoutError
@@ -435,3 +437,117 @@ def test_a_fill_of_part_of_a_permuted_array_is_refused() -> None:
         apply_requests(
             sdfg, parse_requests({"operations": [{"action": "permute", "array": "A", "order": ["i1", "i0"]}]})
         )
+
+
+@pytest.mark.extended  # spcl's Gemm reads its prior value in place
+@pytest.mark.parametrize(
+    ("prior", "laid", "refused"), [("C", "C", False), ("D", "D", True), ("D", "C", True), ("D", "AB", False)]
+)
+def test_a_product_takes_a_layout_of_its_result_only_with_its_prior_value(prior: str, laid: str, refused: bool) -> None:
+    """Reproducer (never remove): the prior value a Gemm adds to counted as a second output, so the operands were
+    swapped twice, or for a layout of the prior value alone."""
+    shape = (3, 3)
+    node = Gemm("gemm", alpha=1, beta=1, cin=True)
+    sdfg = dace.SDFG(f"prior_{prior}_{laid}")
+    for name in sorted({"A", "B", "C", prior}):
+        sdfg.add_array(name, shape, dace.float64)
+    state = sdfg.add_state()
+    state.add_node(node)
+    for conn, name in (("_a", "A"), ("_b", "B"), ("_c", prior)):
+        state.add_edge(state.add_read(name), None, node, conn, dace.Memlet(f"{name}[0:3, 0:3]"))
+    state.add_edge(node, "_c", state.add_write("C"), None, dace.Memlet("C[0:3, 0:3]"))
+    if refused:
+        with pytest.raises(LayoutError, match="adds to one array and writes another"):
+            relayout_array(sdfg, laid, transposed(laid, shape))
+        return
+    for name in laid:
+        relayout_array(sdfg, name, transposed(name, shape))
+    values = {name: np.random.default_rng(k).random(shape) for k, name in enumerate(sorted(sdfg.arglist()))}
+    want = values["A"] @ values["B"] + values[prior]
+    sdfg.expand_library_nodes()
+    sdfg(**values)
+    np.testing.assert_allclose(values["C"], want)
+
+
+@pytest.mark.parametrize("axes", [[1], None])
+def test_a_reduction_counts_the_dimensions_its_slice_fixes(axes: list[int] | None) -> None:
+    """Reproducer (never remove): a permuted slice reduced another axis, and a reduction of every axis was refused."""
+    a = np.arange(60.0).reshape(3, 4, 5)
+    sdfg = dace.SDFG(f"reduce_slice_{'all' if axes is None else 'one'}")
+    sdfg.add_array("A", a.shape, dace.float64)
+    sdfg.add_array("R", (3,), dace.float64)
+    state = sdfg.add_state()
+    reduce = state.add_reduce("lambda x, y: x + y", axes=axes, identity=0)
+    source, target = (next(iter(names), None) for names in (reduce.in_connectors, reduce.out_connectors))
+    state.add_edge(state.add_read("A"), None, reduce, source, dace.Memlet("A[0:3, 0:4, 2]"))
+    state.add_edge(reduce, target, state.add_write("R"), None, dace.Memlet("R[0:3]" if axes else "R[0]"))
+    relayout_array(sdfg, "A", layout(ROTATED, ["3", "4", "5"]))
+    r = np.zeros(3)
+    sdfg(A=a.copy(), R=r)
+    np.testing.assert_allclose(r, a[:, :, 2].sum(axis=1) if axes else [a[:, :, 2].sum(), 0.0, 0.0])
+
+
+@pytest.mark.extended  # spcl's node takes whole arrays only
+def test_a_tensor_transpose_counts_the_dimensions_its_slice_fixes() -> None:
+    """Reproducer (never remove): the layout of a sliced operand renamed axes as if the slice had no fixed ones."""
+    sdfg = dace.SDFG("transpose_slice")
+    sdfg.add_array("A", (3, 4, 5), dace.float64)
+    sdfg.add_array("C", (1, 4, 3), dace.float64)
+    state, node = sdfg.add_state(), TensorTranspose("transpose", [2, 1, 0])
+    state.add_node(node)
+    state.add_edge(state.add_read("A"), None, node, "_inp_tensor", dace.Memlet("A[0:3, 0:4, 2]"))
+    state.add_edge(node, "_out_tensor", state.add_write("C"), None, dace.Memlet("C[0:1, 0:4, 0:3]"))
+    relayout_array(sdfg, "A", layout(ROTATED, ["3", "4", "5"]))
+    a, c = np.random.default_rng(11).random((3, 4, 5)), np.zeros((1, 4, 3))
+    sdfg(A=a.copy(), C=c)
+    np.testing.assert_allclose(c[0], a[:, :, 2].T)
+
+
+def test_a_fill_of_a_row_is_refused_when_the_layout_spreads_it() -> None:
+    """Reproducer (never remove): a row stored as a column was filled as one contiguous run, into other cells."""
+    with pytest.raises(LayoutError, match="writes part of a permuted array"):
+        relayout_array(fill_then_add("fill_row", "2, 0:6"), "A", layout(TRANSPOSED, ["4", "6"]))
+
+
+def indexes_its_range(language: dace.Language, memlet: str) -> dace.SDFG:
+    """``b = a[0, 1]`` (or ``a[1]``) in the tasklet's own code, ``a`` being ``memlet``."""
+    sdfg = dace.SDFG(f"own_index_{language.name}_{memlet.count(':')}")
+    sdfg.add_array("A", [3, 3], dace.float64)
+    sdfg.add_array("B", [1], dace.float64)
+    state = sdfg.add_state()
+    two = memlet.count(":") == 2
+    index = "a[1]" if not two or language is dace.Language.CPP else "a[0, 1]"
+    code = f"b = {index}" if language is dace.Language.Python else f"b = {index};"
+    tasklet = state.add_tasklet("pick", {"a"}, {"b"}, code, language)
+    state.add_edge(state.add_read("A"), None, tasklet, "a", dace.Memlet(memlet))
+    state.add_edge(tasklet, "b", state.add_write("B"), None, dace.Memlet("B[0]"))
+    return sdfg
+
+
+@pytest.mark.parametrize(
+    ("language", "memlet", "ops", "refused"),
+    [
+        (dace.Language.Python, "A[0:3, 0:3]", TRANSPOSED, True),
+        (dace.Language.CPP, "A[0:3, 0:3]", TRANSPOSED, True),
+        (dace.Language.CPP, "A[1, 0:3]", TRANSPOSED, True),
+        (dace.Language.Python, "A[0:3, 0:3]", [Block("A", "i1", "2", ("o", "f"))], True),
+        (dace.Language.Python, "A[0:3, 0:3]", [Pad("A", "i1", "2")], False),
+        (dace.Language.Python, "A[1, 0:3]", TRANSPOSED, False),
+        (dace.Language.CPP, "A[1, 0:3]", [Pad("A", "i0", "2")], False),
+        (dace.Language.Python, "A[1, 0:3]", [Block("A", "i0", "2", ("o", "f"))], False),
+    ],
+)
+def test_a_tasklet_that_indexes_its_range_follows_the_layout_or_refuses_it(
+    language: dace.Language, memlet: str, ops: list[Operation], refused: bool
+) -> None:
+    """Reproducer (never remove): the tasklet kept its logical indices against the stored order."""
+    sdfg = indexes_its_range(language, memlet)
+    variant(sdfg, f"{type(ops[0]).__name__}")
+    if refused:
+        with pytest.raises(LayoutError, match="'pick' indexes the range"):
+            relayout_array(sdfg, "A", layout(ops, ["3", "3"]))
+        return
+    relayout_array(sdfg, "A", layout(ops, ["3", "3"]))
+    a, b = np.arange(9.0).reshape(3, 3), np.zeros(1)
+    sdfg(A=a.copy(), B=b)
+    assert b[0] == (a[0, 1] if memlet.count(":") == 2 else a[1, 1])

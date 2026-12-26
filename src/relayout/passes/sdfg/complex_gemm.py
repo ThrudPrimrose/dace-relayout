@@ -18,9 +18,11 @@ from typing import Any
 
 import dace
 from dace import nodes, subsets
+from dace.libraries.blas.nodes.gemm import Gemm
 from dace.libraries.blas.nodes.matmul import MatMul
 from dace.sdfg.graph import MultiConnectorEdge
 from dace.sdfg.state import SDFGState
+from ordered_set import OrderedSet
 
 from relayout.flavour import EXTENDED
 from relayout.passes.sdfg.common import LayoutError, as_range, data_name
@@ -138,6 +140,14 @@ def product_of(state: SDFGState, node: ProductNode, parts: Mapping[str, tuple[st
     if product.staged and beta != 0 and into is None and state.entry_node(node) is not None:
         raise LayoutError(f"{where} scales its result in place by a complex beta inside a map")
     return product
+
+
+def number(coefficient: object) -> complex:
+    """A coefficient of a product, a DaCe property that may hold a symbolic value; NaN, equal to none, for a symbol."""
+    try:
+        return complex(coefficient)  # type: ignore[call-overload, no-any-return]
+    except TypeError:
+        return complex("nan")
 
 
 def split_gemm(
@@ -376,43 +386,49 @@ def remove_paths(state: SDFGState, product: Product) -> None:
 
 @dataclass(frozen=True, slots=True)
 class Group:
-    """The four real products :func:`split_gemm` made of one plain complex ``MatMul``."""
+    """The four real products :func:`split_gemm` made of one complex ``MatMul`` or ``Gemm``."""
 
     #: (part of A, part of B) -> the product.
-    products: dict[tuple[int, int], MatMul]
+    products: dict[tuple[int, int], ProductNode]
     #: The access nodes holding the first product of each part.
     between: tuple[nodes.AccessNode, nodes.AccessNode]
 
 
 def mergeable_products(state: SDFGState, by_part: Mapping[str, tuple[str, int]]) -> list[Group]:
-    """The groups of real products of ``state`` that are one plain complex ``MatMul`` on the parts of
-    ``by_part`` (part -> complex array, part index).
+    """The groups of real products of ``state`` that are one complex ``MatMul`` or ``Gemm`` with real
+    coefficients on the parts of ``by_part`` (part -> complex array, part index).
 
-    All four read the parts of the two operands through the same access nodes, subsets and transpositions, both parts of the result
-    have one subset, and only the second product reads what the first wrote."""
-    chains: dict[object, list[tuple[int, dict[tuple[int, int], MatMul], nodes.AccessNode]]] = {}
-    products: list[ProductNode] = [n for n in state.nodes() if isinstance(n, MatMul)]
+    All four read the parts of the two operands through the same access nodes, subsets and transpositions and scale by
+    one ``alpha``, both parts of the result have one subset (a ``Gemm`` reads the old result there too) and one
+    ``beta``, and only the second product reads what the first wrote."""
+    chains: dict[object, list[tuple[int, dict[tuple[int, int], ProductNode], nodes.AccessNode]]] = {}
+    products: list[ProductNode] = [n for n in state.nodes() if isinstance(n, MatMul | Gemm)]
     for second in [n for n in products if n.beta == 1]:
-        before = [e.src for e in state.in_edges(second) if e.data.is_empty()]
+        before = [e.src for e in state.in_edges(second) if e.data.is_empty() or e.dst_conn == "_c"]
         if len(before) != 1 or not isinstance(before[0], nodes.AccessNode) or before[0].data not in by_part:
             continue
         between = before[0]
         writers = state.in_edges(between)
         first: ProductNode = writers[0].src if len(writers) == 1 else None
-        if not isinstance(first, MatMul) or state.out_degree(between) != 1:
+        if type(first) is not type(second) or state.out_degree(between) != 1:
             continue
         name, c = by_part[between.data]
-        found: dict[tuple[int, int], MatMul] = {}
-        #: The operands and their transposition flags.
-        operands: set[tuple[str, str, bool, bool]] = set()
+        found: dict[tuple[int, int], ProductNode] = {}
+        #: The operands, their transposition flags and the coefficient.
+        operands: set[tuple[object, ...]] = set()
         #: (side, part) -> the access nodes and subsets it is read through; then the subsets written.
         read: dict[tuple[str, int], set[tuple[nodes.Node, str]]] = {}
         written: set[str] = set()
         for node, (i, j, sign) in zip((first, second), TERMS[c], strict=True):
             ins = {e.dst_conn: e for e in state.in_edges(node) if not e.data.is_empty()}
             outs = [e for e in state.out_edges(node) if not e.data.is_empty()]
-            if set(ins) != {"_a", "_b"} or len(outs) != 1 or node.alpha != sign:
+            old = ins.pop("_c", None)
+            if set(ins) != {"_a", "_b"} or len(outs) != 1:
                 break
+            if old is not None:
+                if not isinstance(old.src, nodes.AccessNode) or by_part.get(data_name(old.data)) != (name, c):
+                    break
+                written.add(str(old.data.subset))
             if not all(isinstance(e.src, nodes.AccessNode) and e.data.data in by_part for e in ins.values()):
                 break
             a, b = by_part[data_name(ins["_a"].data)], by_part[data_name(ins["_b"].data)]
@@ -421,16 +437,17 @@ def mergeable_products(state: SDFGState, by_part: Mapping[str, tuple[str, int]])
             if by_part.get(data_name(outs[0].data)) != (name, c):
                 break
             found[(i, j)] = node
-            operands.add((a[0], b[0], node.transA, node.transB))
+            operands.add((a[0], b[0], node.transA, node.transB, number(node.alpha) * sign))
             read.setdefault(("a", i), set()).add((ins["_a"].src, str(ins["_a"].data.subset)))
             read.setdefault(("b", j), set()).add((ins["_b"].src, str(ins["_b"].data.subset)))
             written.add(str(outs[0].data.subset))
-        if len(found) != 2 or len(operands) != 1 or first.beta != 0 or len(written) != 1:
+        if len(found) != 2 or len(operands) != 1 or len(written) != 1:
             continue
         if any(len(reads) != 1 for reads in read.values()):
             continue
         sides = tuple(next(iter(read[side, k])) for side in "ab" for k in (0, 1))
-        chains.setdefault((operands.pop(), name, sides, written.pop()), []).append((c, found, between))
+        start = (type(first), number(first.beta), "_c" in first.in_connectors)
+        chains.setdefault((start, operands.pop(), name, sides, written.pop()), []).append((c, found, between))
     groups: list[Group] = []
     for chain in chains.values():
         by_c = {c: (found, between) for c, found, between in chain}
@@ -441,14 +458,14 @@ def mergeable_products(state: SDFGState, by_part: Mapping[str, tuple[str, int]])
 
 
 def merge_gemms(state: SDFGState, by_part: Mapping[str, tuple[str, int]]) -> None:
-    """Each :func:`mergeable_products` group replaced by one complex ``MatMul``: it reads the complex
+    """Each :func:`mergeable_products` group replaced by one complex product: it reads the complex
     operands through their real parts' access nodes and writes the complex result through the real part's
-    (memlets naming the complex arrays), which ``zip_complex`` then joins."""
+    (memlets naming the complex arrays), which ``zip_complex`` then joins. The imaginary parts' access nodes stay,
+    ordered before or after the product as they were, so each still pairs with the real one of its own time."""
     for group in mergeable_products(state, by_part):
         first = group.products[(0, 0)]
         second = group.products[(1, 1)]
         whole = copy.deepcopy(first)
-        whole.alpha, whole.beta = 1, 0
         whole.label = whole.label.removesuffix("_re0")
         state.add_node(whole)
         for edge in [e for e in state.in_edges(first) if not e.data.is_empty()]:
@@ -466,11 +483,11 @@ def merge_gemms(state: SDFGState, by_part: Mapping[str, tuple[str, int]]) -> Non
             for edge in state.out_edges(node):
                 if edge.data.is_empty():
                     state.add_nedge(whole, edge.dst, dace.Memlet())
-        operands = [e.src for node in group.products.values() for e in state.in_edges(node)]
-        for node in [*group.products.values(), *group.between]:
+        products = [*group.products.values()]
+        sources = OrderedSet(e.src for node in products for e in state.in_edges(node)) - set(group.between)
+        sinks = OrderedSet(e.dst for node in products for e in state.out_edges(node)) - set(group.between)
+        for node in [*products, *group.between]:
             state.remove_node(node)
-        for node in operands:
-            if node in state.nodes() and state.degree(node) == 0:
-                state.remove_node(node)
-        for node in [n for n in state.data_nodes() if state.degree(n) == 0 and n.data in by_part]:
-            state.remove_node(node)
+        for node in [n for n in sources | sinks if isinstance(n, nodes.AccessNode) and by_part.get(n.data, ("", 0))[1]]:
+            ends = (node, whole) if node in sources else (whole, node)
+            state.add_nedge(*ends, dace.Memlet())

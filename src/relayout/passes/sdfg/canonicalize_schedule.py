@@ -32,11 +32,12 @@ from dace import nodes, subsets, symbolic
 from dace.sdfg.graph import Edge
 from dace.properties import CodeBlock
 from relayout.passes.sdfg.common import as_expr, as_range
-from dace.sdfg.state import BreakBlock, ControlFlowRegion, LoopRegion, SDFGState
+from dace.sdfg.state import BreakBlock, ControlFlowBlock, ControlFlowRegion, LoopRegion, SDFGState
 from dace.transformation.dataflow.map_collapse import MapCollapse
 from dace.transformation.dataflow.map_dim_shuffle import MapDimShuffle
 from dace.transformation.dataflow.strip_mining import StripMining
 from dace.transformation.interstate.loop_tiling import LoopTiling
+from dace.transformation.interstate.loop_to_map import build_lift_context, live_after_loop
 from dace.transformation.passes.analysis import loop_analysis
 from dace.transformation.passes.canonicalize.normalization.normalize_loops_and_maps import NormalizeLoopsAndMaps
 from dace.transformation.passes.canonicalize.normalization.substitute_iterator import replace_iterator
@@ -88,8 +89,17 @@ def block_widths(state: SDFGState, entry: nodes.MapEntry) -> dict[str, int]:
     expressions = (
         sympy.sympify(bounds[0]) for edge in leaf_edges(state, entry) for bounds in as_range(edge.data.subset).ranges
     )
-    inside = enclosing_params(state, entry)
-    return {p: w for p, w in widths_of(expressions, params).items() if f"{p}_o" not in inside}
+    scope = [n.map for n in state.scope_subgraph(entry).nodes() if isinstance(n, nodes.MapEntry)]
+    taken = taken_names(state) | enclosing_params(state, entry) | {p for inner in scope for p in inner.params}
+    return {p: w for p, w in widths_of(expressions, params).items() if not {f"{p}_o", f"tile_{p}"} & taken}
+
+
+def taken_names(block: ControlFlowBlock) -> set[str]:
+    """The names a block index new in ``block`` must not take: the program's symbols and arrays, and the variables of
+    the loops around ``block``."""
+    sdfg = block.sdfg
+    assigned = {name for edge in sdfg.all_interstate_edges() for name in edge.data.assignments}
+    return {*sdfg.symbols, *sdfg.arrays, *assigned, *enclosing_loop_variables(block)}
 
 
 def enclosing_params(state: SDFGState, entry: nodes.MapEntry) -> set[str]:
@@ -237,6 +247,9 @@ def untile(sdfg: dace.SDFG) -> int:
             uses = [n for n in state.scope_subgraph(inner_entry).nodes() if isinstance(n, nodes.CodeNode)]
             if not ok or any({outer_name, inner_name} & n.free_symbols for n in uses):
                 continue
+            # not applicable where the outer map holds more than the inner one
+            if not MapCollapse.can_be_applied_to(state.sdfg, outer_map_entry=outer_entry, inner_map_entry=inner_entry):
+                continue
             for edge, ranges in rewritten:
                 edge.data.subset = dace.subsets.Range(ranges)
             count = sympy.sympify(as_expr(o_end)) + 1
@@ -317,10 +330,10 @@ def loop_expressions(loop: LoopRegion) -> Iterator[sympy.Basic]:
                 yield symbolic.pystr_to_symbolic(text)
 
 
-def enclosing_loop_variables(loop: LoopRegion) -> OrderedSet[str]:
-    """The variables of the loops around ``loop``."""
+def enclosing_loop_variables(block: ControlFlowBlock) -> OrderedSet[str]:
+    """The variables of the loops around ``block``."""
     out = OrderedSet[str]([])
-    outer = loop.parent_graph
+    outer = block.parent_graph
     while isinstance(outer, ControlFlowRegion):
         if isinstance(outer, LoopRegion):
             out.add(outer.loop_variable)
@@ -330,8 +343,8 @@ def enclosing_loop_variables(loop: LoopRegion) -> OrderedSet[str]:
 
 def loop_width(loop: LoopRegion) -> int | None:
     """The block width :func:`tile_loop` can tile ``loop`` by: it runs from 0 by 1 and its body reads its variable
-    as ``v // b`` or ``v % b`` with one constant ``b``; ``None`` otherwise, or when it holds a ``break``, which would
-    leave one tile only."""
+    as ``v // b`` or ``v % b`` with one constant ``b``; ``None`` otherwise, when it holds a ``break``, which would
+    leave one tile only, or when its variable is read after it, which would see the position in the last tile."""
     var = loop.loop_variable
     if not var or loop.inverted:
         return None
@@ -340,10 +353,14 @@ def loop_width(loop: LoopRegion) -> int | None:
     stride, end = loop_analysis.get_loop_stride(loop), loop_analysis.get_loop_end(loop)
     if loop_analysis.get_init_assignment(loop) != 0 or stride != 1 or end is None:
         return None
-    block = f"{var}_o"
-    if block in loop.sdfg.symbols or block in loop.sdfg.arrays or block in enclosing_loop_variables(loop):
+    inside = {region.loop_variable for region in loop.all_control_flow_regions() if isinstance(region, LoopRegion)}
+    maps = [n.map for state in loop.states() for n in state.nodes() if isinstance(n, nodes.MapEntry)]
+    if f"{var}_o" in taken_names(loop) | inside | {p for m in maps for p in m.params}:
         return None
-    return widths_of(loop_expressions(loop), [var]).get(var)
+    width = widths_of(loop_expressions(loop), [var]).get(var)
+    if width is None or live_after_loop(build_lift_context(loop.sdfg), loop, {var}):
+        return None
+    return width
 
 
 def tile_loop(loop: LoopRegion, width: int) -> None:

@@ -164,6 +164,83 @@ def test_the_schedule_cleanup_option_tiles_after_the_layout() -> None:
     assert "i, j_o, j" in results[True]
 
 
+def written_after(after: str) -> dace.SDFG:
+    """A loop over ``i`` filling the blocked ``A``, then ``out[0] = after``."""
+    sdfg = dace.SDFG(f"after_{'i' if after == 'i' else 'other'}")
+    sdfg.add_array("A", [2, 4], dace.float64)
+    sdfg.add_array("out", [1], dace.float64)
+    loop = LoopRegion("loop", "i < 8", "i", "i = 0", "i = i + 1")
+    sdfg.add_node(loop, is_start_block=True)
+    body = loop.add_state("body", is_start_block=True)
+    body.add_edge(
+        body.add_tasklet("fill", set(), {"o"}, "o = 1.0"), "o", body.add_write("A"), None, dace.Memlet("A[i//4, i%4]")
+    )
+    last = sdfg.add_state_after(loop)
+    last.add_edge(
+        last.add_tasklet("end", set(), {"o"}, f"o = {after}"), "o", last.add_write("out"), None, dace.Memlet("out[0]")
+    )
+    return sdfg
+
+
+@pytest.mark.parametrize(("after", "tiled"), [("i", 0), ("8", 1)])
+def test_a_loop_whose_variable_is_read_after_it_keeps_its_last_value(after: str, tiled: int) -> None:
+    """Reproducer (never remove): after the tiling the variable held the position in the last tile (4, not 8)."""
+    sdfg = written_after(after)
+    assert canonicalize_schedule(sdfg) == tiled
+    out = np.zeros(1)
+    sdfg(A=np.zeros((2, 4)), out=out)
+    assert out[0] == 8.0
+
+
+def test_a_tile_beside_other_work_in_its_outer_map_stays() -> None:
+    """Reproducer (never remove): the merge of the two maps raised after the inner accesses were rewritten."""
+    sdfg = dace.SDFG("beside")
+    sdfg.add_array("A", [32], dace.float64)
+    sdfg.add_array("B", [8], dace.float64)
+    state = sdfg.add_state()
+    entry, exit_ = state.add_map("outer", {"o": "0:8"})
+    inner, inner_exit = state.add_map("inner", {"i": "0:4"})
+    fill = state.add_tasklet("fill", set(), {"v"}, "v = 1.0")
+    beside = state.add_tasklet("beside", set(), {"v"}, "v = 2.0")
+    state.add_nedge(entry, inner, dace.Memlet())
+    state.add_nedge(inner, fill, dace.Memlet())
+    state.add_nedge(entry, beside, dace.Memlet())
+    state.add_memlet_path(fill, inner_exit, exit_, state.add_write("A"), src_conn="v", memlet=dace.Memlet("A[4*o + i]"))
+    state.add_memlet_path(beside, exit_, state.add_write("B"), src_conn="v", memlet=dace.Memlet("B[o]"))
+    canonicalize_schedule(sdfg)
+    sdfg.validate()
+    a, b = np.zeros(32), np.zeros(8)
+    sdfg(A=a, B=b)
+    assert np.all(a == 1.0) and np.all(b == 2.0)
+
+
+@pytest.mark.parametrize("holder", ["symbol", "inner map"])
+def test_a_block_index_takes_no_name_the_program_uses(holder: str) -> None:
+    """Reproducer (never remove): the block index ``i_o`` clashed with a program symbol of that name."""
+    sdfg = dace.SDFG(f"taken_{holder.replace(' ', '_')}")
+    sdfg.add_array("A", [8], dace.float64)
+    sdfg.add_array("B", [8, 2], dace.float64)
+    if holder == "symbol":
+        sdfg.add_symbol("i_o", dace.int64)
+    state = sdfg.add_state()
+    entry, exit_ = state.add_map("over_i", {"i": "0:8"})
+    inner, inner_exit = state.add_map("over_i_o", {"i_o" if holder == "inner map" else "k": "0:2"})
+    k = inner.map.params[0]
+    extra = "i_o" if holder == "symbol" else k
+    tasklet = state.add_tasklet("add", {"x"}, {"y"}, f"y = x + {extra}")
+    state.add_memlet_path(
+        state.add_read("A"), entry, inner, tasklet, dst_conn="x", memlet=dace.Memlet("A[4*(i//4) + i%4]")
+    )
+    state.add_memlet_path(
+        tasklet, inner_exit, exit_, state.add_write("B"), src_conn="y", memlet=dace.Memlet(f"B[i, {k}]")
+    )
+    canonicalize_schedule(sdfg)
+    sdfg.validate()
+    a, b = np.random.default_rng(1).random(8), np.zeros((8, 2))
+    sdfg(A=a, B=b, **({"i_o": 3} if holder == "symbol" else {}))
+    np.testing.assert_allclose(b, a[:, None] + (np.full(2, 3) if holder == "symbol" else np.arange(2)))
+
+
 if __name__ == "__main__":
     test_a_loop_over_a_blocked_array_is_tiled()
     test_a_loop_reading_its_blocks_through_an_interstate_edge_is_tiled()

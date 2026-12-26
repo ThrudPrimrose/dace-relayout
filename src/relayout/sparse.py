@@ -166,31 +166,43 @@ def coordinates(
     fmt: SparseFormat, buffers: Mapping[str, Index], shape: tuple[int, int], cells: int
 ) -> tuple[Index, Index, Index]:
     """``(row, col, slot)`` of every value slot ``fmt``'s ``buffers`` hold for a ``shape`` matrix whose value
-    buffer has ``cells`` slots: a slot outside the matrix (ell's -1, dia's overhang) is left out."""
+    buffer has ``cells`` slots: a slot outside the matrix (ell's -1, dia's overhang) is left out. A dia buffer may be
+    narrower or wider than the matrix, as scipy's; any other size the index buffers do not imply is refused."""
     rows, cols = shape
+
+    def check(slots: int) -> None:
+        if cells != slots:
+            raise ValueError(f"{fmt.name}: the value buffer has {cells} slots, its index buffers name {slots}")
+
     if fmt.name in ("csr", "csc"):
         outer = np.repeat(np.arange(rows if fmt.name == "csr" else cols, dtype=np.int64), np.diff(buffers["indptr"]))
         inner = np.asarray(buffers["indices"], dtype=np.int64)
+        check(inner.size)
         row, col = (outer, inner) if fmt.name == "csr" else (inner, outer)
         return row, col, np.arange(row.size, dtype=np.int64)
     if fmt.name == "coo":
         row = np.asarray(buffers["row"], dtype=np.int64)
+        check(row.size)
         return row, np.asarray(buffers["col"], dtype=np.int64), np.arange(row.size, dtype=np.int64)
     if fmt.name == "bsr":
         b = fmt.block
         block_row = np.repeat(np.arange(rows // b, dtype=np.int64), np.diff(buffers["indptr"]))
         block_col = np.asarray(buffers["indices"], dtype=np.int64)
+        check(block_col.size * b * b)
         k, i, j = np.indices((block_row.size, b, b), dtype=np.int64).reshape(3, -1)
         return block_row[k] * b + i, block_col[k] * b + j, np.arange(k.size, dtype=np.int64)
     if fmt.name == "dia":
         offsets = np.asarray(buffers["offsets"], dtype=np.int64)
-        d, col = np.indices((offsets.size, cols), dtype=np.int64).reshape(2, -1)
+        width = cells // max(offsets.size, 1)
+        check(offsets.size * width)
+        d, col = np.indices((offsets.size, width), dtype=np.int64).reshape(2, -1)
         row = col - offsets[d]
-        inside = (row >= 0) & (row < rows)
+        inside = (row >= 0) & (row < rows) & (col < cols)
         return row[inside], col[inside], np.arange(d.size, dtype=np.int64)[inside]
     indices = np.asarray(buffers["indices"], dtype=np.int64)  # ell
     row = np.repeat(np.arange(rows, dtype=np.int64), indices.shape[1] if indices.ndim == 2 else 0)
     flat = indices.reshape(-1)
+    check(flat.size)
     used = flat >= 0
     return row[used], flat[used], np.arange(flat.size, dtype=np.int64)[used]
 
@@ -207,7 +219,7 @@ def decode(
     first = np.ones(row.size, dtype=bool)
     first[1:] = (row[1:] != row[:-1]) | (col[1:] != col[:-1])
     starts = np.flatnonzero(first)
-    summed = np.add.reduceat(data, starts) if data.size else data
+    summed = np.add.reduceat(data, starts, dtype=data.dtype) if data.size else data
     indptr = counts_to_indptr(np.bincount(row[starts], minlength=shape[0]))
     return Csr(shape, indptr, col[starts]), summed
 

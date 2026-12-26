@@ -7,19 +7,20 @@ loops over that dimension are unrolled, and a data-dependent index selects its p
 import ast
 import copy
 import re
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 
 import dace
 from dace import data, nodes, subsets, symbolic
 from dace.properties import CodeBlock
 from dace.sdfg import propagation
-from dace.sdfg.graph import MultiConnectorEdge
-from dace.sdfg.state import LoopRegion, SDFGState
+from dace.sdfg.graph import Edge, MultiConnectorEdge
+from dace.sdfg.state import AbstractControlFlowRegion, BreakBlock, ContinueBlock, LoopRegion, SDFGState
 from dace.sdfg.utils import get_view_edge
 from dace.transformation.dataflow.map_unroll import MapUnroll
 from dace.transformation.interstate.loop_unroll import LoopUnroll
 from dace.transformation.passes.analysis import loop_analysis
 
+from relayout.expr import node_names
 from relayout.layout import IndexMap
 from relayout.passes.sdfg.common import (
     LayoutError,
@@ -49,6 +50,7 @@ from relayout.passes.sdfg.rewrite_accesses import (
     is_view,
     nested_uses,
     restride_view,
+    rewrite_subscripts,
 )
 
 __all__ = ["unzip_array"]
@@ -80,25 +82,64 @@ def trip_count(loop: LoopRegion) -> int | None:
     return constant(symbolic.int_floor(as_expr(end) - as_expr(start), step) + 1)
 
 
-def unroll_over(sdfg: dace.SDFG, extent: int) -> None:
-    """Unroll every map and loop of exactly ``extent`` iterations (the dimension an unzip splits), one at
-    a time: an unroll replaces the nodes the search walked."""
-    while True:
-        for node, graph in sdfg.all_nodes_recursive():
-            if isinstance(node, nodes.MapEntry) and all(constant(r) == extent for r in node.map.range.size()):
-                assert isinstance(graph, SDFGState)
-                MapUnroll().apply_to(sdfg=graph.sdfg, options={}, map_entry=node)
-                break
-            if isinstance(node, LoopRegion) and trip_count(node) == extent:
-                LoopUnroll().apply_to(sdfg=node.sdfg, options={"inline_iterations": True}, loop=node)
-                break
-        else:
-            return
+def index_names(name: str, dim: int, edges: Iterable[Edge[dace.Memlet]], texts: Iterable[str] = ()) -> set[str]:
+    """The names that index dimension ``dim`` of ``name`` in the memlets of ``edges`` and the expressions ``texts``."""
+    found: set[str] = set()
+    for edge in edges:
+        ends = [n.data for n in (edge.src, edge.dst) if isinstance(n, nodes.AccessNode)]
+        subset = edge.data.subset if edge.data.data == name else edge.data.other_subset if name in ends else None
+        if subset is not None:
+            found |= {str(s) for bound in as_range(subset).ranges[dim] for s in as_expr(bound).free_symbols}
+
+    def collect(indices: list[str]) -> list[str]:
+        found.update(node_names(ast.parse(indices[dim], mode="eval")))
+        return indices
+
+    for text in texts:
+        rewrite_subscripts(text, name, name, collect)
+    return found
+
+
+def loop_texts(loop: LoopRegion) -> list[str]:
+    """The expressions and statements of ``loop`` outside its states."""
+    texts = [text for e in loop.all_interstate_edges() for text in (*e.data.assignments.values(), e.data.condition)]
+    for block in [loop, *loop.all_control_flow_blocks()]:
+        if isinstance(block, AbstractControlFlowRegion):
+            texts += block.get_meta_codeblocks()
+    return [text.as_string if isinstance(text, CodeBlock) else str(text) for text in texts]
+
+
+def unroll_over(sdfg: dace.SDFG, name: str, dim: int, extent: int) -> None:
+    """Unroll every map and loop of exactly ``extent`` iterations that indexes dimension ``dim`` of ``name``, one at a
+    time: an unroll replaces the nodes the search walked. One that cannot unroll (a loop with a ``break``) stays, and
+    its index is data-dependent."""
+
+    def unroll(node: object, state: object) -> bool:
+        if isinstance(node, nodes.MapEntry) and all(constant(r) == extent for r in node.map.range.size()):
+            assert isinstance(state, SDFGState)
+            indexed = index_names(name, dim, state.scope_subgraph(node).edges()) & set(node.map.params)
+            if indexed and MapUnroll.can_be_applied_to(sdfg, map_entry=node):
+                MapUnroll().apply_to(sdfg=sdfg, options={}, map_entry=node)
+                return True
+        if isinstance(node, LoopRegion) and trip_count(node) == extent:
+            edges = [edge for state in node.states() for edge in state.edges()]
+            indexed = index_names(name, dim, edges, loop_texts(node)) & {node.loop_variable}
+            jumps = any(isinstance(b, BreakBlock | ContinueBlock) for b in node.all_control_flow_blocks())
+            if indexed and not jumps and LoopUnroll.can_be_applied_to(sdfg, loop=node):
+                LoopUnroll().apply_to(sdfg=sdfg, options={"inline_iterations": True}, loop=node)
+                return True
+        return False
+
+    unrolled = True
+    while unrolled:  # ``name`` flows into no nested SDFG, so only the scopes of ``sdfg`` itself can index it
+        scopes: list[tuple[object, object]] = [(node, state) for state in sdfg.states() for node in state.nodes()]
+        scopes += [(region, None) for region in sdfg.all_control_flow_regions()]
+        unrolled = any(unroll(node, state) for node, state in scopes)
 
 
 def unzip_array(sdfg: dace.SDFG, name: str, into: Sequence[str], dim: int | None = None) -> list[str]:
     """Split ``sdfg``'s array ``name`` along dimension ``dim`` (constant extent ``len(into)``) into one array
-    per index, ``into[c]`` holding ``name[..., c, ...]``: the maps and loops over the dimension are
+    per index, ``into[c]`` holding ``name[..., c, ...]``: the maps and loops that index the dimension are
     unrolled so every index on it is a constant, and a Python tasklet indexing it by a data-dependent value
     selects among the parts (:func:`select_part`). An argument keeps its descriptor, converted into the
     parts and back. A range along the dimension (or a nested SDFG receiving the array) is refused.
@@ -119,7 +160,7 @@ def unzip_array(sdfg: dace.SDFG, name: str, into: Sequence[str], dim: int | None
         raise LayoutError(f"{name!r} flows into a nested SDFG; inline it before splitting the array")
     for state in sdfg.states():
         expand_direct_copies(state, name)
-    unroll_over(sdfg, len(into))
+    unroll_over(sdfg, name, dim, len(into))
     ranged = split_indices(sdfg, name, dim)
     if ranged:
         raise LayoutError(f"{name!r} is indexed on dimension {dim} by the range {ranged[0]}; split a point access")
@@ -211,9 +252,10 @@ def store_where_assigned(code: str, name: str, store: str) -> str:
 
 def split_access(state: SDFGState, node: nodes.AccessNode, into: Sequence[str], dim: int) -> None:
     """``node`` replaced by one access node per part its leaves (the point accesses inside the scopes) name on
-    ``dim``; a leaf whose index there is data-dependent goes to every part (:func:`select_part`)."""
+    ``dim``; a leaf whose index there is data-dependent goes to every part (:func:`select_part`), as does an ordering edge."""
     accesses: dict[str, nodes.AccessNode] = {}
-    for edge in state.all_edges(node):
+    ordering = [edge for edge in state.all_edges(node) if edge.data.is_empty()]
+    for edge in [edge for edge in state.all_edges(node) if not edge.data.is_empty()]:
         for leaf in list(state.memlet_tree(edge).leaves()):
             named = leaf.data.data == node.data
             ranges = list(as_range(leaf.data.subset if named else leaf.data.other_subset).ranges)
@@ -227,6 +269,7 @@ def split_access(state: SDFGState, node: nodes.AccessNode, into: Sequence[str], 
             if position is None:
                 select_part(state, leaf, node, [accesses[part] for part in into], rest, index)
                 continue
+            check_pointer_strides(state, leaf, node.data, into[position], dim)
             view = leaf.dst if state.memlet_path(leaf)[0].src is node else leaf.src
             if is_view(state.sdfg, view) and get_view_edge(state, view) is leaf:
                 desc = array_desc(state.sdfg, into[position])
@@ -238,7 +281,27 @@ def split_access(state: SDFGState, node: nodes.AccessNode, into: Sequence[str], 
                 leaf.data.other_subset = rest
                 memlet = leaf.data
             reroute(state, leaf, node, accesses[into[position]], memlet)
+    for edge in ordering:
+        for access in accesses.values():
+            source, target = (access, edge.dst) if edge.src is node else (edge.src, access)
+            state.add_edge(source, None, target, None, dace.Memlet())
     remove_replaced(state, node)
+
+
+def check_pointer_strides(
+    state: SDFGState, leaf: MultiConnectorEdge[dace.Memlet], name: str, part: str, dim: int
+) -> None:
+    """Refuse a C++ tasklet that takes a range of ``name`` which has other strides in ``part``: its code applies them."""
+    tasklet = next((n for n in (leaf.src, leaf.dst) if isinstance(n, nodes.Tasklet)), None)
+    if tasklet is None or tasklet.language is dace.Language.Python:
+        return
+    old = list(array_desc(state.sdfg, name).strides)
+    del old[dim]
+    ranges = list(as_range(leaf.data.subset).ranges)
+    del ranges[dim]
+    new = array_desc(state.sdfg, part).strides
+    if any(old[d] != new[d] for d, (begin, end, _) in enumerate(ranges) if not symbolic.equal_valued(begin, end)):
+        raise LayoutError(f"C++ tasklet {tasklet.label!r} strides over the range {leaf.data}; give it point accesses")
 
 
 def select_part(
@@ -257,6 +320,8 @@ def select_part(
     conn = leaf.dst_conn if reads else leaf.src_conn
     if not isinstance(tasklet, nodes.Tasklet) or tasklet.language is not dace.Language.Python or conn is None:
         raise LayoutError(f"{leaf.data} is indexed by {index}, not a constant, outside a Python tasklet")
+    if rest.num_elements() != 1:
+        raise LayoutError(f"{leaf.data} is a range indexed by {index}, not a constant; give {tasklet.label!r} points")
     which = symbolic.symstr(index)
     parts = [f"{conn}__{k}" for k in range(len(accesses))]
     code = tasklet.code.as_string

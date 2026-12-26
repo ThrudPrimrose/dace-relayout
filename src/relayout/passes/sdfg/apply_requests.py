@@ -10,7 +10,7 @@ the schedule is then cleaned up (:func:`~relayout.passes.sdfg.canonicalize_sched
 """
 
 import copy
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 
 import dace
 import numpy as np
@@ -21,6 +21,7 @@ from relayout.layout import IndexMap
 from relayout.ops import (
     ArraySpec,
     Cast,
+    ComplexCompute,
     DigitOperation,
     Precision,
     Requests,
@@ -34,13 +35,13 @@ from relayout.ops import (
 from ordered_set import OrderedSet
 from relayout.passes.sdfg.pack_mpi_buffers import MpiBuffer, pack_mpi_buffers
 from relayout.passes.sdfg.relayout_array import relayout_array
-from relayout.passes.sdfg.split_complex import COMPONENT, complex_arrays, split_complex, with_copies
+from relayout.passes.sdfg.split_complex import COMPONENT, split_complex, with_copies
 from relayout.passes.sdfg.unzip_array import unzip_array
-from relayout.passes.sdfg.zip_complex import zip_complex
+from relayout.passes.sdfg.zip_complex import WHOLE, zip_complex
 from relayout.passes.sdfg.zip_arrays import zip_arrays
 from relayout.passes.sdfg.common import LayoutError, array_desc
 from relayout.passes.sdfg.placement import Laid
-from relayout.passes.sdfg.rewrite_accesses import Kept, bridge, isolate, kept_uses
+from relayout.passes.sdfg.rewrite_accesses import Kept, bridge, isolate, kept_uses, nested_uses
 from relayout.passes.single_node import unapplied
 
 __all__ = ["SdfgCast", "apply_requests"]
@@ -71,9 +72,10 @@ def apply_requests(
         laid-out arguments are passed directly by the caller. An argument that ``zip`` or ``unzip`` regroups is
         always converted, so ``False`` refuses it (a complex array split into its parts is passed as them).
     :param cast: Optional callback implementing SDFG precision casts (required if ``requests`` contains a ``Cast``).
-    :return: Mapping from each cast or laid-out array name to its working container name in ``sdfg``. An array
-        ``unzip`` or ``unzip_complex`` splits has two containers and no entry: its parts are the names of the
-        ``unzip``, or :func:`~relayout.ops.complex_parts` of the array.
+    :return: Mapping from each cast, laid-out or ``zip_complex``ed array name to its working container name in ``sdfg``.
+        An array ``unzip`` or ``unzip_complex`` splits has no entry: its parts are the names of the ``unzip``, or
+        :func:`~relayout.ops.complex_parts` of the array, each with an entry when it is cast. A cast of a complex
+        array that a later operation splits is carried out on its parts.
     :raises LayoutError: If any request operation is unsupported, a ``cast`` lacks a callback, ``resident`` names no
         argument the request lays out and leaves whole, ``keep_layout`` names no node, or ``convert=False`` meets a
         regrouped argument.
@@ -101,7 +103,7 @@ def apply_requests(
     in_parts = {
         op.array
         for op in requests.operations
-        if isinstance(op, Unzip) and op.array in arguments and splits_complex(sdfg, {}, op)
+        if isinstance(op, Unzip) and op.array in arguments and splits_complex(op, sdfg.arrays)
     }
     converted = sorted((regrouped & arguments) - in_parts)
     if converted and not convert:
@@ -127,46 +129,103 @@ def apply_requests(
         if named:
             raise LayoutError(f"keep_layout {named} touch {names}, which the request splits into parts")
 
-    working: dict[str, str] = {}
+    working: dict[str, str] = {}  # the container of each array the operations made or moved; any other is its own
+    gone: set[str] = set()  # the containers replaced: an argument stays in the program for its conversions
+    named: set[str] = set()  # the arrays the result names
     stacked: dict[str, int] = {}  # a zipped array's field dimension, which its unzip splits along by default
+    waiting: dict[str, Cast] = {}  # the casts of complex arrays, which name the type of their parts
+
+    def take(name: str) -> str:
+        """The container of array ``name``, which the operation replaces."""
+        container = working.pop(name, name)
+        gone.add(container)
+        return container
+
+    def store(name: str, container: str) -> None:
+        working[name] = container
+        gone.discard(container)
+
+    def current() -> dict[str, data.Data]:
+        """The arrays as the operations so far leave them, by the name a request gives them."""
+        name_of = {container: name for name, container in working.items()}
+        views = {name for name, desc in sdfg.arrays.items() if isinstance(desc, data.View)}
+        return {str(name_of.get(c, c)): desc for c, desc in sdfg.arrays.items() if c not in gone | views}
+
+    def convert_type(op: Cast) -> None:
+        if cast is None:  # refused above; the local guard narrows the callback for the type checkers
+            raise LayoutError(needs_callback)
+        source = take(op.array)
+        inside = [
+            name
+            for child, inner in nested_uses(sdfg, source)
+            if child.name not in requests.keep_layout
+            for name in kept_uses(child, [inner], requests.keep_layout)
+        ]
+        if inside:
+            raise LayoutError(f"cast of {op.array!r} reaches {inside} in keep_layout inside another nested SDFG")
+        original = copy.deepcopy(array_desc(sdfg, source))  # the callback may retype it in place
+        kept = isolate(sdfg, source, original, requests.keep_layout)
+        store(op.array, cast(sdfg, source, op.to, convert and op.array not in requests.resident))
+        named.add(op.array)
+        keep_precision(sdfg, kept, original, op)
+        shape = [str(extent) for extent in original.shape]
+        bridge(kept, working[op.array], shape, Laid(IndexMap.identity(shape)))
+
+    def split_parts(into: Mapping[str, Sequence[str]], compute: ComplexCompute = ComplexCompute.REAL) -> None:
+        """The complex arrays ``into`` as their parts, which take the cast that waits for the whole."""
+        passed = () if convert else tuple(working.get(name, name) for name in into)
+        sources = with_copies(sdfg, {working.get(name, name): into[name] for name in into}, compute)
+        split_apart(list(sources))
+        name_of = {container: name for name, container in working.items()}
+        for source, parts in split_complex(sdfg, sources, compute, passed).items():
+            name = name_of.get(source, source)
+            take(name)
+            stacked.pop(name, None)
+            for part in parts:
+                store(part, part)
+            if name in waiting:
+                to = waiting.pop(name).to
+                for part in parts:
+                    convert_type(Cast(part, to))
+
     for op in requests.operations:
         if isinstance(op, UnzipComplex):
-            names = list(op.arrays) if op.arrays is not None else complex_arrays(sdfg)
-            sources = {working.pop(n, n): complex_parts(n) for n in names}
-            split_apart(list(sources))
-            split_complex(sdfg, with_copies(sdfg, sources), op.compute.value, () if convert else tuple(sources))
-            continue
-        if isinstance(op, ZipComplex):
-            names = list(op.arrays) if op.arrays is not None else part_pairs(sdfg)
-            zip_complex(sdfg, {name: complex_parts(name) for name in names})
-            continue
-        if splits_complex(sdfg, working, op):
-            assert isinstance(op, Unzip)
-            source = working.pop(op.array, op.array)
-            split_apart([source])
-            split_complex(sdfg, with_copies(sdfg, {source: op.into}), passed=() if convert else (source,))
-            continue
-        if isinstance(op, Cast):
-            if cast is None:  # refused above; the local guard narrows the callback for the type checkers
-                raise LayoutError(needs_callback)
-            source = working.get(op.array, op.array)
-            original = copy.deepcopy(array_desc(sdfg, source))  # the callback may retype it in place
-            kept = isolate(sdfg, source, original, requests.keep_layout)
-            working[op.array] = cast(sdfg, source, op.to, convert and op.array not in requests.resident)
-            keep_precision(sdfg, kept, original, op)
-            shape = [str(extent) for extent in original.shape]
-            bridge(kept, working[op.array], shape, Laid(IndexMap.identity(shape)))
+            whole = [name for name, desc in current().items() if desc.dtype in COMPONENT]
+            split_parts({name: complex_parts(name) for name in op.arrays or sorted(whole)}, op.compute)
+        elif isinstance(op, ZipComplex):
+            pairs = {}
+            for name in op.arrays or part_pairs(current()):
+                parts = [take(part) for part in complex_parts(name)]
+                store(name, zip_container(sdfg, name, parts[0]))
+                named.add(name)
+                pairs[working[name]] = parts
+            zip_complex(sdfg, pairs)
+        elif isinstance(op, Cast):
+            if current()[op.array].dtype in COMPONENT:
+                waiting[op.array] = op
+            else:
+                convert_type(op)
         elif isinstance(op, Zip):
-            fields = [working.pop(name, name) for name in op.arrays]
+            fields = [take(name) for name in op.arrays]
             zip_arrays(sdfg, fields, op.into, op.dim, keep=requests.keep_layout)
+            store(op.into, op.into)
             if not isinstance(sdfg.arrays[op.into].dtype, dace.struct):
                 stacked[op.into] = len(sdfg.arrays[op.into].shape) - 1 if op.dim is None else op.dim
+        elif isinstance(op, Unzip) and op.array not in stacked and splits_complex(op, current()):
+            split_parts({op.array: op.into})
         elif isinstance(op, Unzip):
-            source = working.pop(op.array, op.array)  # a cast array splits as cast
+            source = take(op.array)  # a cast array splits as cast
             last = len(sdfg.arrays[source].shape) - 1
             dim = stacked.pop(op.array, last) if op.dim is None else op.dim
             split_apart([source])
             unzip_array(sdfg, source, op.into, dim)
+            for part in op.into:
+                store(part, part)
+            if op.array in waiting:
+                to = waiting.pop(op.array).to
+                waiting.update({part: Cast(part, to) for part in op.into})
+    for op in waiting.values():
+        convert_type(op)
     pending: list[MpiBuffer] = []
     for name in sorted(laid_out):
         target = working.get(name, name)
@@ -185,7 +244,7 @@ def apply_requests(
         from relayout.passes.sdfg.canonicalize_schedule import canonicalize_schedule  # extended only
 
         canonicalize_schedule(sdfg, {working[name] for name in laid_out})
-    return working
+    return {name: working[name] for name in sorted(named | laid_out) if name in working}
 
 
 def spec(name: str, desc: data.Data) -> ArraySpec:
@@ -195,18 +254,25 @@ def spec(name: str, desc: data.Data) -> ArraySpec:
     return ArraySpec(name, len(desc.shape), element=element(desc.dtype))
 
 
-def part_pairs(sdfg: dace.SDFG) -> list[str]:
-    """The complex arrays a default ``zip_complex`` makes of ``sdfg``'s arrays (:meth:`~relayout.ops.ZipComplex.chosen`)."""
+def part_pairs(arrays: Mapping[str, data.Data]) -> list[str]:
+    """The complex arrays a default ``zip_complex`` makes of ``arrays`` (:meth:`~relayout.ops.ZipComplex.chosen`)."""
     # a part may be an array or a scalar
-    specs = [spec(name, desc) for name, desc in sdfg.arrays.items() if name.endswith(("_re", "_im"))]
-    return sorted(ZipComplex().chosen(run((), specs, None, sdfg.name)))
+    specs = [spec(name, desc) for name, desc in arrays.items() if name.endswith(("_re", "_im"))]
+    return sorted(ZipComplex().chosen(run((), specs, None, "zip_complex")))
 
 
-def splits_complex(sdfg: dace.SDFG, working: dict[str, str], op: object) -> bool:
-    """Whether ``op`` is an unzip of a complex array into its real and imaginary part."""
-    if not isinstance(op, Unzip) or op.dim is not None:
-        return False
-    return sdfg.arrays[working.get(op.array, op.array)].dtype in COMPONENT
+def zip_container(sdfg: dace.SDFG, name: str, part: str) -> str:
+    """Where the zip of ``part`` and its twin is stored: in ``name``, unless an argument of that name has the type the
+    parts had before a cast; it keeps its conversions into the parts and back, and the zip takes a new name."""
+    whole = WHOLE.get(sdfg.arrays[part].dtype)
+    if whole is None or name not in sdfg.arrays or sdfg.arrays[name].dtype == whole:
+        return name
+    return str(sdfg._find_new_name(f"{name}_{whole.to_string()}"))
+
+
+def splits_complex(op: Unzip, arrays: Mapping[str, data.Data]) -> bool:
+    """Whether ``op`` splits a complex array of ``arrays`` into its real and imaginary part."""
+    return op.dim is None and arrays[op.array].dtype in COMPONENT
 
 
 def keep_precision(sdfg: dace.SDFG, kept: list[Kept], original: data.Array, op: Cast) -> None:

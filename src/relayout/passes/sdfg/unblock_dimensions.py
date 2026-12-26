@@ -32,9 +32,7 @@ __all__ = ["UnblockDimensions"]
 class UnblockDimensions(ppl.Pass):
     """``unblock_map``: ``{array_name: (masks, factors)}`` -- the same mapping the Block transform used; length equals the original (unblocked) rank."""
 
-    def __init__(self, unblock_map: dict[str, tuple[list[bool], list[int]]], verbose: bool = False) -> None:
-        self.unblock_map = unblock_map
-        self.verbose = verbose
+    unblock_map: dict[str, tuple[list[bool], list[int]]]
 
     def modifies(self) -> ppl.Modifies:
         return ppl.Modifies.Nodes | ppl.Modifies.Memlets | ppl.Modifies.Descriptors | ppl.Modifies.InterstateEdges
