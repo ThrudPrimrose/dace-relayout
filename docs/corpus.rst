@@ -75,8 +75,9 @@ NumPy / Fortran Shape Convention
 --------------------------------
 
 Logical index tuples remain identical between NumPy (row-major) and Fortran (column-major) declarations with
-reversed extents (e.g., NumPy ``A[N, M]`` corresponds to Fortran ``A(M, N)``). True Fortran compilation checks
-run on ``.f90`` sources (``omen_sse/sse.f90``, ``sse_mpi.f90``, ``corpus/fortran/*.f90``).
+reversed extents (e.g., NumPy ``A[N, M]`` corresponds to Fortran ``A(M, N)``). The tests compile
+``omen_sse/sse.f90`` and ``sse_mpi.f90`` where the ``fortran`` group and an LLVM flang are installed (not in CI).
+No test reads ``corpus/fortran/*.f90``.
 
 ICON-Inspired Halo Stencil Control
 ----------------------------------

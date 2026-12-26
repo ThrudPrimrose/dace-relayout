@@ -22,7 +22,7 @@ cd /scratch/ybudanaz/relayout-smoke
 python3 -m venv venv
 . venv/bin/activate
 python -m pip install --quiet --upgrade pip
-python -m pip install --quiet numpy mpi4py
+python -m pip install --quiet numpy mpi4py pydantic
 
 echo "=== numpy/mpi4py"
 python -c 'import numpy, mpi4py; print(numpy.__version__, mpi4py.__version__)'

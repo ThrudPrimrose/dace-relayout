@@ -68,6 +68,11 @@ Layout Search & Cost Analysis
    :undoc-members:
    :show-inheritance:
 
+.. automodule:: relayout.search.traffic
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
 .. automodule:: relayout.search.cost
    :members:
    :undoc-members:

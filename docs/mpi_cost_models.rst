@@ -71,8 +71,8 @@ sent by one rank so :math:`n / P` per peer):
 
 These features represent algorithmic hypotheses (binomial tree, recursive doubling, ring/pipelined allgather).
 They omit eager/rendezvous protocol transitions, reduction arithmetic cost, intra- vs. inter-node topology
-differences, and overlap/congestion effects, which should be evaluated explicitly via held-out residuals and
-decision regret rather than assumed away.
+differences, and overlap/congestion effects, which should be evaluated explicitly via held-out residuals
+rather than assumed away.
 
 Measurement & Evaluation Protocol
 ---------------------------------
@@ -82,7 +82,7 @@ Measurement & Evaluation Protocol
   makespan and raw repetitions, and flags contended samples.
 * ``mpi_cost_models.py`` fits strictly on ``train`` records, supports holding out whole rank counts
   (``--test-ranks``) or operations (``--test-operations``), and reports per-group MAPE, log-ratio RMSE, worst
-  error ratio, rank correlations, and layout decision regret.
+  error ratio, and rank correlations.
 * For end-to-end serialized layout evaluation, combine local pack/unpack/compute terms
   (:mod:`relayout.search.cost`) with communication time:
   :math:`T_{\mathrm{total}} = T_{\mathrm{pack}} + T_{\mathrm{MPI}} + T_{\mathrm{unpack}} + T_{\mathrm{compute}}`,

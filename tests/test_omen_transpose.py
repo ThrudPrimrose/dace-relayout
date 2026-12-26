@@ -7,6 +7,7 @@ from types import ModuleType
 
 import pytest
 
+from relayout.corpus.omen_sse.sse_mpi import sse_mpi
 from tests.conftest import load_example, mpi_or_skip
 
 OMEN = pathlib.Path(__file__).parents[1] / "examples" / "initial_experiments" / "omen_transpose.py"
@@ -18,12 +19,17 @@ def omen() -> ModuleType:
     return load_example(OMEN, "omen_transpose")
 
 
-def test_the_three_configurations_are_distinct() -> None:
+@pytest.mark.mpi
+@pytest.mark.extended
+@pytest.mark.parametrize(("name", "laid_out"), [("identity", 0), ("phase2", 1), ("precomm", 3)])
+def test_a_configuration_applies_to_the_program(name: str, laid_out: int) -> None:
+    """Each configuration lays out the arrays its requests name, and the program stays valid."""
     module = omen()
     assert set(module.CONFIGS) == {"identity", "phase2", "precomm"}
-    assert module.CONFIGS["identity"] == {}
-    assert module.CONFIGS["phase2"]["operations"]
-    assert len(module.CONFIGS["precomm"]["operations"]) == 3
+    before, sdfg = sse_mpi.to_sdfg(simplify=True), module.build(name)()
+    sdfg.validate()
+    shapes = {array: before.arrays[array].shape for array in ("send", "recv", "Gk")}
+    assert sum(sdfg.arrays[array].shape != shape for array, shape in shapes.items()) == laid_out
 
 
 def test_size_overrides_must_split_evenly_over_the_ranks() -> None:

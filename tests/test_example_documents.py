@@ -5,6 +5,7 @@
 import pathlib
 from typing import Any
 
+import numpy as np
 import pytest
 from pydantic import BaseModel, ValidationError
 
@@ -195,6 +196,25 @@ def test_icon_cell_exchange_document() -> None:
             "records": [record],
         },
     )
+
+
+@pytest.mark.mpi
+def test_every_halo_variant_moves_the_cells_it_documents() -> None:
+    """Reproducer (never remove): ``bulk-slow-axis`` gathered the arbitrary cells instead of the contiguous range."""
+    mpi_or_skip()  # import guard: the script imports mpi4py at top level
+    module = load_example(EXAMPLES / "smoke" / "gather_vs_bulk.py", "gather_vs_bulk")
+    field = np.arange(1.0, 25.0).reshape(3, 8)  # [level, cell]
+    halo = np.array([1, 4, 6])
+    for name, cells in (("bulk", [0, 1, 2]), ("gather", [1, 4, 6]), ("bulk-slow-axis", [0, 1, 2])):
+        exchange = module.make_exchange(field, field.T.copy(), halo)
+        ((pack, unpack),) = [steps for variant, *steps in exchange.variants if variant == name]
+        pack()
+        np.testing.assert_array_equal(exchange.send, field[:, cells])
+        exchange.recv[...] = exchange.send
+        unpack()
+        moved = np.zeros_like(field)
+        moved[:, cells] = field[:, cells]
+        np.testing.assert_array_equal(exchange.dest_c.T if name == "bulk-slow-axis" else exchange.dest_k, moved)
 
 
 def test_gather_vs_bulk_summary() -> None:

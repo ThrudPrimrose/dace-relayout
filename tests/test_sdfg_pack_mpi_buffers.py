@@ -182,8 +182,11 @@ def split_parts(sdfg: dace.SDFG) -> None:
     apply_requests(sdfg, parse_requests({"operations": [{"action": "unzip_complex"}]}))
 
 
-@pytest.mark.parametrize("program", [broadcast_parts, pairwise])
-def test_a_blocking_exchange_splits_into_one_per_part(program: object) -> None:
+@pytest.mark.parametrize(
+    ("program", "buffers"),
+    [(broadcast_parts, {"X_re", "X_im"}), (pairwise, {"X_re", "X_im", "Y_re", "Y_im"})],
+)
+def test_a_blocking_exchange_splits_into_one_per_part(program: object, buffers: set[str]) -> None:
     """Reproducer (never remove): the split refused every exchange with a root or a peer, as if it moved them."""
     sdfg = program.to_sdfg(simplify=True)  # type: ignore[attr-defined]
     split_parts(sdfg)
@@ -195,7 +198,7 @@ def test_a_blocking_exchange_splits_into_one_per_part(program: object) -> None:
         for e in state.all_edges(node)
         if str(e.dst_conn if e.dst is node else e.src_conn).endswith("buffer")
     }
-    assert moved <= {"X_re", "X_im", "Y_re", "Y_im"}, moved
+    assert moved == buffers
 
 
 def chained_broadcasts() -> dace.SDFG:

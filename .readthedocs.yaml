@@ -16,6 +16,6 @@ python:
     - method: uv
       command: sync
       extras:
-        - extended
+        - dace-extended
       groups:
         - docs

@@ -17,13 +17,14 @@ Run::
 
     mpiexec -n 2 python examples/smoke/gather_vs_bulk.py --cells 4096 --levels 90
 
-``mpiexec`` is the working launcher on this machine; ``mpirun``'s PRRTE help files are
-missing. The script prints one CSV row per variant and phase and a JSON line with medians.
+The script prints one CSV row per variant and phase and a JSON line with medians.
 """
 
 import argparse
 import statistics
 import time
+from collections.abc import Callable
+from dataclasses import dataclass
 
 import numpy
 from mpi4py import MPI
@@ -43,11 +44,58 @@ class Summary(BaseModel):
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cells", type=int, default=4096, help="halo cells H")
+    parser.add_argument("--cells", type=int, default=4096, help="cells per rank; the halo H is a quarter of them")
     parser.add_argument("--levels", type=int, default=90, help="vertical levels NL")
     parser.add_argument("--reps", type=int, default=50, help="timed repetitions")
     parser.add_argument("--warmup", type=int, default=10, help="untimed repetitions")
     return parser.parse_args()
+
+
+@dataclass(frozen=True, slots=True)
+class Exchange:
+    """The fields, the wire buffers and, per variant, how each side packs and unpacks."""
+
+    send: numpy.ndarray
+    recv: numpy.ndarray
+    dest_k: numpy.ndarray  # level-major, what ``bulk`` and ``gather`` unpack into
+    dest_c: numpy.ndarray  # cell-major, what ``bulk-slow-axis`` unpacks into
+    variants: tuple[tuple[str, Callable[[], None], Callable[[], None]], ...]
+
+
+def make_exchange(klev_first: numpy.ndarray, klon_first: numpy.ndarray, halo: numpy.ndarray) -> Exchange:
+    """The three variants over a ``[level, cell]`` field and a ``[cell, level]`` one. ``gather`` moves the cells
+    ``halo``, the others the first ``halo.size`` cells."""
+    levels, width = klev_first.shape[0], halo.size
+    span = slice(0, width)
+    recv = numpy.empty((levels, width))
+    dest_k = numpy.zeros_like(klev_first)
+    dest_c = numpy.zeros_like(klon_first)
+    send = numpy.empty((levels, width))
+
+    def pack_bulk() -> None:
+        send[...] = klev_first[:, span]
+
+    def pack_gather() -> None:
+        send[...] = klev_first[:, halo]
+
+    def pack_slow() -> None:
+        send[...] = klon_first[span, :].T
+
+    def unpack_bulk() -> None:
+        dest_k[:, span] = recv
+
+    def unpack_gather() -> None:
+        dest_k[:, halo] = recv
+
+    def unpack_slow() -> None:
+        dest_c[span, :] = recv.T
+
+    variants = (
+        ("bulk", pack_bulk, unpack_bulk),
+        ("gather", pack_gather, unpack_gather),
+        ("bulk-slow-axis", pack_slow, unpack_slow),
+    )
+    return Exchange(send, recv, dest_k, dest_c, variants)
 
 
 def main() -> None:
@@ -66,45 +114,15 @@ def main() -> None:
     klev_first = numpy.ascontiguousarray(rng.random((levels, cells)))  # [k, c]: cells contiguous
     klon_first = numpy.ascontiguousarray(rng.random((cells, levels)))  # [c, k]: levels contiguous
     halo = numpy.sort(rng.choice(cells, size=max(1, cells // 4), replace=False)).astype(numpy.int64)
-    span = slice(0, halo.size)  # a contiguous cell range: the bulk face
     payload = levels * halo.size * 8
-    width = halo.size
-
-    recv = numpy.empty((levels, width))
-    dest_k = numpy.zeros_like(klev_first)
-    dest_c = numpy.zeros_like(klon_first)
-    send = numpy.empty((levels, width))
-    scratch = numpy.empty((width, levels))
-
-    def pack_bulk() -> None:
-        send[...] = klev_first[:, span]
-
-    def pack_gather() -> None:
-        send[...] = klev_first[:, halo]
-
-    def pack_slow() -> None:
-        scratch[...] = klon_first[halo, :]
-        send[...] = scratch.T
-
-    def unpack_bulk() -> None:
-        dest_k[:, span] = recv
-
-    def unpack_gather() -> None:
-        dest_k[:, halo] = recv
-
-    def unpack_slow() -> None:
-        dest_c[halo, :] = recv.T
+    fields = make_exchange(klev_first, klon_first, halo)
 
     def exchange(tag: int) -> None:
-        request = comm.Isend(send, dest=peer, tag=tag)
-        comm.Irecv(recv, source=peer, tag=tag).Wait()
+        request = comm.Isend(fields.send, dest=peer, tag=tag)
+        comm.Irecv(fields.recv, source=peer, tag=tag).Wait()
         request.Wait()
 
-    variants = (
-        ("bulk", pack_bulk, unpack_bulk, 11),
-        ("gather", pack_gather, unpack_gather, 12),
-        ("bulk-slow-axis", pack_slow, unpack_slow, 13),
-    )
+    variants = [(*variant, tag) for tag, variant in enumerate(fields.variants, start=11)]
 
     # One untimed pass per variant so pages are touched and the caches hold steady state.
     for _, pack, unpack, tag in variants:
@@ -139,7 +157,7 @@ def main() -> None:
                 seconds = statistics.median(samples[(variant, phase)])
                 medians[variant][phase] = seconds
                 print(f"{variant},{phase},{payload},{seconds:.9f},{payload / seconds / 1e9:.3f}")
-        print("JSON " + Summary(cells=cells, levels=levels, halo=int(width), medians=medians).model_dump_json())
+        print("JSON " + Summary(cells=cells, levels=levels, halo=int(halo.size), medians=medians).model_dump_json())
 
 
 if __name__ == "__main__":

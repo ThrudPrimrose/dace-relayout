@@ -14,7 +14,8 @@ mpiexec -n 2 python examples/smoke/gather_vs_bulk.py \
 Exchanges a cell-by-level halo between two ranks across three layouts (contiguous face,
 arbitrary-cell gather, and strided face) and prints CSV medians (pack, transport, unpack,
 end-to-end) plus a JSON summary. Transport time is layout-independent at equal wire bytes;
-differences come from local pack and unpack.
+differences come from local pack and unpack. In `results/ault-934342` the `bulk-slow-axis` rows still
+gathered the arbitrary cells instead of the contiguous range.
 
 ## ICON-VT sub-computation: layout and staging
 

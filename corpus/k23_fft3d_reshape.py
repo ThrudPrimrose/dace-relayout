@@ -17,14 +17,10 @@ mirrors numpy ``A[Nz, Ny, Nx]`` row-major (``Nx`` fastest). Logical
 ``(x, y, z)`` indices are identical; physical contiguity is mirrored.
 
 Numpy-only isolate: no SDFG (numpy has no FFT library node here); the slab
-and pencil partition plans and payload-equal packing are the layout decision.
+partition and its packing are the layout decision.
 """
 
-import dace
 import numpy
-
-
-Nx, Ny, Nz, Pr = (dace.symbol(s, dtype=dace.int64, positive=True) for s in ("Nx", "Ny", "Nz", "Pr"))
 
 
 def slab_partition(nz: int, ranks: int, rank: int) -> tuple[int, int]:
@@ -34,20 +30,6 @@ def slab_partition(nz: int, ranks: int, rank: int) -> tuple[int, int]:
     start = rank * base + min(rank, rem)
     stop = start + base + (1 if rank < rem else 0)
     return start, stop
-
-
-def pencil_partition(ny: int, nz: int, ranks: int, rank: int) -> tuple[int, int, int, int]:
-    """Square-ish pencil: split y, then z (requires ranks to factor)."""
-    import math
-
-    py = int(math.isqrt(ranks))
-    while ranks % py != 0:
-        py -= 1
-    pz = ranks // py
-    ry, rz = divmod(rank, pz)[0], rank % pz
-    y0, y1 = slab_partition(ny, py, ry)
-    z0, z1 = slab_partition(nz, pz, rz)
-    return y0, y1, z0, z1
 
 
 def oracle(A: numpy.ndarray) -> dict[str, numpy.ndarray]:

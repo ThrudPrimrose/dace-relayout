@@ -243,6 +243,45 @@ def test_measured_costs_fill_the_table() -> None:
     assert all(v > 0 for (_, k, _), v in costs.node_cost.items())
 
 
+@dace.program
+def shadowed(A: dace.float64[N, N], A_perm10: dace.float64[N, N], B: dace.float64[N, N]) -> None:
+    for i, j in dace.map[0:N, 0:N]:
+        B[i, j] = A[i, j] + A_perm10[i, j]
+
+
+def test_a_layout_buffer_never_takes_the_name_of_a_user_array() -> None:
+    """Reproducer (never remove): the argument ``A_perm10`` became A's layout buffer and was overwritten."""
+    sdfg = prepare(shadowed.to_sdfg(simplify=True))
+    apply_assignment(sdfg, line_graph(sdfg), {"A": [perm("A")]})
+    rng = np.random.default_rng(3)
+    a, other, b = rng.random((6, 6)), rng.random((6, 6)), np.zeros((6, 6))
+    kept = other.copy()
+    sdfg(A=a, A_perm10=other, B=b, N=6)
+    np.testing.assert_array_equal(other, kept)
+    np.testing.assert_array_equal(b, a + kept)
+
+
+@pytest.mark.parametrize("size", [60, 64])
+def test_the_model_prices_a_blocked_layout(size: int) -> None:
+    """Reproducer (never remove): the tiled maps of a blocked layout were refused as not affine. The transposed reader
+    of an array in blocks of 8 rows reads a line per 8 elements."""
+    sdfg, kernels = kernels_of(f"blocked_{size}")
+    layouts = {"B": [ID, blockings("B", 2, (8,))[1]]}
+    costs = model_costs(sdfg, kernels, layouts, {"N": size}, CPU, cores=1).node_cost
+    assert costs[("B", 1, "block0x8")] < 0.3 * costs[("B", 1, IDENTITY)]
+
+
+def test_a_kernel_in_a_loop_costs_every_iteration() -> None:
+    """Reproducer (never remove): a loop body was priced once beside the relayouts outside it."""
+    sdfg = maybe_overwritten.to_sdfg(simplify=True)
+    kernels = line_graph(sdfg)
+    once, often = (
+        model_costs(sdfg, kernels, {"A": permutations("A", 2)}, {"N": 16, "T": trips}, CPU, cores=1).node_cost
+        for trips in (1, 50)
+    )
+    assert often == pytest.approx({key: 50 * seconds for key, seconds in once.items()})
+
+
 if __name__ == "__main__":
     test_the_dp_is_the_enumerations_optimum_and_greedy_no_better()
     test_the_model_prices_the_transposed_readers_layout_lower()

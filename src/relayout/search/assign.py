@@ -30,6 +30,7 @@ from relayout.search.cost import LogGP, count_nest, exposed_concurrency, nest_me
 from relayout.search.layouts import Layout, lay_out
 from relayout.search.measure import candidate_name, evaluate_nest
 from relayout.search.program import Kernel, extract_nest, loop_spans, nest_entries, symbol_values
+from relayout.search.traffic import Frame, loop_frame, runs
 
 __all__ = [
     "AppliedAssignment",
@@ -51,14 +52,13 @@ type EdgeKey = tuple[str, str, str]  # array, from tag, to tag
 class AssignmentCosts:
     """Each array's candidate layouts (the identity first), the time of every kernel in every layout of
     every array, the relayout times, whether the first kernel needs the program's value
-    (``entry_needed``), the kernel of the last write, and the measured costs not to trust."""
+    (``entry_needed``), and the kernel of the last write."""
 
     layouts: dict[str, list[Layout]]
     node_cost: dict[NodeKey, float]
     relayout_cost: dict[EdgeKey, float]
     entry_needed: dict[str, bool] = field(default_factory=dict)
     last_write: dict[str, int] = field(default_factory=dict)
-    untrusted: set[NodeKey] = field(default_factory=set)
 
     def check(self, kernels: int) -> None:
         for array, layouts in self.layouts.items():
@@ -215,13 +215,13 @@ def finish_costs(
     symbols: dict[str, int],
     p: LogGP,
     node_cost: dict[NodeKey, float],
-    untrusted: set[NodeKey] | None = None,
 ) -> AssignmentCosts:
-    """An :class:`AssignmentCosts` from per-kernel times: liveness and modelled relayouts added."""
+    """An :class:`AssignmentCosts` from the times of one run of each kernel: a kernel in a loop runs every iteration,
+    a relayout once outside it. Liveness and modelled relayouts added."""
     entry, last = liveness(kernels, list(layouts))
-    return AssignmentCosts(
-        layouts, node_cost, relayout_costs(sdfg, layouts, symbols, p), entry, last, untrusted or set()
-    )
+    trips = [1 if k.loop is None else runs(loop_frame(k.loop, Frame()).loops, symbols)[0][0] for k in kernels]
+    total = {(array, k, tag): trips[k] * seconds for (array, k, tag), seconds in node_cost.items()}
+    return AssignmentCosts(layouts, total, relayout_costs(sdfg, layouts, symbols, p), entry, last)
 
 
 def model_costs(
@@ -266,10 +266,9 @@ def eval_costs(
     seed: int = 0,
     location: Location = Location.HOST,
 ) -> AssignmentCosts:
-    """Each kernel measured in each layout, a contended time marked untrusted; relayouts stay modelled by ``p``.
-    Raises when a candidate fails to run or to compute the program's result."""
+    """Each kernel measured in each layout; relayouts stay modelled by ``p``. Raises when a candidate
+    fails to run or to compute the program's result."""
     node_cost: dict[NodeKey, float] = {}
-    untrusted: set[NodeKey] = set()
     for kernel in kernels:
         touched = {array: options for array, options in layouts.items() if kernel.touches(array)}
         found = evaluate_nest(
@@ -282,12 +281,9 @@ def eval_costs(
             )
         for array, options in layouts.items():
             for layout in options:
-                key = (array, kernel.index, layout.tag)
                 timing = found[candidate_name(array, layout)].timing if array in touched else None
-                node_cost[key] = 0.0 if timing is None else timing.median
-                if timing is not None and timing.contended:
-                    untrusted.add(key)
-    return finish_costs(sdfg, kernels, layouts, symbols, p, node_cost, untrusted)
+                node_cost[(array, kernel.index, layout.tag)] = 0.0 if timing is None else timing.median
+    return finish_costs(sdfg, kernels, layouts, symbols, p, node_cost)
 
 
 @dataclass(frozen=True, slots=True)
@@ -387,20 +383,21 @@ def plan(sdfg: dace.SDFG, kernels: list[Kernel], array: str, trajectory: list[La
     shape = [str(extent) for extent in desc.shape]
     identity_map = IndexMap.identity(shape)
     current = {array: identity_map}
+    buffers = dict(current)
     holders, rewrites, conversions = [], [], []
     for start, end, layout in segments(trajectory):
         touching = [k for k in kernels[start:end] if k.touches(array)]
         if not touching:
             continue
         index_map = layout.index_map(array, shape)
-        holder = next((h for h, m in current.items() if m == index_map), None)
+        holder = next((h for h, m in [*current.items(), *buffers.items()] if m == index_map), None)
         if holder is None:
-            holder = array if layout.is_identity else f"{array}_{layout.tag}"
-            if holder not in sdfg.arrays:
-                sdfg.add_datadesc(holder, laid_out_descriptor(desc, index_map, transient=True))
-            if needs_value(touching[0], array):
-                source, source_map = list(current.items())[-1]
-                conversions.append(Conversion(start, source, source_map, holder, index_map, shape))
+            buffer = laid_out_descriptor(desc, index_map, transient=True)
+            holder = sdfg.add_datadesc(f"{array}_{layout.tag}", buffer, find_new_name=True)
+            buffers[holder] = index_map
+        if holder not in current and needs_value(touching[0], array):
+            source, source_map = list(current.items())[-1]
+            conversions.append(Conversion(start, source, source_map, holder, index_map, shape))
         holders.append(holder)
         if holder != array:
             rewrites.append((holder, index_map, [k.state for k in touching]))

@@ -41,11 +41,6 @@ def oracle(pos: numpy.ndarray, w: numpy.ndarray, cells: int) -> dict[str, numpy.
     return {"grid": grid}
 
 
-def sort_by_cell(pos: numpy.ndarray, w: numpy.ndarray) -> tuple[numpy.ndarray, numpy.ndarray]:
-    order = numpy.argsort(pos, kind="stable")
-    return pos[order], w[order]
-
-
 def migrate_split(
     pos: numpy.ndarray, w: numpy.ndarray, cells: int
 ) -> tuple[dict[str, numpy.ndarray], dict[str, numpy.ndarray]]:
@@ -62,5 +57,5 @@ def make_inputs(n: int, cells: int, seed: int = 0) -> dict[str, numpy.ndarray]:
 
 
 def run_closure(inputs: Arrays, n: int, cells: int) -> Callable[[dace.SDFG], dict[str, npt.NDArray[numpy.generic]]]:
-    """Bind a fresh zeroed grid each call (deposit only; sorting/migration are host helpers)."""
+    """Bind a fresh zeroed grid each call (deposit only; migration is a host helper)."""
     return bind_run(inputs, {"grid": lambda: numpy.zeros(cells, dtype=numpy.float64)}, {"N": n, "Cells": cells})

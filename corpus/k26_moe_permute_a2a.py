@@ -16,15 +16,11 @@ Fortran mapping: Fortran ``tok(T, H)`` column-major (``T`` fastest) mirrors
 numpy ``tok[H, T]`` transposed; the reference below is row-major native
 ``tok[T, H]`` with identical logical ``(t, h)`` indices.
 
-Numpy-only isolate: no SDFG; the token permutation plus expert-placement
-Alltoallv decision is exposed through the helper functions.
+Numpy-only isolate: no SDFG; the oracle returns the token permutation and
+the experts' ranges in it.
 """
 
-import dace
 import numpy
-
-
-T, H, E = (dace.symbol(s) for s in ("T", "H", "E"))
 
 
 def oracle(tok: numpy.ndarray, route: numpy.ndarray, experts: int) -> dict[str, numpy.ndarray]:
@@ -33,10 +29,6 @@ def oracle(tok: numpy.ndarray, route: numpy.ndarray, experts: int) -> dict[str, 
     starts = numpy.zeros(experts + 1, dtype=numpy.int64)
     starts[1:] = numpy.cumsum(counts)
     return {"order": order.astype(numpy.int64), "starts": starts, "counts": counts.astype(numpy.int64)}
-
-
-def dispatch_split(tok: numpy.ndarray, order: numpy.ndarray, starts: numpy.ndarray) -> list[numpy.ndarray]:
-    return [tok[order[starts[e] : starts[e + 1]]].copy() for e in range(starts.shape[0] - 1)]
 
 
 def make_inputs(tokens: int, width: int, experts: int, seed: int = 0) -> dict[str, numpy.ndarray]:

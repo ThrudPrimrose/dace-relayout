@@ -1,14 +1,12 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A cost ledger read from the SDFG itself: local traffic per kernel and communication traffic per call.
+"""A cost ledger read from the SDFG itself: local traffic per state and communication traffic per call.
 
-The local half is :func:`relayout.search.cost.count_nest` applied to every top-level map nest: it counts
-the cache blocks each access touches from the memlets, the array strides and the loop ranges, with the
-layout already lowered into the SDFG. The communication half prices every MPI library node (collective or
-point-to-point) from its buffer and the critical-path message formula of ``docs/mpi_cost_models.rst``.
+The local half is the walk of :mod:`relayout.search.traffic`, the one :func:`relayout.search.cost.count_nest` uses,
+over every state, with the layout already lowered into the SDFG. The communication half prices every MPI library node
+(collective or point-to-point) from its buffer and the critical-path message formula of ``docs/mpi_cost_models.rst``.
 
-This is a reporting prototype, not the selector: :mod:`relayout.search.assign` still consumes
-``count_nest`` directly. An indirect access with no static count raises in strict mode; replay it with
+What has no static count raises in strict mode and is listed as unmodeled otherwise. Replay an indirect access with
 ``cost.replayed_blocks`` and pass the per-iteration counts as ``replay``.
 """
 
@@ -17,11 +15,13 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 import dace
-from dace import nodes, symbolic
+from dace import nodes
+from dace.libraries.comm.nodes import CommF2c, CommRank, CommSize, Wait, Waitall
 from dace.sdfg.state import SDFGState
 
-from relayout.search.cost import LogGP, count_nest, nest_memory_time
-from relayout.search.program import symbol_values
+from relayout.passes.sdfg.common import as_range
+from relayout.search.cost import LogGP, nest_memory_time
+from relayout.search.traffic import Frame, Traffic, Uncountable, bind, numbers, region_traffic, runs
 
 __all__ = [
     "CollectiveKind",
@@ -53,13 +53,14 @@ KINDS = (
     ("barrier", "barrier"),
 )
 POINT_TO_POINT = ("isend", "irecv", "send", "recv")
-#: Communication nodes without a row in the table above; they are marked unmodeled, not priced as zero.
-UNPRICED = ("gather", "scatter", "redistribute", "scan")
+#: Communication nodes that move no data: a query, or the end of an operation priced at its own node.
+FREE = (CommF2c, CommRank, CommSize, Wait, Waitall)
 
 
 @dataclass(frozen=True, slots=True)
 class CommTraffic:
-    """One communication call: operation, critical-path messages, wire bytes, and the buffer's bytes."""
+    """One communication call: operation, critical-path messages and wire bytes over all its runs, and the bytes of
+    its buffer."""
 
     operation: str
     messages: float
@@ -69,7 +70,7 @@ class CommTraffic:
 
 @dataclass(frozen=True, slots=True)
 class KernelLedger:
-    """One state: its top-level nests' iterations, local traffic, and communication calls."""
+    """One state over all its runs: the iterations of its innermost maps, local traffic, and communication calls."""
 
     label: str
     iterations: float
@@ -96,7 +97,7 @@ class Ledger:
         """Raise if any traffic is unmodeled, so no time or total is silently partial."""
         unmodeled = [(k.label, u) for k in self.kernels for u in k.unmodeled]
         if unmodeled:
-            raise ValueError(f"the ledger has unmodeled traffic: {unmodeled}")
+            raise ValueError(f"the ledger has unmodeled traffic (pass replay= or strict=False): {unmodeled}")
 
     def totals(self) -> tuple[float, float]:
         """``(messages, bytes)`` over every kernel and communication call; raises if anything is unmodeled."""
@@ -118,15 +119,8 @@ class Ledger:
         concurrency: float = float("inf"),
         overhead: float = 0.0,
     ) -> float:
-        """Estimate serialized communication time without double-counting latency.
-
-        :param latency: Per-step latency :math:`L` in seconds.
-        :param inverse_bandwidth: Inverse wire bandwidth :math:`G` in seconds per byte.
-        :param concurrency: Concurrent messages in flight (``inf`` leaves only the byte term).
-        :param overhead: Per-message software overhead :math:`o` in seconds.
-        :return: Modeled network time in seconds.
-        :raises ValueError: If any kernel in the ledger contains unmodeled traffic.
-        """
+        """Serialized communication time in seconds: each call takes the longer of its byte time and its latency over
+        ``concurrency``, so latency is not charged twice. Raises if unmodeled."""
         self.modeled()
         total = 0.0
         for kernel in self.kernels:
@@ -226,27 +220,51 @@ def ranks_of(symbols: Mapping[str, int]) -> int | None:
     return None
 
 
-def payload_bytes(state: SDFGState, node: nodes.Node, sdfg: dace.SDFG, symbols: Mapping[str, int]) -> float:
-    """The bytes of the node's communication buffer (an ``_inbuffer``/``_outbuffer``/``_buffer`` edge).
-
-    Collectives and sends read the contribution input buffer (``n`` in the wire-byte formulas); a
-    receive writes an output buffer, so both directions are inspected. A node without a buffer edge, or
-    with a non-range subset, raises rather than reporting zero.
-    """
+def payload_bytes(state: SDFGState, node: nodes.Node, frame: Frame, symbols: Mapping[str, int]) -> float:
+    """The bytes of the node's communication buffer (an ``_inbuffer``/``_outbuffer``/``_buffer`` edge) under ``frame``.
+    A collective or a send names its input, a receive its output. Raises without one."""
     edges = [edge for edge in state.in_edges(node) if edge.dst_conn and "buffer" in edge.dst_conn] + [
         edge for edge in state.out_edges(node) if edge.src_conn and "buffer" in edge.src_conn
     ]
     if not edges:
-        raise ValueError(f"{type(node).__name__} {node.label!r}: no buffer edge")
-    edge = edges[0]
-    subset = edge.data.subset
-    if not isinstance(subset, dace.subsets.Range):
-        raise ValueError(f"{type(node).__name__} {node.label!r}: buffer subset {subset} is not a range")
-    if edge.data.data not in sdfg.arrays:
-        raise ValueError(f"{type(node).__name__} {node.label!r}: buffer {edge.data.data!r} is not an SDFG array")
-    desc = sdfg.arrays[edge.data.data]
-    count = float(symbolic.evaluate(subset.num_elements(), symbol_values(symbols)))
-    return count * float(desc.dtype.bytes)
+        raise Uncountable(f"{type(node).__name__} {node.label!r}: no buffer edge")
+    memlet = edges[0].data
+    count = bind(frame.resolve(as_range(memlet.subset).num_elements()), numbers(symbols))
+    if not count.is_number:
+        raise Uncountable(f"{type(node).__name__} {node.label!r}: its buffer holds {count} elements")
+    return float(count) * int(state.sdfg.arrays[memlet.data].dtype.bytes)
+
+
+def comm_traffic(
+    state: SDFGState, node: nodes.LibraryNode, frame: Frame, symbols: Mapping[str, int], ranks: int
+) -> CommTraffic:
+    """The price of ``node`` over all its runs."""
+    operation, kind = type(node).__name__, node_kind(node)
+    if kind is None:
+        raise Uncountable(f"{operation} has no price rule (expand a library node that computes)")
+    times = (runs(frame.loops, symbols)[0] or [1])[-1]
+    buffer = 0.0 if kind == "barrier" else payload_bytes(state, node, frame, symbols)
+    return CommTraffic(
+        operation, times * comm_messages(operation, ranks), times * wire_bytes(operation, buffer, ranks), buffer
+    )
+
+
+def kernel_ledger(label: str, traffic: Traffic, symbols: Mapping[str, int], ranks: int) -> KernelLedger:
+    """``traffic`` at ``symbols``, with what has no count there listed as unmodeled."""
+    arrays: dict[str, tuple[float, float]] = {}
+    comm: list[CommTraffic] = []
+    iterations = 0
+    with traffic.refusing(label):
+        iterations = traffic.iterations(symbols)
+    for array in traffic.arrays:
+        with traffic.refusing(label):
+            arrays[array] = traffic.count(symbols, array)
+    for state, node, frame in traffic.libraries:
+        if not isinstance(node, FREE):
+            with traffic.refusing(f"{state.label}/{node.label}"):
+                comm.append(comm_traffic(state, node, frame, symbols, ranks))
+    messages, moved = (sum(counts[k] for counts in arrays.values()) for k in (0, 1))
+    return KernelLedger(label, iterations, messages, moved, arrays, comm, tuple(traffic.refused))
 
 
 def sdfg_ledger(
@@ -258,100 +276,18 @@ def sdfg_ledger(
     replay: Mapping[str, tuple[float, float]] | None = None,
     strict: bool = True,
 ) -> Ledger:
-    """Compute a per-state memory and communication cost :class:`Ledger` for ``sdfg``.
-
-    :param sdfg: Target SDFG to analyze.
-    :param symbols: Concrete symbol values for evaluating symbolic shapes and loop bounds.
-    :param line_bytes: Cache-line size in bytes for local traffic accounting.
-    :param sector_bytes: Memory transaction sector size in bytes.
-    :param ranks: MPI rank count override (defaults to :func:`ranks_of` on ``symbols``).
-    :param replay: Optional per-array ``(messages, sectors)`` replay counts for dynamic/indirect accesses.
-    :param strict: If ``True``, raise on unmodeled constructs instead of recording them in ``unmodeled``.
-    :return: :class:`Ledger` containing one :class:`KernelLedger` per state.
-    :raises ValueError: If ``sdfg`` communicates without a rank count or hits unmodeled traffic under ``strict=True``.
-    """
-    has_comm = any(node_kind(node) is not None for state in sdfg.states() for node in state.nodes())
+    """The :class:`Ledger` of ``sdfg`` at ``symbols``, one entry per state. Raises when the program communicates and
+    neither ``ranks`` nor :func:`ranks_of` tells the rank count, when ``replay`` names no array it accesses, and under
+    ``strict`` when anything is unmodeled."""
+    like = Traffic(line_bytes, sector_bytes, replay or {})
+    blocks = list(region_traffic(sdfg, Frame(), like))
+    unused = set(like.replayed) - {array for _, traffic in blocks for array in traffic.arrays}
+    if unused:
+        raise ValueError(f"replay names {sorted(unused)}, which the program does not access")
     rank_count = ranks if ranks is not None else ranks_of(symbols)
-    if has_comm and rank_count is None:
+    if rank_count is None and any(node_kind(node) for _, traffic in blocks for _, node, _ in traffic.libraries):
         raise ValueError("the SDFG communicates but no rank count is known: pass ranks= or a P symbol")
-    rank_count = rank_count or 1
-
-    kernels: list[KernelLedger] = []
-    for state in sdfg.states():
-        entries = [n for n in state.scope_children()[None] if isinstance(n, nodes.MapEntry)]
-        messages = moved = iterations = 0.0
-        arrays: dict[str, tuple[float, float]] = {}
-        unmodeled: list[str] = []
-        for entry in entries:
-            try:
-                counts = count_nest(state, entry, line_bytes, sector_bytes, replayed=dict(replay or {}))
-                iterations += float(symbolic.evaluate(counts.iterations, symbol_values(symbols)))
-                messages += counts.messages(symbols)
-                moved += counts.bytes_moved(symbols)
-                for name, traffic in counts.arrays.items():
-                    per_messages, per_bytes = arrays.get(name, (0.0, 0.0))
-                    arrays[name] = (
-                        per_messages
-                        + float(symbolic.evaluate(traffic.messages * counts.iterations, symbol_values(symbols))),
-                        per_bytes
-                        + float(symbolic.evaluate(traffic.bytes_moved * counts.iterations, symbol_values(symbols))),
-                    )
-            except (ValueError, TypeError) as error:
-                unmodeled.append(f"{state.label}/{entry.label}: {error}")
-        if not entries:
-            has_code = any(
-                isinstance(node, nodes.CodeNode) and not isinstance(node, nodes.NestedSDFG) for node in state.nodes()
-            )
-            has_comm = any(node_kind(node) is not None for node in state.nodes())
-            if has_code and not has_comm:
-                unmodeled.append(f"{state.label}: no top-level map nest (scalar code or loop is not priced)")
-        for node in state.nodes():
-            if not isinstance(node, nodes.NestedSDFG):
-                continue
-            try:
-                nested = sdfg_ledger(
-                    node.sdfg,
-                    symbols,
-                    line_bytes,
-                    sector_bytes,
-                    ranks=rank_count,
-                    replay=replay,
-                    strict=False,
-                )
-            except (ValueError, TypeError, KeyError) as error:
-                unmodeled.append(f"{state.label}/{node.label}: nested SDFG: {error}")
-                continue
-            messages += sum(kernel.total_messages() for kernel in nested.kernels)
-            moved += sum(kernel.total_bytes() for kernel in nested.kernels)
-            unmodeled.extend(
-                f"{state.label}/{node.label}: {item}" for kernel in nested.kernels for item in kernel.unmodeled
-            )
-        comm = []
-        for node in state.nodes():
-            kind = node_kind(node)
-            if kind is None:
-                lowered = type(node).__name__.lower()
-                if any(token in lowered for token in UNPRICED):
-                    unmodeled.append(f"{state.label}/{node.label}: {type(node).__name__} has no price rule")
-                continue
-            if kind == "barrier":
-                comm.append(CommTraffic(type(node).__name__, 1.0, 0.0, 0.0))
-                continue
-            buffer = payload_bytes(state, node, sdfg, symbols)
-            comm.append(
-                CommTraffic(
-                    type(node).__name__,
-                    comm_messages(type(node).__name__, rank_count),
-                    wire_bytes(type(node).__name__, buffer, rank_count),
-                    buffer,
-                )
-            )
-        kernels.append(
-            KernelLedger(state.label, iterations, messages, moved, arrays=arrays, comm=comm, unmodeled=tuple(unmodeled))
-        )
-    ledger = Ledger(tuple(kernels))
+    ledger = Ledger(tuple(kernel_ledger(label, traffic, symbols, rank_count or 1) for label, traffic in blocks))
     if strict:
-        broken = [(k.label, u) for k in ledger.kernels for u in k.unmodeled]
-        if broken:
-            raise ValueError(f"unmodeled traffic (pass replay= or strict=False): {broken}")
+        ledger.modeled()
     return ledger
