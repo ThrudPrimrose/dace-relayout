@@ -27,11 +27,22 @@ from dace.libraries.standard.nodes.reduce import Reduce as SumReduce
 from dace.properties import CodeBlock
 from dace.sdfg import propagation
 from dace.sdfg.graph import MultiConnectorEdge
-from dace.sdfg.state import ReturnBlock, SDFGState
+from dace.sdfg.state import SDFGState
 
-from relayout.passes.sdfg.common import LayoutError, data_name, fully_written, is_read, is_written, remove_path_edge
+from relayout.passes.sdfg.common import (
+    LayoutError,
+    as_range,
+    control_flow_reads,
+    data_name,
+    exit_states,
+    fully_written,
+    is_read,
+    is_written,
+    remove_path_edge,
+)
 from relayout.passes.sdfg.complex_arithmetic import lower_complex, part_name
 from relayout.passes.sdfg.complex_gemm import PRODUCT_NODES, product_of, split_gemm
+from relayout.passes.sdfg.unzip_array import store_where_assigned
 
 __all__ = ["complex_arrays", "split_complex", "with_copies"]
 
@@ -95,9 +106,6 @@ def split_complex(
         raise LayoutError(f"split computes {compute!r}; choose one of {list(COMPUTE)}")
     parts = {name: (pair[0], pair[-1]) for name, pair in into.items()}
     check(sdfg, into, compute)
-    converted = [n for n in parts if not sdfg.arrays[n].transient and n not in passed]
-    if converted and any(isinstance(b, ReturnBlock) for b in sdfg.all_control_flow_blocks()):
-        raise LayoutError(f"split of {converted}: the program returns early, past the conversion back")
     everything = set(complex_arrays(sdfg)) <= set(parts)
     rewrite(sdfg, parts, compute, everything)
     for name, (re, im) in parts.items():
@@ -117,11 +125,8 @@ def split_complex(
                 start = sdfg.add_state_before(sdfg.start_block, f"split_in_{name}", is_start_block=True)
                 convert(start, name, (re, im), desc, inward=False)
             if written:
-                sinks = [block for block in sdfg.nodes() if sdfg.out_degree(block) == 0]
-                end = sdfg.add_state(f"split_out_{name}")
-                for sink in sinks:
-                    sdfg.add_edge(sink, end, dace.InterstateEdge())
-                convert(end, name, (re, im), desc, inward=True)
+                for end in exit_states(sdfg, f"split_out_{name}"):
+                    convert(end, name, (re, im), desc, inward=True)
     propagation.propagate_memlets_sdfg(sdfg)
     return parts
 
@@ -152,17 +157,9 @@ def check(sdfg: dace.SDFG, parts: Mapping[str, Sequence[str]], compute: str) -> 
         taken = [p for p in pair if p in sdfg.arrays or p in sdfg.symbols]
         if taken:
             raise LayoutError(f"split of {name!r}: the parts {taken} are names the program has already")
-    for edge in sdfg.all_interstate_edges(recursive=False):
-        read = sorted(set(parts) & {str(s) for s in edge.data.read_symbols()})
-        if read:
-            raise LayoutError(f"split of {read}: an interstate edge reads them")
-    for block in sdfg.all_control_flow_blocks():
-        if isinstance(block, SDFGState):  # holds no condition
-            continue
-        for code in block.get_meta_codeblocks():
-            read = sorted(set(parts) & {str(s) for s in code.get_free_symbols()})
-            if read:
-                raise LayoutError(f"split of {read}: the condition {code.as_string!r} reads them")
+    read = sorted(set(parts) & control_flow_reads(sdfg))
+    if read:
+        raise LayoutError(f"split of {read}: an interstate edge or a condition reads them")
     everything = set(complex_arrays(sdfg)) <= set(parts)
     for state in sdfg.states():
         for node in state.nodes():
@@ -219,7 +216,7 @@ def check_tasklet(state: SDFGState, node: nodes.Tasklet, parts: Collection[str],
         name = data_name(edge.data)
         if name in parts:
             names.append(conn)
-            if edge.data.volume != 1:
+            if as_range(edge.data.subset).num_elements() != 1:
                 raise LayoutError(
                     f"split of {name!r}: tasklet {node.label!r} takes the range {edge.data.subset} "
                     f"on {conn!r}; a part needs a point access"
@@ -410,11 +407,11 @@ def rebuild(
             dst.add_in_connector(dst_conn, force=True)
         if isinstance(src, nodes.Tasklet):
             writes.setdefault(src, {})[src_conn] = whole
-            src_conn = part_connector(src_conn, k)
+            src_conn = part_name(src_conn, k)
             src.add_out_connector(src_conn)
         if isinstance(dst, nodes.Tasklet):
             reads.setdefault(dst, {})[dst_conn] = whole
-            dst_conn = part_connector(dst_conn, k)
+            dst_conn = part_name(dst_conn, k)
             dst.add_in_connector(dst_conn)
         state.add_memlet_path(
             twins[src][k] if src in twins else src,
@@ -425,10 +422,6 @@ def rebuild(
             memlet=memlet,
             propagate=False,  # the state is half rebuilt; split_complex propagates once at the end
         )
-
-
-def part_connector(conn: str, k: int) -> str:
-    return part_name(conn, k)
 
 
 def split_tasklet(tasklet: nodes.Tasklet, reads: Mapping[str, str], writes: Mapping[str, str], compute: str) -> None:
@@ -442,11 +435,11 @@ def split_tasklet(tasklet: nodes.Tasklet, reads: Mapping[str, str], writes: Mapp
     if compute == "real":
         tasklet.code = CodeBlock(lower_complex(code, list(reads), list(writes)))
         return
-    built = [
-        f"{conn} = dace.{whole}({part_connector(conn, 0)}, {part_connector(conn, 1)})" for conn, whole in reads.items()
-    ]
-    stored = [f"{part_connector(conn, 0)} = real({conn})\n{part_connector(conn, 1)} = imag({conn})" for conn in writes]
-    tasklet.code = CodeBlock("\n".join([*built, code, *stored]))
+    built = [f"{conn} = dace.{whole}({part_name(conn, 0)}, {part_name(conn, 1)})" for conn, whole in reads.items()]
+    for conn in writes:
+        stores = f"{part_name(conn, 0)} = real({conn})\n{part_name(conn, 1)} = imag({conn})"
+        code = store_where_assigned(code, conn, stores)
+    tasklet.code = CodeBlock("\n".join([*built, code]))
 
 
 def convert(state: SDFGState, name: str, pair: tuple[str, ...], desc: data.Data, inward: bool) -> None:

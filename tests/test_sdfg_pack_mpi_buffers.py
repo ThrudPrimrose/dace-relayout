@@ -5,6 +5,7 @@ wire order is the original program's. Run under ``mpirun -n 2 pytest tests/test_
 the structure check runs anywhere."""
 
 from collections.abc import Sequence
+from typing import Any
 
 import numpy as np
 import pytest
@@ -13,7 +14,7 @@ import dace
 from tests.conftest import LAYOUT_CASES, mpi_or_skip, variant
 from dace import nodes
 from dace.sdfg.utils import distributed_compile
-from dace.libraries.comm.nodes.bcast import Bcast
+from dace.libraries.comm.nodes import Bcast, Irecv, Reduce, Wait, Waitall
 from dace.libraries.comm.nodes.node import CommNode
 from relayout.passes.sdfg.pack_mpi_buffers import MpiBuffer, pack_mpi_buffers
 from relayout.passes.sdfg.relayout_array import relayout_array
@@ -27,6 +28,7 @@ from relayout.layout import IndexMap
 from relayout.ops import ArraySpec, Block, Operation, Pad, Permute, Shuffle, run
 
 P, N = (dace.symbol(s) for s in ("P", "N"))
+MPI_REQUEST: Any = dace.opaque("MPI_Request")
 
 
 @dace.program
@@ -268,6 +270,137 @@ def test_split_parts_reach_the_partner_that_sent_them() -> None:
     y = np.zeros((2, 3), complex)
     function(X=x, Y=y, peer=1 - rank, P=2, N=3)
     np.testing.assert_array_equal(y[:, 0], x[:, 2] / (rank + 1) * (2 - rank))
+
+
+def run_ranks(sdfg: dace.SDFG, **arguments: object) -> None:
+    """``sdfg`` compiled once and run on every rank of a two-rank world."""
+    distributed_compile(sdfg, mpi_or_skip().COMM_WORLD)(**arguments)
+
+
+def two_ranks() -> int:
+    """This rank, or a skip when the world has not two."""
+    comm = mpi_or_skip().COMM_WORLD
+    if comm.Get_size() != 2:
+        pytest.skip("needs mpirun -n 2")
+    return int(comm.Get_rank())
+
+
+@dace.program
+def gathered(A: dace.float64[N], B: dace.float64[P, N]) -> None:
+    dace.comm.Gather(A, B, root=1)
+
+
+def reduce_into() -> dace.SDFG:
+    """A Reduce of A into B at rank 1 (the frontend's works in place)."""
+    sdfg = dace.SDFG("reduce_into")
+    for name in ("A", "B"):
+        sdfg.add_array(name, [P, N], dace.float64)
+    sdfg.add_scalar("root", dace.int32, transient=True)
+    before = sdfg.add_state()
+    tasklet = before.add_tasklet("root", {}, {"o"}, "o = 1")
+    before.add_edge(tasklet, "o", before.add_write("root"), None, dace.Memlet("root[0]"))
+    state, node = sdfg.add_state_after(before), Reduce("reduce")
+    state.add_edge(state.add_read("A"), None, node, "_inbuffer", dace.Memlet("A[0:P, 0:N]"))
+    state.add_edge(state.add_read("root"), None, node, "_root", dace.Memlet("root[0]"))
+    state.add_edge(node, "_outbuffer", state.add_write("B"), None, dace.Memlet("B[0:P, 0:N]"))
+    return sdfg
+
+
+@pytest.mark.mpi
+@pytest.mark.parametrize("operation", ["gather", "reduce"])
+@pytest.mark.parametrize("layout", [[Permute("A", ("i1", "i0"))], [Pad("A", "i1", "2")]], ids=["map", "copy_node"])
+def test_a_root_only_receive_leaves_the_other_ranks_buffer(operation: str, layout: list[Operation]) -> None:
+    """Reproducer (never remove): every rank unpacked the packed receive buffer, which only the root had filled, so
+    the other ranks lost their array."""
+    rank = two_ranks()
+    sdfg = gathered.to_sdfg(simplify=True) if operation == "gather" else reduce_into()
+    variant(sdfg, f"root_only_{type(layout[0]).__name__}")
+    relayout_array(sdfg, "B", laid(layout))
+    a = np.arange(3.0) + 10 * rank if operation == "gather" else np.arange(6.0).reshape(2, 3) + 10 * rank
+    b = np.arange(6.0).reshape(2, 3) - 50
+    at_root = np.stack([np.arange(3.0), np.arange(3.0) + 10]) if operation == "gather" else 2 * a - 10
+    want = at_root if rank == 1 else b.copy()
+    run_ranks(sdfg, A=a, B=b, P=2, N=3)
+    np.testing.assert_array_equal(b, want)
+
+
+@dace.program
+def two_receives(A: dace.float64[P, N], B: dace.float64[P, N], X: dace.float64[P, N], peer: dace.int32) -> None:
+    requests = np.empty((4,), dtype=MPI_REQUEST)
+    dace.comm.Irecv(A, peer, 1, requests[0])
+    dace.comm.Irecv(B, peer, 2, requests[1])
+    dace.comm.Isend(X, peer, 1, requests[2])
+    dace.comm.Wait(requests[0])
+    dace.comm.Isend(X, peer, 2, requests[3])
+    dace.comm.Wait(requests[1])
+    dace.comm.Wait(requests[2])
+    dace.comm.Wait(requests[3])
+
+
+def unpacks_after(sdfg: dace.SDFG) -> dace.nodes.Node:
+    """The Wait of the state right before the one that unpacks."""
+    unpack = next(state for state in sdfg.states() if state.label.startswith("unpack_"))
+    (before,) = sdfg.predecessors(unpack)
+    assert isinstance(before, dace.SDFGState)
+    return next(n for n in before.nodes() if isinstance(n, (Wait, Waitall)))
+
+
+@pytest.mark.mpi
+def test_a_receive_unpacks_after_the_wait_on_its_own_request() -> None:
+    """Reproducer (never remove): the wait was found by the name of the request array, so B was unpacked after the
+    wait on requests[0], before its message had been sent."""
+    rank = two_ranks()
+    sdfg = two_receives.to_sdfg(simplify=True)
+    variant(sdfg, "permuted")
+    relayout_array(sdfg, "B", laid([Permute("A", ("i1", "i0"))]))
+    x, a, b = np.arange(6.0).reshape(2, 3) + 10 * rank, np.zeros((2, 3)), np.zeros((2, 3))
+    run_ranks(sdfg, A=a, B=b, X=x, peer=np.int32(1 - rank), P=2, N=3)
+    want = np.arange(6.0).reshape(2, 3) + 10 * (1 - rank)
+    np.testing.assert_array_equal(a, want)
+    np.testing.assert_array_equal(b, want)
+
+
+@pytest.mark.parametrize("waited", ["0", "1", "0:2", "k", "both"])
+def test_the_wait_of_a_receive_is_the_one_on_its_request(waited: str) -> None:
+    """Reproducer (never remove): any wait on the request array was taken for the receive's own."""
+    sdfg = dace.SDFG(f"waited_{waited.replace(':', '_')}")
+    sdfg.add_array("B", [P, N], dace.float64)
+    sdfg.add_scalar("peer", dace.int32)
+    sdfg.add_symbol("k", dace.int64)
+    sdfg.add_transient("requests", [2], MPI_REQUEST)
+    state, receive = sdfg.add_state(), Irecv("receive")
+    state.add_edge(state.add_read("peer"), None, receive, "_src", dace.Memlet("peer[0]"))
+    state.add_edge(state.add_read("peer"), None, receive, "_tag", dace.Memlet("peer[0]"))
+    state.add_edge(receive, "_buffer", state.add_write("B"), None, dace.Memlet("B[0:P, 0:N]"))
+    state.add_edge(receive, "_request", state.add_write("requests"), None, dace.Memlet("requests[1]"))
+    for subset in ("1", "1") if waited == "both" else ("0", waited):
+        state = sdfg.add_state_after(state)
+        wait = Waitall("wait") if ":" in subset else Wait(f"wait_{subset}")
+        state.add_edge(state.add_read("requests"), None, wait, "_request", dace.Memlet(f"requests[{subset}]"))
+    layout = laid([Permute("A", ("i1", "i0"))])
+    if waited in ("0", "k", "both"):
+        with pytest.raises(LayoutError, match="no single Wait"):
+            relayout_array(sdfg, "B", layout)
+        return
+    relayout_array(sdfg, "B", layout)
+    assert unpacks_after(sdfg).label == ("wait" if ":" in waited else "wait_1")
+
+
+@pytest.mark.extended
+@pytest.mark.mpi
+def test_a_nonblocking_collective_unpacks_after_its_wait() -> None:
+    """Reproducer (never remove): only an Irecv unpacked after its wait. A nonblocking Alltoall unpacked in the state
+    that starts it."""
+    from dace.transformation.passes.split_blocking_comm import SplitBlockingComm
+
+    sdfg = exchange.to_sdfg(simplify=True)
+    variant(sdfg, "nonblocking")
+    state, node = next((s, n) for s in sdfg.states() for n in s.nodes() if isinstance(n, CommNode))
+    SplitBlockingComm(state, node).apply_pass(sdfg, {})
+    for name in ("A", "B"):
+        relayout_array(sdfg, name, laid([Permute("A", ("i1", "i0"))]))
+    assert isinstance(unpacks_after(sdfg), Wait)
+    check_exchange(sdfg, 3)
 
 
 if __name__ == "__main__":

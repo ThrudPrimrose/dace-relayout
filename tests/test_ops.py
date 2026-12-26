@@ -40,7 +40,9 @@ from relayout.ops import (
     Unblock,
     Unsplit,
     Unzip,
+    UnzipComplex,
     Zip,
+    ZipComplex,
     eval_index,
     gf2_inverse,
     grid_extents,
@@ -262,6 +264,22 @@ def test_a_zip_compares_element_types_not_casts() -> None:
     mixed_back = [Zip(("a", "b"), "z"), Unzip("z", ("a2", "b2"))]
     back = run(mixed_back, mixed, (), "operations").arrays
     assert [back[name].element_type for name in ("a2", "b2")] == ["float64", "float32"]
+
+
+def test_a_cast_complex_array_is_still_complex() -> None:
+    """Reproducer (never remove): a complex array cast to fp32 counted as float32, so unzip_complex refused it."""
+    complex_z = [ArraySpec("Z", 1, members=("re", "im"), native=True, element="complex128")]
+    cast = run([Cast("Z", Precision.FP32)], complex_z, (), "operations")
+    assert cast.arrays["Z"].element_type == "complex64"
+    for split in (UnzipComplex(("Z",)), UnzipComplex()):
+        parts = run([Cast("Z", Precision.FP32), split], complex_z, (), "operations").arrays
+        assert {name: part.element_type for name, part in parts.items()} == {"Z_re": "float32", "Z_im": "float32"}
+
+
+def test_a_request_names_the_arrays_of_the_complex_operations() -> None:
+    """Reproducer (never remove): named() left out the arrays an unzip_complex or zip_complex selects."""
+    assert Requests(operations=(UnzipComplex(("Z", "Y")), ZipComplex(("X",)))).named() == {"X", "Y", "Z"}
+    assert Requests(operations=(UnzipComplex(), ZipComplex())).named() == set()
 
 
 def test_an_inner_digit_blocks_only_by_a_divisor_of_its_extent() -> None:

@@ -8,7 +8,6 @@ with the loop, which keeps one layout: :func:`locked_transitions`). :func:`extra
 out into a runnable SDFG and :func:`nest_arguments` fills its arguments, to measure or count it alone.
 """
 
-import ast
 import math
 import re
 from collections.abc import Mapping
@@ -23,13 +22,9 @@ from dace.sdfg.state import ControlFlowRegion, LoopRegion, SDFGState
 from dace.sdfg.utils import dfs_topological_sort
 from dace.transformation.helpers import state_fission
 
-from ordered_set import OrderedSet
-
 __all__ = [
-    "IndirectAccess",
     "Kernel",
     "extract_nest",
-    "indirect_accesses",
     "kernel_per_state",
     "line_graph",
     "locked_transitions",
@@ -225,49 +220,3 @@ def nest_arguments(
         else:
             raise NotImplementedError(f"nest_arguments: no fill for {name!r} of type {dtype}")
     return out
-
-
-@dataclass(frozen=True, slots=True)
-class IndirectAccess:
-    """``data`` subscripted by a value read from ``index`` (``data[index[f(i)]]``), read or written."""
-
-    index: str
-    data: str
-    written: bool
-
-
-def index_source(text: str, loop_variable: str, sdfg: dace.SDFG) -> str | None:
-    """``a`` when ``text`` is ``a[f(loop_variable)]`` for an array ``a`` of ``sdfg``."""
-    try:
-        tree = ast.parse(text, mode="eval").body
-    except SyntaxError:
-        return None
-    if not (isinstance(tree, ast.Subscript) and isinstance(tree.value, ast.Name) and tree.value.id in sdfg.arrays):
-        return None
-    names = {n.id for n in ast.walk(tree.slice) if isinstance(n, ast.Name)}
-    return tree.value.id if loop_variable in names else None
-
-
-def indirect_accesses(sdfg: dace.SDFG) -> list[IndirectAccess]:
-    """Each indirect access of a loop in ``sdfg`` (a symbol assigned ``index[f(i)]`` on the loop's edges
-    subscripting ``data``), once, in program order."""
-    found: OrderedSet[IndirectAccess] = OrderedSet([])
-    for inner in sdfg.all_sdfgs_recursive():
-        for region in inner.all_control_flow_regions():
-            if not isinstance(region, LoopRegion) or not region.loop_variable:
-                continue
-            bound = {
-                symbol: source
-                for e in region.edges()
-                for symbol, value in e.data.assignments.items()
-                if (source := index_source(str(value), region.loop_variable, inner)) is not None
-            }
-            for state in region.states():
-                for node in state.data_nodes():
-                    edges = [(e, True) for e in state.in_edges(node)] + [(e, False) for e in state.out_edges(node)]
-                    for edge, written in edges:
-                        for symbol in edge.data.subset.free_symbols if edge.data.subset is not None else ():
-                            index = bound.get(str(symbol))
-                            if index is not None and index != node.data:
-                                found.add(IndirectAccess(index, node.data, written))
-    return list(found)

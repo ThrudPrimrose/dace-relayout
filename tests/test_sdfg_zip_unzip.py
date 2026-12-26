@@ -17,11 +17,12 @@ import pytest
 
 import dace
 from dace.properties import CodeBlock
+from dace.sdfg.state import LoopRegion
 from tests.conftest import variant
 from relayout.passes.sdfg.apply_requests import apply_requests
 from relayout.passes.sdfg.common import LayoutError
 from relayout.passes.sdfg.relayout_array import relayout_array
-from relayout.passes.sdfg.unzip_array import unzip_array
+from relayout.passes.sdfg.unzip_array import trip_count, unzip_array
 from relayout.passes.sdfg.zip_arrays import zip_arrays
 from relayout.ops import ArraySpec, Block, Permute, run
 from relayout.requests import parse_requests
@@ -800,6 +801,136 @@ def test_importing_relayout_and_the_changed_modules_needs_no_fp_arena() -> None:
         [sys.executable, "-c", code], capture_output=True, text=True, env=os.environ.copy(), check=False
     )
     assert done.returncode == 0, done.stderr
+
+
+@dace.program
+def write_then_read(A: dace.float64[N], B: dace.float32[N], C: dace.float64[N]) -> None:
+    for i in dace.map[0:N]:
+        A[i] = 100 + i
+    for i in dace.map[0:N]:
+        C[i] = A[i] + B[i]
+
+
+def test_a_write_of_a_struct_member_runs_before_the_read_of_it() -> None:
+    """Reproducer (never remove): the struct zip gave every access an access node of its own, so nothing ordered the
+    write of A before the read in the same state, which saw the old values."""
+    sdfg = write_then_read.to_sdfg(simplify=True)
+    variant(sdfg, "ordered_struct")
+    assert sdfg.number_of_nodes() == 1
+    zip_arrays(sdfg, ["A", "B"], "Z")
+    a, b, c = np.zeros(8), np.arange(8, dtype=np.float32) * 10, np.zeros(8)
+    sdfg(A=a, B=b, C=c, N=8)
+    np.testing.assert_array_equal(a, 100 + np.arange(8))
+    np.testing.assert_array_equal(c, 100 + np.arange(8) * 11.0)
+
+
+def test_a_write_of_a_record_member_runs_before_the_read_of_it() -> None:
+    """Reproducer (never remove): as above for a block record, whose graph lost the edge from the write to the read."""
+    sdfg = dace.SDFG("ordered_record")
+    for name, shape in (("A", [N, M]), ("B", [N]), ("C", [N, M])):
+        sdfg.add_array(name, shape, dace.float64)
+    state = sdfg.add_state()
+    a, points = state.add_access("A"), {"i": "0:N", "j": "0:M"}
+    state.add_mapped_tasklet(
+        "write",
+        points,
+        {},
+        "o = i + 100 * j",
+        {"o": dace.Memlet("A[i, j]")},
+        output_nodes={"A": a},
+        external_edges=True,
+    )
+    reader, _, _ = state.add_mapped_tasklet(
+        "read",
+        points,
+        {"a": dace.Memlet("A[i, j]")},
+        "o = a + 1",
+        {"o": dace.Memlet("C[i, j]")},
+        input_nodes={"A": a},
+        external_edges=True,
+    )
+    writer = next(n for n in state.nodes() if isinstance(n, dace.nodes.Tasklet) and n.label == "write")
+    zip_arrays(sdfg, ["A", "B"], "Z", outer_rank=1)
+    unzip_array(sdfg, "Z", ["A_soa", "B_soa"])  # a record runs only once it is split again
+    assert reader in set(state.bfs_nodes(writer))
+    out = np.zeros((4, 6))
+    sdfg(A=np.zeros((4, 6)), B=np.ones(4), C=out, N=4, M=6)
+    np.testing.assert_array_equal(out, np.add.outer(np.arange(4), 100 * np.arange(6)) + 1)
+
+
+CONDITIONAL = {
+    "python": ("if b > 30:\n    o = 5.0", dace.Language.Python, True, None),
+    "cpp": ("if (b > 30) *o = 5.0;", dace.Language.CPP, True, None),
+    "both_branches": ("if b > 30:\n    o = 5.0\nelse:\n    o = -b", dace.Language.Python, False, -1.0),
+}
+
+
+@pytest.mark.parametrize("case", list(CONDITIONAL))
+@pytest.mark.parametrize("change", ["zip", "unzip"])
+def test_a_conditional_write_stays_conditional(change: str, case: str) -> None:
+    """Reproducer (never remove): the store into a struct member, or into the part a data-dependent index names, ran
+    after the branch that assigns the value and did not compile."""
+    code, language, dynamic, scale = CONDITIONAL[case]
+    sdfg = dace.SDFG(f"conditional_{change}_{case}")
+    sdfg.add_array("A", [N, 2] if change == "unzip" else [N], dace.float64)
+    sdfg.add_array("B", [N], dace.float32)
+    target = "A[i, i % 2]" if change == "unzip" else "A[i]"
+    sdfg.add_state().add_mapped_tasklet(
+        "store",
+        {"i": "0:N"},
+        {"b": dace.Memlet("B[i]")},
+        code,
+        {"o": dace.Memlet(target, dynamic=dynamic)},
+        external_edges=True,
+        language=language,
+    )
+    if change == "unzip" and language is dace.Language.CPP:
+        with pytest.raises(LayoutError, match="outside a Python tasklet"):
+            unzip_array(sdfg, "A", ["A0", "A1"], 1)
+        return
+    if change == "zip":
+        zip_arrays(sdfg, ["A", "B"], "Z")
+    else:
+        unzip_array(sdfg, "A", ["A0", "A1"], 1)
+    a, b = np.arange(16.0).reshape(8, 2) + 1, np.arange(8, dtype=np.float32) * 10
+    a = a if change == "unzip" else a[:, 0].copy()
+    want = a.copy()
+    written = want[np.arange(8), np.arange(8) % 2] if change == "unzip" else want
+    values = np.where(b > 30, 5.0, written if scale is None else scale * b)
+    if change == "unzip":
+        want[np.arange(8), np.arange(8) % 2] = values
+    else:
+        want[:] = values
+    sdfg(A=a, B=b, N=8)
+    np.testing.assert_array_equal(a, want)
+    np.testing.assert_array_equal(b, np.arange(8, dtype=np.float32) * 10)
+
+
+@dace.program
+def two_species(W: dace.float64[N, 2], out: dace.float64[N]) -> None:
+    for i in dace.map[1 : N - 1]:
+        out[i] = W[i - 1, 0] + W[i + 1, 0] + W[i, 1]
+
+
+def test_a_stencil_reads_one_part_through_several_memlets() -> None:
+    """Reproducer (never remove): every read of a part after the first added an access node nothing used, and the
+    program failed validation with an isolated node."""
+    sdfg = two_species.to_sdfg(simplify=True)
+    unzip_array(sdfg, "W", ["W0", "W1"], 1)
+    sdfg.validate()
+    w, out = np.arange(16.0).reshape(8, 2), np.zeros(8)
+    sdfg(W=w, out=out, N=8)
+    np.testing.assert_array_equal(out[1:-1], w[:-2, 0] + w[2:, 0] + w[1:-1, 1])
+
+
+@pytest.mark.parametrize("bounds", [(0, 8, 3), (0, 9, 3), (0, 10, 3), (1, 2, 1), (3, 3, 1), (2, -1, -1)])
+def test_the_trip_count_is_pythons(bounds: tuple[int, int, int]) -> None:
+    """Reproducer (never remove): a loop whose step does not divide its range counted one iteration too few, so an
+    unzip did not unroll it."""
+    start, stop, step = bounds
+    condition = f"i {'<' if step > 0 else '>'} {stop}"
+    loop = LoopRegion("loop", condition, "i", f"i = {start}", f"i = i + ({step})")
+    assert trip_count(loop) == len(range(start, stop, step))
 
 
 if __name__ == "__main__":

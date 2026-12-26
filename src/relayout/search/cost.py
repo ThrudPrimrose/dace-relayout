@@ -79,24 +79,12 @@ class LogGP:
 
 
 def nest_memory_time(p: LogGP, bytes_moved: float, messages: float, concurrency: float) -> float:
-    """Compute LogGP memory time ``max(bytes_moved * G, messages * L / concurrency) + o * messages``.
-
-    :param p: Memory-level :class:`LogGP` parameters.
-    :param bytes_moved: Total bytes transferred at sector granularity.
-    :param messages: Total memory requests at cache-line granularity.
-    :param concurrency: Outstanding requests kept in flight.
-    :return: Predicted memory time in seconds.
-    """
+    """``max(bytes_moved * G, messages * L / concurrency) + o * messages`` in seconds."""
     return max(bytes_moved * p.G, messages * p.L / concurrency) + p.o * messages
 
 
 def relayout_time(desc: data.Array, p: LogGP) -> sympy.Expr:
-    """Return a streaming lower bound for relayouting ``desc`` at saturated bandwidth.
-
-    :param desc: Array descriptor.
-    :param p: Memory-level :class:`LogGP` parameters.
-    :return: Symbolic relayout time expression in seconds.
-    """
+    """A lower bound in seconds: ``desc`` streamed in and out at saturated bandwidth."""
     return 2 * as_expr(desc.total_size) * desc.dtype.bytes / p.bw_saturated
 
 
@@ -110,13 +98,8 @@ class Fit:
 
 
 def fit_message_size(sizes: Sequence[int], times: Sequence[float]) -> Fit:
-    """Fit ``T(n) = alpha + beta * n`` via ``1 / T``-weighted least squares.
-
-    :param sizes: Message sizes in bytes.
-    :param times: Measured transfer times in seconds.
-    :return: Fitted :class:`Fit` with intercept, slope, and relative RMS residual.
-    :raises ValueError: If fewer than two points are provided or all sizes are equal.
-    """
+    """``T(n) = alpha + beta * n`` over ``sizes`` in bytes and ``times`` in seconds, by least squares weighted
+    ``1 / T`` so small messages count as much as large ones."""
     if len(sizes) != len(times) or len(sizes) < 2:
         raise ValueError("fit_message_size needs at least two (size, time) points of equal length")
     x, y = numpy.asarray(sizes, dtype=float), numpy.asarray(times, dtype=float)
@@ -138,15 +121,8 @@ def relative_gap(a: float, b: float) -> float:
 
 
 def validate(p: LogGP, fit: Fit, peak_bytes_per_s: float, knee: float, tolerance: float = 0.2) -> list[str]:
-    """Cross-check calibrated :class:`LogGP` parameters against independent measurements.
-
-    :param p: Calibrated :class:`LogGP` parameters.
-    :param fit: Message-size sweep :class:`Fit`.
-    :param peak_bytes_per_s: Hardware peak memory bandwidth in bytes/s.
-    :param knee: Measured single-core outstanding-miss knee.
-    :param tolerance: Allowed relative discrepancy.
-    :return: List of rejection reasons (empty if valid).
-    """
+    """Why the calibrated ``p`` disagrees with the independent measurements (bytes/s, misses in flight) by more
+    than the relative ``tolerance``; empty when it does not."""
     if min(p.L, p.G, p.g) <= 0:
         return ["L, G and g must be positive"]
     reasons = []
@@ -286,17 +262,8 @@ def count_nest(
     sector_bytes: int,
     replayed: dict[str, tuple[float, float]] | None = None,
 ) -> NestCounts:
-    """Count symbolic memory traffic per iteration for the map nest rooted at ``entry``.
-
-    :param state: SDFG state containing ``entry``.
-    :param entry: Outermost map entry of the nest.
-    :param line_bytes: Request granularity in bytes (cache line size).
-    :param sector_bytes: Transfer granularity in bytes (sector size).
-    :param replayed: Optional per-iteration ``(messages, sectors)`` counts from
-        :func:`replayed_blocks` for arrays with dynamic or non-affine accesses.
-    :return: Symbolic :class:`NestCounts`.
-    :raises ValueError: If a dynamic or non-affine array access lacks ``replayed`` counts.
-    """
+    """The traffic of the nest under ``entry``, symbolic. An array with a data-dependent or non-affine access needs
+    its ``(messages, sectors)`` per iteration in ``replayed`` (:func:`replayed_blocks`), or the count is refused."""
     extended_only("the SDFG facts of search.cost.count_nest")  # SDFG.facts exists in dace-extended only
     sdfg = state.sdfg
     loops = [(p, rng) for m in nest_maps(state, entry) for p, rng in zip(m.map.params, m.map.range, strict=True)]
@@ -313,7 +280,8 @@ def count_nest(
             # A write-conflict resolution reads the old value (the other subset) and writes the new one.
             accessed[name] = union(accessed[name], memlet.other_subset, facts)
         written.update([name] if writes else [])
-        dynamic.update([name] if memlet.dynamic else [])
+        # a conditional access of one element is counted as if it always ran
+        dynamic.update([name] if memlet.dynamic and subset.num_elements() != 1 else [])
     replayed = replayed or {}
     arrays = {}
     for name, subset in accessed.items():
@@ -337,14 +305,8 @@ def count_nest(
 
 
 def replayed_blocks(indices: numpy.ndarray, block_elements: int) -> tuple[float, float]:
-    """Estimate blocks touched per access for a 1-D indirect access trace.
-
-    :param indices: 1-D array of accessed element offsets in traversal order.
-    :param block_elements: Elements per memory block.
-    :return: Tuple ``(streaming, distinct)`` giving the no-reuse upper bound and full-reuse lower
-        bound on blocks per access.
-    :raises ValueError: If ``block_elements < 1`` or ``indices`` is not 1-D.
-    """
+    """The blocks per access of the trace ``indices`` (element offsets in traversal order): ``(streaming,
+    distinct)``, the upper bound without reuse and the lower bound with full reuse."""
     if block_elements < 1:
         raise ValueError(f"block_elements must be positive, got {block_elements}")
     if indices.ndim != 1:
@@ -357,16 +319,8 @@ def replayed_blocks(indices: numpy.ndarray, block_elements: int) -> tuple[float,
 
 
 def exposed_concurrency(state: SDFGState, entry: nodes.MapEntry, p: LogGP, cores: int | None) -> float:
-    """Compute the number of in-flight memory requests exposed by a map nest.
-
-    GPU schedules count demand misses; CPU schedules count prefetched streams.
-
-    :param state: SDFG state containing ``entry``.
-    :param entry: Outermost map entry of the nest.
-    :param p: Target :class:`LogGP` parameters.
-    :param cores: Available parallel units (``None`` for unbounded parallel concurrency).
-    :return: Concurrency ``C`` for :func:`nest_memory_time`.
-    """
+    """The requests a nest keeps in flight: demand misses on a GPU, prefetched streams on a CPU. ``cores`` None
+    leaves a parallel nest unbounded."""
     schedules = {m.map.schedule for m in nest_maps(state, entry)}
     unit = p.core_mlp if schedules & GPU_SCHEDULES else p.core_stream_mlp
     if not schedules & PARALLEL_SCHEDULES:

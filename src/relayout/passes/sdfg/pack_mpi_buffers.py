@@ -11,14 +11,14 @@ from dataclasses import dataclass
 
 import dace
 from dace import nodes, subsets, symbolic
-from dace.libraries.comm.nodes import Bcast, Irecv, Wait, Waitall
+from dace.libraries.comm.nodes import Bcast, Wait, Waitall
 from dace.libraries.comm.nodes.node import CommNode
 from dace.libraries.standard.nodes.copy import CopyLibraryNode
 from dace.sdfg.graph import MultiConnectorEdge
 from dace.sdfg.state import SDFGState
 
 from relayout.layout import IndexMap, rows_outermost
-from relayout.passes.sdfg.common import LayoutError, as_range, expr
+from relayout.passes.sdfg.common import LayoutError, as_expr, as_range, expr, overwrites, simplified
 from relayout.passes.sdfg.placement import Laid, Placement, physical_subset, trailing_axes
 
 __all__ = ["MpiBuffer", "mpi_buffer", "pack_mpi_buffers", "packed_transfer"]
@@ -89,16 +89,33 @@ def pack_mpi_buffers(buffers: Sequence[MpiBuffer]) -> None:
             packed = packed_transfer(b.sdfg, b.state, b.edge, b.laid, b.placement, b.logical, packed)
 
 
-def wait_state(sdfg: dace.SDFG, state: SDFGState, node: nodes.LibraryNode) -> SDFGState:
-    """The state holding the ``Wait`` of a non-blocking receive's request."""
-    request = next((e.data.data for e in state.out_edges(node) if e.src_conn == "_request"), None)
-    for candidate in sdfg.states():
-        for wait in candidate.nodes():
-            if isinstance(wait, (Wait, Waitall)) and any(
-                e.data.data == request for e in candidate.in_edges(wait) if e.dst_conn == "_request"
-            ):
-                return candidate
-    raise LayoutError(f"{state.label}: no Wait for the request of {node.label!r}; its unpack has no place")
+def completes(waited: subsets.Subset | None, request: subsets.Subset | None) -> bool | None:
+    """Whether a wait on the requests ``waited`` includes ``request``, None when unprovable."""
+    inside = True
+    for wait, own in zip(as_range(waited).ranges, as_range(request).ranges, strict=True):
+        (low, high), (first, last) = ([as_expr(bound) for bound in ends[:2]] for ends in (wait, own))
+        if simplified(last - low).is_negative or simplified(high - first).is_negative:
+            return False
+        inside = inside and bool(simplified(first - low).is_nonnegative and simplified(high - last).is_nonnegative)
+    return True if inside else None
+
+
+def wait_state(sdfg: dace.SDFG, node: nodes.LibraryNode, request: dace.Memlet) -> SDFGState:
+    """The state of the one ``Wait`` that completes ``node``, whose request is ``request``. A wait on another
+    element of the request array completes another transfer, and two that may both be the one are refused."""
+    waits = [
+        (state, edge.data.subset, done)
+        for state in sdfg.states()
+        for wait in state.nodes()
+        if isinstance(wait, (Wait, Waitall))
+        for edge in state.in_edges(wait)
+        if edge.dst_conn == "_request" and edge.data.data == request.data
+        if (done := completes(edge.data.subset, request.subset)) is not False
+    ]
+    if len(waits) != 1 or not waits[0][2]:
+        found = [f"{state.label}: {subset}" for state, subset, _ in waits]
+        raise LayoutError(f"{node.label!r}: no single Wait completes {request} ({found}); its unpack has no place")
+    return waits[0][0]
 
 
 def packed_transfer(
@@ -111,8 +128,9 @@ def packed_transfer(
     shared: str | None = None,
 ) -> str | None:
     """An MPI buffer of a laid-out array (the logical box ``logical``) moved through a contiguous transient in
-    logical order: packed from the laid-out cells before a send, unpacked into them after a receive (at the
-    wait of an ``Irecv``). The wire order is the logical one, as the program had it before the layout. Where
+    logical order: packed from the laid-out cells before a send, unpacked into them after a receive (after the
+    wait of a nonblocking one). A receive that may leave cells (on the root alone, or from no one) is packed
+    before it too, so the unpack writes back what they held. The wire order is the logical one, as the program had it before the layout. Where
     the box's cells are a strided box of the buffer in logical order (:func:`copyable`) a copy node moves
     them, else a map over the box. A ``Bcast`` works in place, so both its buffers are one transient: the returned
     name, which the call for its other buffer passes as ``shared``."""
@@ -167,6 +185,7 @@ def packed_transfer(
             external_edges=True,
         )
 
+    partial = not sending and not overwrites(state, edge)
     state.remove_edge(edge)
     if sending:
         source = edge.src
@@ -178,10 +197,15 @@ def packed_transfer(
         return in_place
     packed_node = state.add_access(packed)
     state.add_edge(edge.src, edge.src_conn, packed_node, None, whole)
-    if isinstance(edge.src, Irecv):
+    if partial:
+        filled = state.add_access(packed)
+        move(state, f"fill_{packed}", True, state.add_access(laid), filled)
+        state.add_nedge(filled, edge.src, dace.Memlet())
+    request = next((e.data for e in state.out_edges(edge.src) if e.src_conn == "_request"), None)
+    if request is not None:
         if state.degree(edge.dst) == 0:
             state.remove_node(edge.dst)
-        after = wait_state(sdfg, state, edge.src)
+        after = wait_state(sdfg, edge.src, request)
         target = after.parent_graph.add_state_after(after, f"unpack_{packed}")
         move(target, f"unpack_{packed}", False, target.add_access(laid), target.add_access(packed))
         return in_place

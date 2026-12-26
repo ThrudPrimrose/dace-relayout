@@ -16,6 +16,7 @@ from dace.libraries.blas.nodes.dot import Dot
 from dace.libraries.blas.nodes.gemm import Gemm
 from dace.libraries.blas.nodes.gemv import Gemv
 from dace.libraries.blas.nodes.matmul import MatMul
+from dace.sdfg.state import LoopRegion
 
 from relayout.passes.sdfg.apply_requests import apply_requests, part_pairs
 from relayout.passes.sdfg.common import LayoutError
@@ -571,6 +572,61 @@ def test_what_has_no_split_form_is_refused_before_any_change(
     with pytest.raises(LayoutError, match=reason):
         split_complex(sdfg, {name: (f"{name}_re", f"{name}_im") for name in split})
     assert sdfg.hash_sdfg() == before
+
+
+@dace.program
+def returns_early(A: dace.complex128[N], stop: dace.int64) -> None:
+    for i in dace.map[0:N]:
+        A[i] = A[i] * 2
+    if stop > 0:
+        return
+    for i in dace.map[0:N]:
+        A[i] = A[i] + 1
+
+
+@pytest.mark.parametrize("stop", [0, 1])
+def test_a_program_that_returns_early_converts_back_on_every_way_out(stop: int) -> None:
+    sdfg = returns_early.to_sdfg(simplify=True)
+    variant(sdfg, f"stop_{stop}")
+    split_all(sdfg)
+    a = draw((8,), np.complex128, 3)
+    want = a * 2 if stop else a * 2 + 1
+    sdfg(A=a, stop=stop, N=8)
+    np.testing.assert_allclose(a, want)
+
+
+@pytest.mark.parametrize("change", ["split", "zip"])
+def test_an_array_a_condition_reads_is_refused(change: str) -> None:
+    """Reproducer (never remove): zip_complex looked at interstate edges only, so a loop condition kept reading a
+    part it had removed."""
+    sdfg = dace.SDFG("read_by_a_condition")
+    names, dtype = (["A"], dace.complex128) if change == "split" else (["A_re", "A_im"], dace.float64)
+    for name in names:
+        sdfg.add_transient(name, [4], dtype)
+    sdfg.add_node(LoopRegion("until", f"{names[0]}[1] < 100"), is_start_block=True)
+    with pytest.raises(LayoutError, match="a condition reads them"):
+        split_all(sdfg) if change == "split" else zip_complex(sdfg, {"A": ("A_re", "A_im")})
+
+
+def test_a_conditional_complex_write_stays_conditional() -> None:
+    """Reproducer (never remove): the parts of a value assigned in a branch were stored after the branch, where C++
+    has no such name, and a write that may be skipped was refused as a range."""
+    sdfg = dace.SDFG("conditional_complex")
+    sdfg.add_array("A", [N], dace.complex128)
+    sdfg.add_array("B", [N], dace.float64)
+    sdfg.add_state().add_mapped_tasklet(
+        "store",
+        {"i": "0:N"},
+        {"b": dace.Memlet("B[i]")},
+        "if b > 3:\n    o = 5.0 + 1j * b",
+        {"o": dace.Memlet("A[i]", dynamic=True)},
+        external_edges=True,
+    )
+    split_complex(sdfg, {"A": ("A_re", "A_im")}, compute="complex")
+    a, b = draw((8,), np.complex128, 4), np.arange(8.0)
+    want = np.where(b > 3, 5 + 1j * b, a)
+    sdfg(A=a, B=b, N=8)
+    np.testing.assert_allclose(a, want)
 
 
 def test_zip_complex_refuses_a_real_product_on_one_part() -> None:
