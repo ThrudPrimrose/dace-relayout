@@ -2,7 +2,7 @@
 
 # Changelog
 
-## Unreleased
+## 0.7.0 (2026-12-26)
 
 - SDFG layouts no longer change results for copies between two access nodes, strided slices and views of views,
   nested SDFGs inside nested SDFGs, arrays read by a condition or a loop, slices of zipped or unzipped arrays, and

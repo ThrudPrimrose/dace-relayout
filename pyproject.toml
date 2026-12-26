@@ -34,27 +34,19 @@ dace = ["dace>=2.0.0b2"]
 dace-extended = ["dace-extended>=1.2.0"]
 mpi = ["mpi4py>=4.1.2"]
 
-# Checkout-only: dace-fortran is not on PyPI, so naming it in the published metadata (an extra) would let whoever
-# registers the name there run code on `pip install dace-relayout[...]`. Groups are never published.
+# Groups are for a checkout and never published.
 [dependency-groups]
 # scipy: the rank correlations of examples/initial_experiments/mpi_cost_models.py.
 dev = ["pytest", "pytest-timeout", "ruff", "pre-commit", "mypy", "pyright[nodejs]", "scipy"]
 docs = ["sphinx>=7", "sphinx-rtd-theme", "sphinx-autodoc-typehints"]
-# The Fortran kernels: dace-fortran builds its nanobind bridge on first use but lists nanobind only in its
-# testing group.
-fortran = ["dace-fortran", "nanobind"]
-
-[tool.uv.sources]
-# dace-extended resolves from PyPI, the release pip installs; dace-fortran has no release.
+# The Fortran kernels, on DaCe extended only.
+fortran = ["dace-fortran[dace-extended]>=2.0.0a8"]
 
 [tool.uv]
-# `dace` and `dace-extended` both install the `dace` package: never both.
-conflicts = [[{ extra = "dace" }, { extra = "dace-extended" }]]
-# dace-fortran names plain `dace`, which would install upstream DaCe into the same dace/ folder as dace-extended.
-# Its metadata is restated without `dace` (the flavour extra brings one), unlike an override, which would also
-# drop the `dace` extra's `dace`. Keep the version equal to the one in uv.lock.
-dependency-metadata = [
-    { name = "dace-fortran", version = "1.5.0", requires-dist = ["fparser", "nanobind", "networkx", "numpy"] },
+# `dace` and `dace-extended` both install the `dace` package: never both. The Fortran group brings dace-extended.
+conflicts = [
+    [{ extra = "dace" }, { extra = "dace-extended" }],
+    [{ extra = "dace" }, { group = "fortran" }],
 ]
 
 [tool.hatch.build.targets.wheel]
