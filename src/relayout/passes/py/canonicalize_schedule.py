@@ -19,6 +19,7 @@ import math
 from collections.abc import Sequence
 
 from relayout.passes.py.common import (
+    arguments,
     breaks,
     kernel,
     leaks,
@@ -101,7 +102,7 @@ def simplify_tiles(func: ast.FunctionDef) -> None:
             loop.body = [Blocks(outer, loop.target.id, width).visit(s) for s in loop.body]
 
 
-def block_widths(loop: ast.For, enclosing: set[str]) -> int | None:
+def block_widths(loop: ast.For, taken: set[str]) -> int | None:
     """The one constant ``b`` the body of ``loop`` (from 0 by 1) reads its variable through as ``p // b`` or
     ``p % b``, when ``p_o`` is free, else None. A body that breaks (the break would leave one tile only) or that
     rebinds its variable or a name of the bound (the tile reads the bound once per block) is not tiled."""
@@ -121,7 +122,7 @@ def block_widths(loop: ast.For, enclosing: set[str]) -> int | None:
         and isinstance(node.left, ast.Name)
         and node.left.id == p
     }
-    if len(widths) != 1 or None in widths or f"{p}_o" in enclosing:
+    if len(widths) != 1 or None in widths or f"{p}_o" in taken:
         return None
     return widths.pop()
 
@@ -333,13 +334,14 @@ def canonicalize_schedule(tree: ast.Module, function: str | None = None) -> int:
     while untile(func):
         pass
     simplify_tiles(func)
+    taken = names_in(func) | set(arguments(func))  # before the first tile: the next loop over j may be tiled too
     tiled = 0
     while True:
         target = next(
             (
                 (loop, width)
                 for loop, enclosing in loops_with_enclosing(func)
-                if (width := block_widths(loop, enclosing)) and not leaks(func, loop, names_in(loop.target))
+                if (width := block_widths(loop, enclosing | taken)) and not leaks(func, loop, names_in(loop.target))
             ),
             None,
         )
