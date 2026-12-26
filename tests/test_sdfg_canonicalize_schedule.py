@@ -155,7 +155,26 @@ def test_a_map_not_starting_at_zero_keeps_its_blocked_accesses() -> None:
     np.testing.assert_allclose(b[1:-1], 2 * a[1:-1])
 
 
+@dace.program
+def until_large(A: dace.float64[N], B: dace.float64[N]) -> None:
+    for i in range(N):  # pyright: ignore[reportArgumentType]  # symbolic bound
+        if A[i] > 2.5:
+            break
+        B[i] = A[i]
+
+
+def test_a_loop_with_a_break_is_not_tiled() -> None:
+    """Reproducer (never remove): the ``break`` left one tile, and the loop went on with the next."""
+    sdfg = until_large.to_sdfg(simplify=True)
+    relayout_array(sdfg, "A", layout([Block("A", "i0", "4", ("o", "f"))], ["N"]))
+    canonicalize_schedule(sdfg)
+    a, b = np.array([1.0, 1, 9, 1, 1, 1, 1, 1]), np.zeros(8)
+    sdfg(A=a, B=b, N=8)
+    assert b.tolist() == [1, 1, 0, 0, 0, 0, 0, 0]
+
+
 if __name__ == "__main__":
+    test_a_loop_with_a_break_is_not_tiled()
     test_a_blocked_array_tiles_its_map()
     test_a_permuted_array_puts_its_unit_stride_parameter_innermost()
     test_a_tiled_map_merges_over_flat_arrays_and_keeps_its_tiles_over_blocked_ones()
