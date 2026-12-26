@@ -2,11 +2,9 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The layout candidates of every :mod:`relayout.corpus` program: a name per way to lay the program out
-(:func:`relayout.search.candidates.build` turns them into sweep candidates). ``CANDIDATES`` maps a corpus
-module name to the function that returns its candidates."""
+(:func:`relayout.search.candidates.build` turns them into sweep candidates)."""
 
 import itertools
-from collections.abc import Callable
 
 import dace
 
@@ -260,32 +258,3 @@ def k18_scattering_self_energies_candidates() -> dict[str, Apply]:
         apply_layout(sdfg, "G", Layout("atom_outer", (Permute("G", ("i0", "i2", "i1", "i3", "i4")),)))
 
     return {"e_outer": (lambda sdfg: None), "atom_outer": atom_outer}
-
-
-#: corpus module name -> its layout candidates.
-CANDIDATES: dict[str, Callable[[], dict[str, Apply]]] = {
-    "atax": atax_candidates,
-    "bicg": bicg_candidates,
-    "e1_matrix_add": e1_matrix_add_candidates,
-    "e6_indirect_stencil": e6_indirect_stencil_candidates,
-    "icon_one_loop": icon_one_loop_candidates,
-    "icon_zekinh": icon_zekinh_candidates,
-    "k01_stream_triad": k01_stream_triad_candidates,
-    "k02_transpose_blocked": k02_transpose_blocked_candidates,
-    "k03_complex_conjugate_zip": k03_complex_conjugate_zip_candidates,
-    "k04_mvt": k04_mvt_candidates,
-    "k05_spmv": k05_spmv_candidates,
-    "k06_gather_accumulate_scatter": k06_gather_accumulate_scatter_candidates,
-    "k07_icon_stencil": k07_icon_stencil_candidates,
-    "k08_mesh_scatter": k08_mesh_scatter_candidates,
-    "k09_particle_field_affinity": k09_particle_field_affinity_candidates,
-    "k10_omen_windowed_contraction": k10_omen_windowed_contraction_candidates,
-    "k11_thomas": k11_thomas_candidates,
-    "k12_dlt_stencil": k12_dlt_stencil_candidates,
-    "k13_conv1x1_channel_layouts": k13_conv1x1_channel_layouts_candidates,
-    "k14_eytzinger_search": k14_eytzinger_search_candidates,
-    "k15_colstore": k15_colstore_candidates,
-    "k16_nbody_force": k16_nbody_force_candidates,
-    "k17_knn_bruteforce": k17_knn_bruteforce_candidates,
-    "k18_scattering_self_energies": k18_scattering_self_energies_candidates,
-}

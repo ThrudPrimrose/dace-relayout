@@ -21,11 +21,7 @@ Numpy-only isolate: no SDFG; the subcycle count and neighbour-gather layout
 are exposed through the oracle's parameters.
 """
 
-import dace
 import numpy
-
-
-NC, Deg = (dace.symbol(s) for s in ("NC", "Deg"))
 
 
 def oracle(

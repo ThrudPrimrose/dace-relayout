@@ -1,12 +1,10 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Independent references and Fortran-mirror checks for the layout-experiment corpus.
+"""Independent references for the layout-experiment corpus.
 
 Every corpus module's own ``oracle`` is compared against a second, deliberately
 naive implementation written here (a loop or an einsum the module does not use),
-at small sizes, including the Fortran column-major mirror: a Fortran caller
-declares the same buffer with reversed extents, so the numpy array transposed to
-its axes-reversed shape in Fortran order must round-trip to the row-major array.
+at small sizes.
 """
 
 import numpy
@@ -26,12 +24,6 @@ from relayout.corpus import (
 )
 
 
-def fortran_mirror(array: numpy.ndarray) -> numpy.ndarray:
-    """``array`` as the Fortran caller sees it: axis-reversed, column-major, and back."""
-    reversed_axes = tuple(range(array.ndim - 1, -1, -1))
-    return numpy.transpose(numpy.asfortranarray(numpy.transpose(array, reversed_axes)), reversed_axes)
-
-
 def test_k19_independent_batched_gemm() -> None:
     inputs = k19_omen_batched_gemm.make_inputs(3, 4, seed=0)
     got = k19_omen_batched_gemm.oracle(inputs["Gb"], inputs["Hb"])["out"]
@@ -47,7 +39,6 @@ def test_k19_independent_batched_gemm() -> None:
         ]
     )
     numpy.testing.assert_allclose(got, expected, rtol=1e-12, atol=1e-12)
-    numpy.testing.assert_array_equal(fortran_mirror(inputs["Gb"]), inputs["Gb"])
 
 
 def test_k20_independent_window() -> None:
@@ -63,7 +54,6 @@ def test_k20_independent_window() -> None:
                         for k in range(4):
                             expected[a, eo, i, j] += inputs["G"][a, eo + 2 - w, i, k] * inputs["D"][w, k, j]
     numpy.testing.assert_allclose(got, expected, rtol=1e-12, atol=1e-12)
-    numpy.testing.assert_array_equal(fortran_mirror(inputs["G"]), inputs["G"])
 
 
 def test_k21_independent_redistribute() -> None:
@@ -79,7 +69,6 @@ def test_k21_independent_redistribute() -> None:
                     # Rank r's output slot (kl, s*nel+el) is what rank s packed from its chunk r.
                     expected[r, kl, s * nel + el] = inputs["Gl_all"][s, r * nkzl + kl, el]
     numpy.testing.assert_array_equal(got, expected)
-    numpy.testing.assert_array_equal(fortran_mirror(inputs["Gl_all"]), inputs["Gl_all"])
 
 
 def test_k22_independent_halo4d() -> None:
@@ -103,7 +92,6 @@ def test_k22_independent_halo4d() -> None:
                     ]
                     expected[x, y, z, t] = psi[x, y, z, t] + 0.125 * sum(neighbours)
     numpy.testing.assert_allclose(got, expected, rtol=1e-12, atol=1e-12)
-    numpy.testing.assert_array_equal(fortran_mirror(psi), psi)
 
 
 def test_k23_independent_fft3d() -> None:
@@ -121,7 +109,6 @@ def test_k23_independent_fft3d() -> None:
                             acc += inputs["A"][x, y, z] * phase
                 expected[kx, ky, kz] = acc
     numpy.testing.assert_allclose(got, expected, rtol=1e-12, atol=1e-10)
-    numpy.testing.assert_array_equal(fortran_mirror(inputs["A"]), inputs["A"])
     slabs = k23_fft3d_reshape.pack_slab(inputs["A"], 2)
     assert sum(slab.size for slab in slabs) == inputs["A"].size
 
@@ -135,7 +122,6 @@ def test_k24_independent_pic() -> None:
     numpy.testing.assert_allclose(got, expected, rtol=1e-12, atol=1e-12)
     left, right = k24_pic_sort_migrate.migrate_split(inputs["pos"], inputs["w"], 4)
     assert left["pos"].size + right["pos"].size == inputs["pos"].size
-    numpy.testing.assert_array_equal(fortran_mirror(inputs["w"]), inputs["w"])
 
 
 def test_k25_independent_spmm() -> None:
@@ -147,7 +133,6 @@ def test_k25_independent_spmm() -> None:
             dense[i, int(inputs["col_idx"][p])] += inputs["values"][p]
     expected = dense @ inputs["X"]
     numpy.testing.assert_allclose(got, expected, rtol=1e-12, atol=1e-12)
-    numpy.testing.assert_array_equal(fortran_mirror(inputs["X"]), inputs["X"])
 
 
 def test_k26_independent_moe() -> None:
@@ -159,7 +144,6 @@ def test_k26_independent_moe() -> None:
         block = order[got["starts"][expert] : got["starts"][expert + 1]]
         assert numpy.array_equal(inputs["route"][block], numpy.full(block.size, expert))
     assert numpy.array_equal(numpy.sort(order), numpy.arange(12))
-    numpy.testing.assert_array_equal(fortran_mirror(inputs["tok"]), inputs["tok"])
 
 
 def test_e7_independent_ecrad() -> None:
@@ -173,7 +157,6 @@ def test_e7_independent_ecrad() -> None:
     numpy.testing.assert_allclose(got, expected, rtol=0.0, atol=0.0)
     blocked = e7_ecrad_subblock.oracle_subblocked(inputs["trans"], inputs["src"], 4)["flux"]
     numpy.testing.assert_allclose(blocked, expected, rtol=0.0, atol=0.0)
-    numpy.testing.assert_array_equal(fortran_mirror(inputs["src"]), inputs["src"])
 
 
 def test_e8_independent_tracer() -> None:
@@ -185,7 +168,6 @@ def test_e8_independent_tracer() -> None:
             acc = sum(inputs["edge_vel"][e, k] * inputs["weights"][c, e] for e in range(3))
             expected[c, k] = inputs["q"][c, k] - 0.1 * acc / inputs["area"][c]
     numpy.testing.assert_allclose(got, expected, rtol=1e-12, atol=1e-12)
-    numpy.testing.assert_array_equal(fortran_mirror(inputs["q"]), inputs["q"])
 
 
 def test_e9_independent_evp() -> None:
@@ -203,4 +185,3 @@ def test_e9_independent_evp() -> None:
             )
         current = updated
     numpy.testing.assert_allclose(got, current, rtol=1e-12, atol=1e-12)
-    numpy.testing.assert_array_equal(fortran_mirror(inputs["u"]), inputs["u"])
