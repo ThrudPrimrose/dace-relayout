@@ -20,7 +20,7 @@ from dace.sdfg.graph import MultiConnectorEdge
 from dace.sdfg.state import SDFGState
 
 from relayout.flavour import EXTENDED
-from relayout.passes.sdfg.common import LayoutError, as_expr, as_range, data_name
+from relayout.passes.sdfg.common import LayoutError, as_expr, as_range, data_name, keeps_prior_operand
 from relayout.passes.sdfg.placement import Placement
 from relayout.rules import einsum_operand, flips_transpose, transpose_axes
 
@@ -29,15 +29,18 @@ __all__ = ["LIBRARY_RULES", "library_rule"]
 
 def blas_rule(state: SDFGState, node: Gemm | MatMul, connector: str, perm: tuple[int, ...], output: bool) -> None:
     """A 2-D BLAS operand stored transposed toggles its transpose flag (``transA`` / ``transB``); an
-    output stored transposed swaps the operands, ``C^T = op(B)^T op(A)^T`` (its ``_cin``, the same
-    array, follows)."""
-    if not flips_transpose(perm) or connector == "_cin":
+    output stored transposed swaps the operands, ``C^T = op(B)^T op(A)^T``. The prior value it adds to
+    (``_c``, or ``_cin``) follows when it is the same array and is refused otherwise."""
+    if not flips_transpose(perm):
         return
     if connector == "_a":
         node.transA = not node.transA
     elif connector == "_b":
         node.transB = not node.transB
     else:
+        keeps_prior_operand(state, node, ("_c", "_cin"))
+        if not output:
+            return
         for edge in state.in_edges(node):
             if edge.dst_conn in ("_a", "_b"):
                 edge.dst_conn = "_b" if edge.dst_conn == "_a" else "_a"
@@ -101,23 +104,36 @@ def tensor_dot_rule(state: SDFGState, node: TensorDot, connector: str, perm: tup
 
 
 def reduce_rule(state: SDFGState, node: Reduce, connector: str, perm: tuple[int, ...], output: bool) -> None:
-    """A reduction of an input stored permuted reduces the stored positions of its axes, as long as the
-    axes it keeps stay in their order (the output's); an output stored permuted is refused."""
-    kept_order = [axis for axis in perm if node.axes is not None and axis not in node.axes]
-    if output or node.axes is None or kept_order != sorted(kept_order):
+    """A reduction of an input stored permuted reduces the stored positions of its axes (``None``: all of them), as
+    long as the axes it keeps stay in their order (the output's; an axis of extent 1 has none unless the output has
+    it too, since the expansion pairs them by position); an output stored permuted is refused."""
+    if node.axes is None and not output:
+        return
+    axes: list[int] = node.axes or []
+    kept_order: list[int] = []
+    if not output:
+        given, made = (
+            as_range(next(e.data for e in edges if not e.data.is_empty()).subset).size()
+            for edges in (state.in_edges(node), state.out_edges(node))
+        )
+        squeezed = len(made) < len(perm) - len(axes)
+        kept_order = [
+            axis for axis, size in zip(perm, given, strict=True) if axis not in axes and not (squeezed and size == 1)
+        ]
+    if output or kept_order != sorted(kept_order):
         raise LayoutError(f"{state.label}: reduce {node.label!r} cannot keep its output order under this layout")
-    node.axes = sorted(perm.index(axis) for axis in node.axes)
+    node.axes = sorted(perm.index(axis) for axis in axes)
 
 
 def fill_rule(state: SDFGState, node: FillLibraryNode, connector: str, perm: tuple[int, ...], output: bool) -> None:
-    """A constant written over a whole array is the same in any stored order; over a part of it, the part may
-    stop being contiguous, which the node requires, so that is refused."""
+    """A constant written over a contiguous run of the stored array is the same in any order; the node requires the
+    run, so a part of the array the stored order spreads out is refused."""
     if not output:
         return  # the fill value: one element
     edge = next(e for e in state.out_edges(node) if e.src_conn == connector)
-    assert edge.data.subset is not None, "a fill's output memlet has a subset"
-    written, stored = edge.data.subset.num_elements(), state.sdfg.arrays[data_name(edge.data)].num_elements()
-    if symbolic.simplify(as_expr(written) - as_expr(stored)) != 0:
+    sizes, shape = as_range(edge.data.subset).size(), state.sdfg.arrays[data_name(edge.data)].shape
+    first = next((axis for axis, size in enumerate(sizes) if size != 1), len(sizes))
+    if any(symbolic.simplify(as_expr(sizes[k]) - as_expr(shape[k])) != 0 for k in range(first + 1, len(sizes))):
         raise LayoutError(f"{state.label}: fill {node.label!r} writes part of a permuted array, maybe not contiguous")
 
 
@@ -135,6 +151,10 @@ if EXTENDED:  # Syrk and Symm exist only in dace-extended, so spcl's dace has no
     from relayout.passes.sdfg.symmetric_rules import SYMMETRIC_RULES
 
     LIBRARY_RULES.update(SYMMETRIC_RULES)
+
+
+#: The nodes whose axes count every dimension of an operand's memlet; the others drop the ones it fixes.
+COUNT_EVERY_DIMENSION = (Reduce, TensorDot, TensorTranspose, FillLibraryNode)
 
 
 def operand_permutation(perm: tuple[int, ...], memlet: dace.Memlet, shape: Sequence[object]) -> tuple[int, ...]:
@@ -161,6 +181,12 @@ def library_rule(state: SDFGState, edge: MultiConnectorEdge[dace.Memlet], placem
             raise LayoutError(
                 f"{state.label}: library node {node.label!r} ({type(node).__name__}) has no rule for this layout"
             )
-        perm = operand_permutation(perm, edge.data, state.sdfg.arrays[data_name(edge.data)].shape)
+        library: Any = node  # its properties are dace's, which no stub types
+        if type(node) not in COUNT_EVERY_DIMENSION:
+            perm = operand_permutation(perm, edge.data, state.sdfg.arrays[data_name(edge.data)].shape)
+        elif perm != tuple(range(len(perm))) and any(
+            prop.attr_name.endswith("_dims") and dims is not None for prop, dims in library.properties()
+        ):
+            raise LayoutError(f"{state.label}: {node.label!r} names the dimensions of its operands' slices")
         if perm != tuple(range(len(perm))):
             rule(state, node, connector, perm, node is edge.src)

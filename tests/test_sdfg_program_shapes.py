@@ -174,3 +174,88 @@ def test_layout_of_a_part_read_into_a_scalar_in_nested_maps() -> None:
     sdfg = split_slices.to_sdfg(simplify=True)
     z = np.arange(36.0).reshape(6, 6) * (1 + 2j)
     same(sdfg, [{"action": "unzip_complex"}, permute("Z_re")], {"Z": z, "Y": np.zeros_like(z)})
+
+
+@pytest.mark.parametrize("chained", [False, True])
+def test_a_view_edge_named_after_the_view(chained: bool) -> None:
+    """Reproducer (never remove): the view kept the strides of the original layout."""
+    sdfg = dace.SDFG(f"named_after_view_{chained}")
+    sdfg.add_array("A", [6, 6], dace.float64)
+    sdfg.add_array("B", [6], dace.float64)
+    sdfg.add_view("W", [6], dace.float64)
+    state = sdfg.add_state()
+    source = state.add_read("A")
+    if chained:
+        sdfg.add_view("V", [6, 6], dace.float64)
+        whole = state.add_access("V")
+        whole.add_in_connector("views")
+        state.add_edge(source, None, whole, "views", dace.Memlet("A[0:6, 0:6]"))
+        source = whole
+    row = state.add_access("W")
+    row.add_in_connector("views")
+    state.add_edge(source, None, row, "views", dace.Memlet(data="W", subset="0:6", other_subset="1, 0:6"))
+    state.add_mapped_tasklet(
+        "copy",
+        {"j": "0:6"},
+        {"x": dace.Memlet("W[j]")},
+        "y = x",
+        {"y": dace.Memlet("B[j]")},
+        input_nodes={"W": row},
+        external_edges=True,
+    )
+    same(sdfg, [permute("A")], {"A": data()["A"], "B": np.zeros(6)})
+
+
+N, M = (dace.symbol(s) for s in "NM")
+
+
+@dace.program
+def twice_plus_one(X: dace.float64[2, M]) -> None:
+    for i in dace.map[0:2]:
+        for j in dace.map[0:M]:
+            X[i, j] = X[i, j] * 2 + 1
+
+
+@dace.program
+def passes_a_slice(A: dace.float64[N, M]) -> None:
+    twice_plus_one(A[2:4, :])
+
+
+def test_a_slice_passed_to_a_nested_sdfg_without_the_outer_symbols() -> None:
+    """Reproducer (never remove): the nested array's strides named ``N``, no symbol of the nested SDFG."""
+    same(passes_a_slice.to_sdfg(simplify=False), [permute("A")], {"A": np.arange(24.0).reshape(4, 6)}, N=4, M=6)
+
+
+def test_a_transient_copied_by_a_memlet_named_after_the_other_side() -> None:
+    """Reproducer (never remove): the copy placed its missing side on the laid-out shape and was refused."""
+    sdfg = dace.SDFG("copied_transient")
+    for name in "AB":
+        sdfg.add_array(name, [N, M], dace.float64)
+    sdfg.add_transient("T", [N, M], dace.float64)
+    state = sdfg.add_state()
+    middle = state.add_access("T")
+    state.add_nedge(state.add_read("A"), middle, dace.Memlet("A[0:N, 0:M]"))
+    state.add_nedge(middle, state.add_write("B"), dace.Memlet("B[0:N, 0:M]"))
+    same(sdfg, [permute("T")], {"A": np.arange(24.0).reshape(4, 6), "B": np.zeros((4, 6))}, N=4, M=6)
+
+
+def test_an_accumulating_copy_out_of_a_zipped_part() -> None:
+    """Reproducer (never remove): the reduction moved to the read, and the copy overwrote ``C[2]``."""
+    sdfg = dace.SDFG("accumulating_copy")
+    for name in "BC":
+        sdfg.add_array(name, [8], dace.float64)
+    for name in ("x_re", "x_im"):
+        sdfg.add_transient(name, [8], dace.float64)
+    first = sdfg.add_state()
+    first.add_mapped_tasklet(
+        "parts",
+        {"i": "0:8"},
+        {"b": dace.Memlet("B[i]")},
+        "r = b * 2\nq = b + 1",
+        {"r": dace.Memlet("x_re[i]"), "q": dace.Memlet("x_im[i]")},
+        external_edges=True,
+    )
+    last = sdfg.add_state_after(first)
+    memlet = dace.Memlet("x_re[2]", wcr="lambda a, b: a + b", other_subset="2")
+    last.add_nedge(last.add_read("x_re"), last.add_write("C"), memlet)
+    same(sdfg, [{"action": "zip_complex"}], {"B": np.arange(8.0) + 1, "C": np.arange(8.0) + 1})

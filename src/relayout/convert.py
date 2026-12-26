@@ -9,7 +9,8 @@ zero in and skipped out. A precision cast is the identity layout, a layout chang
 and both together are still one pass over memory. :func:`host_source` emits it as C with OpenMP,
 :func:`device_source` as a CUDA / HIP kernel for NVRTC or hipRTC (``cupy.RawModule``); the element
 conversions are ``runtime/relayout_fp.h``. A kernel takes the symbols of the logical shape as
-``int64_t`` arguments after the two buffers, in :meth:`Conversion.symbols` order.
+``int64_t`` arguments after the two buffers, in :meth:`Conversion.symbols` order. Every other name in a kernel starts
+with ``relayout_``, so it cannot shadow a symbol (``t``, ``p0``, ``total``).
 """
 
 import ast
@@ -194,12 +195,16 @@ class Conversion:
         live = " && ".join(c_expr(condition) for condition in layout.live(positions))
         source, target = ELEMENTS[self.logical], ELEMENTS[self.stored]
         if inward:
-            value = cast(source, target, f"src[{logical_at}]")
+            value = cast(source, target, f"relayout_src[{logical_at}]")
             if not live:
-                return f"dst[{stored_at}] = {value};"
-            return f"if ({live}) dst[{stored_at}] = {value}; else dst[{stored_at}] = zero;"
-        value = cast(target, source, f"src[{stored_at}]")
-        return f"dst[{logical_at}] = {value};" if not live else f"if ({live}) dst[{logical_at}] = {value};"
+                return f"relayout_dst[{stored_at}] = {value};"
+            return f"if ({live}) relayout_dst[{stored_at}] = {value}; else relayout_dst[{stored_at}] = relayout_zero;"
+        value = cast(target, source, f"relayout_src[{stored_at}]")
+        return (
+            f"relayout_dst[{logical_at}] = {value};"
+            if not live
+            else f"if ({live}) relayout_dst[{logical_at}] = {value};"
+        )
 
     def types(self, inward: bool) -> tuple[str, str]:
         logical, stored = ELEMENTS[self.logical].c_type, ELEMENTS[self.stored].c_type
@@ -209,13 +214,21 @@ class Conversion:
         symbols = "".join(f", int64_t {symbol}" for symbol in self.symbols())
         src, dst = self.types(inward)
         direction = "in" if inward else "out"
-        return f"void relayout_{direction}_{self.name}(const {src} *{qualifier} src, {dst} *{qualifier} dst{symbols})"
+        return (
+            f"void relayout_{direction}_{self.name}(const {src} *{qualifier} relayout_src, "
+            f"{dst} *{qualifier} relayout_dst{symbols})"
+        )
+
+
+def position_names(count: int) -> list[str]:
+    """One position variable per axis."""
+    return [f"relayout_p{k}" for k in range(count)]
 
 
 def c_positions(layout: IndexMap) -> tuple[list[str], list[str]]:
     """A layout's extents as C, and one position variable per axis."""
     extents = [c_expr(extent) for extent in layout.extents()]
-    return extents, [f"p{k}" for k in range(len(extents))]
+    return extents, position_names(len(extents))
 
 
 def host_function(conversion: Conversion, inward: bool) -> str:
@@ -224,7 +237,9 @@ def host_function(conversion: Conversion, inward: bool) -> str:
         f"{'    ' * (k + 1)}for (int64_t {p} = 0; {p} < {extent}; ++{p})\n"
         for k, (p, extent) in enumerate(zip(positions, extents, strict=True))
     )
-    zero = f"    const {conversion.types(inward)[1]} zero = {{0}};\n    (void)zero;\n" if inward else ""
+    zero = (
+        f"    const {conversion.types(inward)[1]} relayout_zero = {{0}};\n    (void)relayout_zero;\n" if inward else ""
+    )
     return (
         f"{conversion.signature(inward, 'restrict')} {{\n{zero}"
         f"{parallel_for(len(extents))}{loops}"
@@ -264,21 +279,28 @@ def grid_stride(var: str, bound: str) -> str:
     return f"for (int64_t {var} = {first}; {var} < {bound}; {var} += (int64_t)blockDim.x * gridDim.x)"
 
 
-def device_function(conversion: Conversion, inward: bool) -> str:
-    extents, positions = c_positions(conversion.layout)
-    decompose, rest = [], "t"
+def device_loop(positions: Sequence[str], extents: Sequence[str], body: str) -> str:
+    """The rest of a device kernel: a grid-stride loop over the cells of ``extents``, ``body`` run at each one's
+    ``positions`` (C variables)."""
+    decompose, rest = [], "relayout_t"
     for k in reversed(range(len(extents))):
         decompose.append(f"        const int64_t {positions[k]} = {rest} % {extents[k]};\n")
         if k:
-            decompose.append(f"        const int64_t t{k} = {rest} / {extents[k]};\n")
-            rest = f"t{k}"
+            decompose.append(f"        const int64_t relayout_t{k} = {rest} / {extents[k]};\n")
+            rest = f"relayout_t{k}"
     total = " * ".join(extents) or "1LL"
-    zero = f"    const {conversion.types(inward)[1]} zero = {{0}};\n" if inward else ""
+    return (
+        f"    const int64_t relayout_total = {total};\n"
+        f"    {grid_stride('relayout_t', 'relayout_total')} {{\n{''.join(decompose)}        {body}\n    }}\n}}\n"
+    )
+
+
+def device_function(conversion: Conversion, inward: bool) -> str:
+    extents, positions = c_positions(conversion.layout)
+    zero = f"    const {conversion.types(inward)[1]} relayout_zero = {{0}};\n" if inward else ""
     return (
         f'extern "C" __global__ {conversion.signature(inward, "__restrict__")} {{\n{zero}'
-        f"    const int64_t total = {total};\n"
-        f"    {grid_stride('t', 'total')} {{\n"
-        f"{''.join(decompose)}        {conversion.body(positions, inward)}\n    }}\n}}\n"
+        f"{device_loop(positions, extents, conversion.body(positions, inward))}"
     )
 
 
@@ -387,7 +409,7 @@ class Group:
             whole_index = list(index) if self.dim is None else [*index[: self.dim], str(k), *index[self.dim :]]
             whole = c_expr(linear(self.layout.physical(whole_index), self.layout.extents()))
             within = (*part.layout.stored_within(index), *self.layout.stored_within(whole_index))
-            member = f"whole[{whole}]" + (f".{part.field}" if self.dim is None else "")
+            member = f"relayout_whole[{whole}]" + (f".{part.field}" if self.dim is None else "")
             out.append((part, at, member, " && ".join(c_expr(condition) for condition in within)))
         return out
 
@@ -397,23 +419,27 @@ class Group:
         for k, (part, at, whole, within) in enumerate(self.cells(index)):
             logical, stored = ELEMENTS[part.logical], ELEMENTS[part.stored]
             guard = f"if ({within}) " if within else ""
-            zips.append(f"{guard}{whole} = {cast(logical, stored, f'p{k}[{at}]')};")
-            unzips.append(f"{guard}p{k}[{at}] = {cast(stored, logical, whole)};")
+            zips.append(f"{guard}{whole} = {cast(logical, stored, f'relayout_p{k}[{at}]')};")
+            unzips.append(f"{guard}relayout_p{k}[{at}] = {cast(stored, logical, whole)};")
         return " ".join(zips), " ".join(unzips)
 
     def signatures(self, qualifier: str) -> tuple[str, str]:
-        parts_in = ", ".join(f"const {ELEMENTS[p.logical].c_type} *{qualifier} p{k}" for k, p in enumerate(self.parts))
-        parts_out = ", ".join(f"{ELEMENTS[p.logical].c_type} *{qualifier} p{k}" for k, p in enumerate(self.parts))
+        parts_in = ", ".join(
+            f"const {ELEMENTS[p.logical].c_type} *{qualifier} relayout_p{k}" for k, p in enumerate(self.parts)
+        )
+        parts_out = ", ".join(
+            f"{ELEMENTS[p.logical].c_type} *{qualifier} relayout_p{k}" for k, p in enumerate(self.parts)
+        )
         extents = "".join(f", int64_t {symbol}" for symbol in self.symbols())
         whole = self.whole_type()
         return (
-            f"void relayout_zip_{self.name}({parts_in}, {whole} *{qualifier} whole{extents})",
-            f"void relayout_unzip_{self.name}(const {whole} *{qualifier} whole, {parts_out}{extents})",
+            f"void relayout_zip_{self.name}({parts_in}, {whole} *{qualifier} relayout_whole{extents})",
+            f"void relayout_unzip_{self.name}(const {whole} *{qualifier} relayout_whole, {parts_out}{extents})",
         )
 
     def host(self) -> str:
         shape = [c_expr(extent) for extent in self.parts[0].layout.shape]
-        index = [f"i{d}" for d in range(len(shape))]
+        index = [f"relayout_i{d}" for d in range(len(shape))]
         loops = "".join(
             f"{'    ' * (d + 1)}for (int64_t {i} = 0; {i} < {n}; ++{i})\n"
             for d, (i, n) in enumerate(zip(index, shape, strict=True))
@@ -426,21 +452,12 @@ class Group:
 
     def device(self) -> str:
         shape = [c_expr(extent) for extent in self.parts[0].layout.shape]
-        index = [f"i{d}" for d in range(len(shape))]
-        decompose, rest = [], "t"
-        for k in reversed(range(len(shape))):
-            decompose.append(f"        const int64_t {index[k]} = {rest} % {shape[k]};\n")
-            if k:
-                decompose.append(f"        const int64_t t{k} = {rest} / {shape[k]};\n")
-                rest = f"t{k}"
-        total = " * ".join(shape) or "1LL"
-        out = []
-        for signature, statement in zip(self.signatures("__restrict__"), self.bodies(index), strict=True):
-            out.append(
-                f'extern "C" __global__ {signature} {{\n    const int64_t total = {total};\n'
-                f"    {grid_stride('t', 'total')} {{\n{''.join(decompose)}        {statement}\n    }}\n}}\n"
-            )
-        return self.typedef() + "".join(out)
+        index = [f"relayout_i{d}" for d in range(len(shape))]
+        kernels = "".join(
+            f'extern "C" __global__ {signature} {{\n{device_loop(index, shape, statement)}'
+            for signature, statement in zip(self.signatures("__restrict__"), self.bodies(index), strict=True)
+        )
+        return self.typedef() + kernels
 
 
 def compile_host(source: str, out: pathlib.Path, compiler: str = "cc", flags: Sequence[str] = ("-O2",)) -> pathlib.Path:
@@ -471,7 +488,7 @@ def placement(
     it holds, one array per dimension, and whether it is live."""
     extents = [eval_index(extent, sizes, "extents") for extent in layout.extents()]
     grid = np.indices(extents, dtype=np.int64)
-    positions = [f"p{k}" for k in range(len(extents))]
+    positions = position_names(len(extents))
     names = {**sizes, **dict(zip(positions, grid, strict=True))}
 
     def array(expr: str) -> npt.NDArray[np.int64]:

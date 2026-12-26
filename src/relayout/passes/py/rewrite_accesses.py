@@ -6,11 +6,12 @@
 - an element access ``A[i, j]`` (one scalar index per dimension) reads and writes the target's cell
   (:meth:`~relayout.passes.py.placement.Placement.access`), for every placement; a negative index counts from
   the end, as in numpy: a negative constant is offset by the extent, and where the layout pads or cuts the
-  dimension, an index the pass cannot prove non-negative (from constants and the ``range`` loops around it) is
-  taken modulo the extent;
+  dimension, a negative index of the ``range`` loops around it is taken modulo the extent, and an index the pass
+  knows nothing of reads ``np.arange(extent)``, which turns a boolean mask into its positions too;
 - any other use of ``A`` (a slice, a whole-array operation, a call) uses the logical view of the target
   (:meth:`~relayout.passes.py.placement.Placement.view`), which numpy reads and writes through; a layout that
-  cuts or renumbers a dimension has no such view, and the use is refused by its line;
+  cuts or renumbers a dimension has no such view, and the use is refused by its line. Uses that see more than the
+  cells are rewritten first (:mod:`relayout.passes.py.logical_order`);
 - ``A.shape`` is the logical shape and ``A.dtype`` the element type;
 - an mpi4py buffer of ``A`` is recorded for :func:`~relayout.passes.py.pack_mpi_buffers.pack_mpi_buffers`.
 
@@ -23,53 +24,54 @@ its conversion into the target. The symbols of the logical shape must be in scop
 import ast
 from collections.abc import Callable, Sequence
 
-from relayout.layout import IndexMap
+from relayout.layout import IndexMap, is_int
 from relayout.passes.py.common import (
     MPI_BUFFERS,
     LayoutError,
+    OuterScope,
+    Uses,
     add_entry,
     add_exit,
     allocation,
     arguments,
+    buffer_role,
     definition,
     element_loops,
+    fresh_name,
     fully_written,
+    index_elements,
     is_read,
     is_written,
-    keyword_role,
     locate,
+    names_in,
     parse,
+    range_args,
     refuse_view,
+    scalar_indices,
+    shifts_axes,
     statement,
     where,
 )
+from relayout.passes.py.logical_order import keep_order
 from relayout.passes.py.pack_mpi_buffers import Box, MpiBuffer, pack_mpi_buffers
 from relayout.passes.py.placement import Laid, Placement
 
 __all__ = ["Rewriter", "conversion", "move_array", "rewrite_accesses", "transfer"]
 
 
-def scalar_indices(node: ast.Subscript) -> list[ast.expr] | None:
-    """The index expressions of an element access, or None when an index is a slice, an ellipsis or a new axis."""
-    elements = node.slice.elts if isinstance(node.slice, ast.Tuple) else [node.slice]
-    if any(isinstance(e, ast.Slice) or (isinstance(e, ast.Constant) and e.value in (Ellipsis, None)) for e in elements):
-        return None
-    return list(elements)
-
-
-def root(node: ast.expr) -> str | None:
-    """The array an element, a slice or an attribute of ``node`` belongs to."""
-    while isinstance(node, (ast.Subscript, ast.Attribute)):
-        node = node.value
-    return node.id if isinstance(node, ast.Name) else None
-
-
-class Rewriter(ast.NodeTransformer):
+class Rewriter(OuterScope):
     """The accesses of ``name`` moved to ``target`` through ``placement``, one statement at a time (an MPI
     buffer records the statement its call is in)."""
 
     def __init__(
-        self, name: str, target: str, placement: Placement, shape: Sequence[str], buffers: list[MpiBuffer]
+        self,
+        name: str,
+        target: str,
+        placement: Placement,
+        shape: Sequence[str],
+        buffers: list[MpiBuffer],
+        positions: Sequence[str],
+        element: str | None = None,
     ) -> None:
         self.name = name
         self.target = target
@@ -77,6 +79,9 @@ class Rewriter(ast.NodeTransformer):
         self.shape = tuple(shape)
         self.buffers = buffers
         self.current: ast.stmt | None = None
+        self.positions = positions  # per dimension, the name its ``np.arange(extent)`` would have
+        self.element = element  # the type its MPI buffers move in (None = the target's)
+        self.used: set[int] = set()  # the dimensions whose name the rewritten accesses read
         self.lower: dict[str, int] = {}  # a lower bound of each enclosing range loop's variable
 
     def visit_For(self, node: ast.For) -> ast.AST:
@@ -109,17 +114,17 @@ class Rewriter(ast.NodeTransformer):
             self.lower.update(saved)
 
     def loop_lower(self, node: ast.For) -> int | None:
-        """A lower bound of ``node``'s variable: the start of a ``range`` with a positive constant step."""
-        call = node.iter
-        if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "range"):
+        """A lower bound of ``node``'s variable: the start of a ``range`` that counts up by a constant, one past the
+        constant end of one that counts down."""
+        bounds = range_args(node.iter)
+        if bounds is None:
             return None
-        if call.keywords or not 1 <= len(call.args) <= 3:
-            return None
-        if len(call.args) == 3:
-            step = call.args[2]
-            if not (isinstance(step, ast.Constant) and isinstance(step.value, int) and step.value > 0):
-                return None
-        return 0 if len(call.args) == 1 else self.lower_bound(call.args[0])
+        if len(bounds) == 1:
+            return 0
+        step, stop = ("1" if len(bounds) == 2 else ast.unparse(bounds[2])), ast.unparse(bounds[1])
+        if step.isdigit():
+            return self.lower_bound(bounds[0])
+        return int(stop) + 1 if is_int(step) and is_int(stop) else None
 
     def lower_bound(self, node: ast.expr) -> int | None:
         """A lower bound of integer expression ``node``, or None when the pass knows none."""
@@ -181,7 +186,7 @@ class Rewriter(ast.NodeTransformer):
 
     def index_text(self, element: ast.expr, dim: int, wrap: bool = False) -> str:
         """An index into dimension ``dim`` as source; a negative constant counts from the end, as in numpy. With
-        ``wrap`` (an element access), so does any index the layout of the dimension would misread negative and the
+        ``wrap`` (no bound of a slice), so does any index the layout of the dimension would misread negative and the
         pass cannot prove non-negative."""
         value = self.visit(element)
         if (
@@ -191,8 +196,12 @@ class Rewriter(ast.NodeTransformer):
         ):
             return f"({self.shape[dim]}) - {ast.unparse(value.operand)}"
         bound = self.lower_bound(value)
-        if wrap and not self.placement.wraps(dim) and (bound is None or bound < 0):
-            return f"({ast.unparse(value)}) % ({self.shape[dim]})"
+        if wrap and not self.placement.wraps(dim):
+            if bound is None:
+                self.used.add(dim)
+                return f"{self.positions[dim]}[{ast.unparse(value)}]"
+            if bound < 0:
+                return f"({ast.unparse(value)}) % ({self.shape[dim]})"
         return ast.unparse(value)
 
     def visit_Subscript(self, node: ast.Subscript) -> ast.AST:
@@ -225,22 +234,24 @@ class Rewriter(ast.NodeTransformer):
         method = node.func.attr if isinstance(node.func, ast.Attribute) else None
         if method not in MPI_BUFFERS:
             return self.generic_visit(node)
-        sends, receives = MPI_BUFFERS[method]
         node.func = self.visit(node.func)
+        roles = [buffer_role(node, arg) for arg in node.args]
         for k, arg in enumerate(node.args):
-            node.args[k] = self.buffer(node, k, arg, k in sends, k in receives, method)
+            node.args[k] = self.buffer(node, k, arg, *roles[k], method)
         for keyword in node.keywords:
-            send, receive = keyword_role(method, keyword.arg)
-            assert keyword.arg is not None or not (send or receive)
-            keyword.value = self.buffer(node, keyword.arg or "", keyword.value, send, receive, method)
+            role = buffer_role(node, keyword.value)
+            keyword.value = self.buffer(node, keyword.arg or "", keyword.value, *role, method)
         return node
 
     def buffer(
         self, call: ast.Call, slot: int | str, arg: ast.expr, send: bool, receive: bool, method: str
     ) -> ast.expr:
         """``arg`` of an mpi4py call: recorded when it is a buffer of ``name`` (the array, or a box of points and
-        plain slices of it), and left for :func:`pack_mpi_buffers`; else rewritten like any expression."""
-        if not (send or receive) or root(arg) != self.name or isinstance(arg, ast.Attribute):
+        plain slices of it, bare or first in a ``[array, count, datatype]`` list), and left for
+        :func:`pack_mpi_buffers`; else rewritten like any expression."""
+        listed = arg if isinstance(arg, (ast.List, ast.Tuple)) and arg.elts else None
+        array = arg if listed is None else listed.elts[0]
+        if not (send or receive) or Uses.root(array) != self.name or isinstance(array, ast.Attribute):
             visited = self.visit(arg)
             assert isinstance(visited, ast.expr)
             return visited
@@ -251,17 +262,33 @@ class Rewriter(ast.NodeTransformer):
             if not (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name)):
                 raise LayoutError(f"{where(arg)}: bind the request of an Irecv into {self.name!r} to one name")
             request = stmt.targets[0].id
-        box = None if isinstance(arg, ast.Name) else self.box(arg)
+        box = None if isinstance(array, ast.Name) else self.box(array)
         self.buffers.append(
-            MpiBuffer(call, slot, self.current, self.target, self.placement, self.shape, box, send, receive, request)
+            MpiBuffer(
+                call,
+                slot,
+                self.current,
+                self.target,
+                self.placement,
+                self.shape,
+                box,
+                send,
+                receive,
+                request,
+                listed,
+                self.element,
+            )
         )
+        if listed is not None:
+            listed.elts = [ast.Constant(None), *(self.visit(element) for element in listed.elts[1:])]
+            return listed
         return ast.Constant(None)  # the buffer pack_mpi_buffers puts in its place
 
     def box(self, arg: ast.expr) -> Box:
         """The logical box a subscript of the array names: per dimension a point, or ``(begin, end)``."""
         if not (isinstance(arg, ast.Subscript) and isinstance(arg.value, ast.Name)):
             raise LayoutError(f"{where(arg)}: an MPI buffer of {self.name!r} is the array or one subscript of it")
-        elements = arg.slice.elts if isinstance(arg.slice, ast.Tuple) else [arg.slice]
+        elements = index_elements(arg)
         if len(elements) > len(self.shape):
             raise LayoutError(f"{where(arg)}: {len(elements)} indices into the rank-{len(self.shape)} {self.name!r}")
         out: list[str | tuple[str, str]] = []
@@ -273,10 +300,10 @@ class Rewriter(ast.NodeTransformer):
                 begin = "0" if element.lower is None else self.index_text(element.lower, dim)
                 end = extent if element.upper is None else self.index_text(element.upper, dim)
                 out.append((begin, end))
-            elif isinstance(element, ast.Constant) and element.value in (Ellipsis, None):
+            elif shifts_axes(element):
                 raise LayoutError(f"{where(arg)}: an MPI buffer of {self.name!r} through an ellipsis or a new axis")
             else:
-                out.append(self.index_text(element, dim))
+                out.append(self.index_text(element, dim, wrap=True))
         return tuple(out)
 
 
@@ -287,15 +314,24 @@ def rewrite_accesses(
     placement: Placement,
     shape: Sequence[str],
     pending: list[MpiBuffer] | None = None,
-) -> None:
+) -> list[ast.stmt]:
     """Every access to ``name`` in ``func`` moved to ``target`` through ``placement``. With ``pending``, an MPI
-    buffer is recorded there for :func:`pack_mpi_buffers`; without it, it is packed at once."""
+    buffer is recorded there for :func:`pack_mpi_buffers`; without it, it is packed at once. Returns the statements
+    the accesses need run where the array starts."""
+    view, layout = placement.view(target), placement.layout()
+    axes = None if layout is None else layout.view()
+    if view not in (None, target):  # a cut layout has no view: its whole-array uses are refused
+        keep_order(func, name, target, range(len(shape)) if axes is None else axes[1])
     own: list[MpiBuffer] = []
-    func.body = Rewriter(name, target, placement, shape, own).statements(func.body)
+    taken = names_in(func)
+    positions = [fresh_name(taken, f"relayout_at_{target}_{dim}_") for dim in range(len(shape))]
+    rewriter = Rewriter(name, target, placement, shape, own, positions)
+    func.body = rewriter.statements(func.body)
     if pending is None:
         pack_mpi_buffers(func, own)
     else:
         pending.extend(own)
+    return [statement(f"{positions[dim]} = np.arange({shape[dim]})") for dim in sorted(rewriter.used)]
 
 
 def transfer(
@@ -336,8 +372,8 @@ def move_array(
     if name in arguments(func):
         read, written = is_read(func, name), is_written(func, name, len(shape))
         keeps_cells = written and not fully_written(func, name, shape)
-        rewrite_accesses(func, name, target, placement, shape, pending)
-        entry = list(allocate(f"{name}.dtype")) if allocate is not None else []
+        entry = rewrite_accesses(func, name, target, placement, shape, pending)
+        entry += allocate(f"{name}.dtype") if allocate is not None else []
         if read or keeps_cells:  # a write in part must not lose the cells the program leaves
             entry += conversion(name, target, shape, placement, inward=True)
         if written:  # the exit wraps the body only: the entry runs before it
@@ -350,7 +386,7 @@ def move_array(
     refuse_view(stmt, name)
     placeholder = ast.Pass()
     body[index] = placeholder  # the definition is rebuilt below; the rewrite must not see it
-    rewrite_accesses(func, name, target, placement, shape, pending)
+    positions = rewrite_accesses(func, name, target, placement, shape, pending)
     alloc = allocation(stmt.value)
     if alloc is not None and alloc.kind in ("zeros", "empty"):
         dtype = "np.float64" if alloc.dtype is None else ast.unparse(alloc.dtype)
@@ -361,4 +397,4 @@ def move_array(
         made = list(allocate(f"{value}.dtype")) if allocate is not None else []
         replacement = [stmt, *made, *conversion(value, target, shape, placement, inward=True)]
     body, at = locate(func, placeholder)
-    body[at : at + 1] = replacement
+    body[at : at + 1] = [*positions, *replacement]

@@ -6,27 +6,33 @@ the inverse of blocking.
 """
 
 import copy
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
 import dace
 import sympy
-from dace import symbolic
 from dace.transformation import pass_pipeline as ppl
 
-from relayout.passes.sdfg.common import SymbolicLike, array_desc, as_basic, as_expr, as_range, simplified
+from relayout.passes.sdfg.common import (
+    SymbolicLike,
+    array_desc,
+    as_basic,
+    as_expr,
+    as_range,
+    rewrite_control_flow,
+    simplified,
+)
+from relayout.passes.sdfg.rewrite_accesses import nested_uses, rewrite_subscripts
 
-__all__ = ["UnblockDimensions", "rewrite_expression", "rewrite_subscript_indices"]
+__all__ = ["UnblockDimensions"]
 
 
 @dataclass
 class UnblockDimensions(ppl.Pass):
     """``unblock_map``: ``{array_name: (masks, factors)}`` -- the same mapping the Block transform used; length equals the original (unblocked) rank."""
 
-    def __init__(self, unblock_map: dict[str, tuple[list[bool], list[int]]], verbose: bool = False) -> None:
-        self.unblock_map = unblock_map
-        self.verbose = verbose
+    unblock_map: dict[str, tuple[list[bool], list[int]]]
 
     def modifies(self) -> ppl.Modifies:
         return ppl.Modifies.Nodes | ppl.Modifies.Memlets | ppl.Modifies.Descriptors | ppl.Modifies.InterstateEdges
@@ -34,7 +40,6 @@ class UnblockDimensions(ppl.Pass):
     def should_reapply(self, modified: ppl.Modifies) -> bool:
         return False
 
-    # Shape / subset reconstruction
     def inner_slot(self, masks: list[bool], d: int) -> int:
         """Appended-inner-dimension index for original masked dimension ``d``."""
         return len(masks) + sum(1 for m in masks[:d] if m)
@@ -84,7 +89,6 @@ class UnblockDimensions(ppl.Pass):
             new_ranges.append((new_b, new_e, iss))
         return dace.subsets.Range(new_ranges)
 
-    # Descriptor / memlet / interstate rewrites (recurse into nested SDFGs)
     def replace_array(self, sdfg: dace.SDFG, arr_name: str, new_shape: list[SymbolicLike]) -> None:
         datadesc = copy.deepcopy(array_desc(sdfg, arr_name))
         sdfg.remove_data(arr_name, validate=False)
@@ -100,28 +104,11 @@ class UnblockDimensions(ppl.Pass):
             find_new_name=False,
         )
 
-    def nested_targets(self, sdfg: dace.SDFG, arr_name: str) -> Iterator[tuple[dace.SDFG, str]]:
-        """Yield ``(nested_sdfg, inner_name)`` per nested SDFG ``arr_name`` flows into, deduped (a read-write array shares its in/out inner name)."""
-        seen: set[tuple[int, str]] = set()
-        for state in sdfg.states():
-            for node in state.nodes():
-                if not isinstance(node, dace.nodes.NestedSDFG):
-                    continue
-                boundary = [(ie, ie.dst_conn) for ie in state.in_edges(node)] + [
-                    (oe, oe.src_conn) for oe in state.out_edges(node)
-                ]
-                for edge, conn in boundary:
-                    if edge.data is None or edge.data.data != arr_name or conn is None:
-                        continue
-                    key = (id(node.sdfg), conn)
-                    if key not in seen:
-                        seen.add(key)
-                        yield node.sdfg, conn
-
-    def replace_array_recursive(self, sdfg: dace.SDFG, arr_name: str, new_shape: list[SymbolicLike]) -> None:
-        self.replace_array(sdfg, arr_name, new_shape)
-        for nsdfg, inner in self.nested_targets(sdfg, arr_name):
-            self.replace_array_recursive(nsdfg, inner, new_shape)
+    def replace_array_recursive(self, sdfg: dace.SDFG, arr_name: str, masks: list[bool], factors: list[int]) -> None:
+        shape = array_desc(sdfg, arr_name).shape  # a nested array states its own, in its own symbols
+        self.replace_array(sdfg, arr_name, self.unblocked_shape(shape, masks, factors))
+        for nsdfg, inner in nested_uses(sdfg, arr_name):
+            self.replace_array_recursive(nsdfg, inner, masks, factors)
 
     def replace_memlets_recursive(self, sdfg: dace.SDFG, arr_name: str, masks: list[bool], factors: list[int]) -> None:
         for state in sdfg.states():
@@ -145,32 +132,28 @@ class UnblockDimensions(ppl.Pass):
                         wcr_nonatomic=edge.data.wcr_nonatomic,
                         dynamic=edge.data.dynamic,
                     )
-        for nsdfg, inner in self.nested_targets(sdfg, arr_name):
+        for nsdfg, inner in nested_uses(sdfg, arr_name):
             self.replace_memlets_recursive(nsdfg, inner, masks, factors)
 
-    def replace_interstate_edges_recursive(
+    def replace_control_flow_recursive(
         self, sdfg: dace.SDFG, arr_name: str, masks: list[bool], factors: list[int]
     ) -> None:
         expected = len(masks) + sum(1 for m in masks if m)
 
-        def merge_indices(indices: tuple[symbolic.SymbolicType, ...]) -> list[symbolic.SymbolicType]:
+        def merge_indices(indices: list[str]) -> list[str]:
             if len(indices) != expected:
                 raise ValueError(
                     f"UnblockDimensions: '{arr_name}' is accessed with {len(indices)} indices, "
                     f"expected its blocked rank {expected} for masks {masks}"
                 )
-            # fold each (outer, appended inner) pair back into the original index
             return [
-                as_expr(indices[d]) * factors[d] + as_expr(indices[self.inner_slot(masks, d)]) if m else indices[d]
+                f"({indices[d]}) * {factors[d]} + ({indices[self.inner_slot(masks, d)]})" if m else indices[d]
                 for d, m in enumerate(masks)
             ]
 
-        for edge in sdfg.all_interstate_edges():
-            edge.data.assignments = {
-                k: rewrite_subscript_indices(v, arr_name, merge_indices) for k, v in edge.data.assignments.items()
-            }
-        for nsdfg, inner in self.nested_targets(sdfg, arr_name):
-            self.replace_interstate_edges_recursive(nsdfg, inner, masks, factors)
+        rewrite_control_flow(sdfg, lambda text: rewrite_subscripts(text, arr_name, arr_name, merge_indices))
+        for nsdfg, inner in nested_uses(sdfg, arr_name):
+            self.replace_control_flow_recursive(nsdfg, inner, masks, factors)
 
     def apply_pass(self, sdfg: dace.SDFG, pipeline_results: dict[str, Any]) -> int:
         for arr_name, (masks, factors) in self.unblock_map.items():
@@ -181,53 +164,7 @@ class UnblockDimensions(ppl.Pass):
                     f"UnblockDimensions: array '{arr_name}' has rank {len(arr.shape)}, expected blocked "
                     f"rank {expected} for masks {masks}"
                 )
-            new_shape = self.unblocked_shape(tuple(arr.shape), masks, factors)
-            self.replace_array_recursive(sdfg, arr_name, new_shape)
+            self.replace_array_recursive(sdfg, arr_name, masks, factors)
             self.replace_memlets_recursive(sdfg, arr_name, masks, factors)
-            self.replace_interstate_edges_recursive(sdfg, arr_name, masks, factors)
+            self.replace_control_flow_recursive(sdfg, arr_name, masks, factors)
         return 0
-
-
-def rewrite_subscript_indices(
-    expr_str: str,
-    name: str,
-    new_indices: Callable[[tuple[symbolic.SymbolicType, ...]], Sequence[symbolic.SymbolicType]],
-) -> str:
-    """``expr_str`` with the indices of every ``name[...]`` access replaced by ``new_indices``.
-
-    :param expr_str: The assignment expression to rewrite.
-    :param name: The accessed container to reindex; other containers are left alone.
-    :param new_indices: Maps an access' old index tuple to its new one.
-    :return: The rewritten expression, or ``expr_str`` unchanged if it holds no such access.
-    """
-    if name not in expr_str:  # cheap reject before parsing
-        return expr_str
-    try:
-        expr = symbolic.pystr_to_symbolic(expr_str)
-    except (SyntaxError, TypeError, AttributeError):
-        return expr_str
-    if not isinstance(expr, sympy.Basic):
-        return expr_str
-
-    rewritten = rewrite_expression(expr, name, new_indices)
-    if rewritten is expr:
-        return expr_str
-    return str(symbolic.symstr(rewritten, arrayexprs=frozenset(symbolic.arrays(rewritten))))
-
-
-def rewrite_expression(
-    expr: symbolic.SymbolicType,
-    name: str,
-    new_indices: Callable[[tuple[symbolic.SymbolicType, ...]], Sequence[symbolic.SymbolicType]],
-) -> symbolic.SymbolicType:
-    """:func:`rewrite_subscript_indices` on a parsed expression. Bottom-up, so an access nested in
-    another access' index is reindexed too."""
-    if not as_basic(expr).args:
-        return expr
-    args = tuple(rewrite_expression(a, name, new_indices) for a in as_basic(expr).args)
-    # the container is ``args[0]`` of a Subscript, never the function -- ``expr.func`` is ``Subscript``
-    if isinstance(expr, symbolic.Subscript) and str(args[0]) == name:
-        args = (args[0],) + tuple(new_indices(args[1:]))
-    if args == as_basic(expr).args:
-        return expr
-    return as_basic(expr).func(*args)

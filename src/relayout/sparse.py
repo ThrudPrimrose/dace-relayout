@@ -106,13 +106,7 @@ def counts_to_indptr(counts: Index) -> Index:
 
 
 def plan(csr: Csr, fmt: SparseFormat) -> SparsePlan:
-    """Build index buffers, scalars, and gather table for a CSR pattern in ``fmt``.
-
-    :param csr: Canonical CSR sparsity pattern.
-    :param fmt: Target sparse format.
-    :return: :class:`SparsePlan` describing structure and value gather table.
-    :raises ValueError: If ``fmt`` cannot represent ``csr.shape`` (e.g. non-tiling BSR block size).
-    """
+    """``csr`` in the format ``fmt``; a bsr block that does not tile the matrix is refused."""
     rows, cols = csr.shape
     entry = np.arange(csr.nnz, dtype=np.int64)
     row, col = csr.rows(), csr.indices
@@ -153,12 +147,7 @@ def plan(csr: Csr, fmt: SparseFormat) -> SparsePlan:
 
 
 def gather(scheme: SparsePlan, values: npt.NDArray[np.generic]) -> npt.NDArray[np.generic]:
-    """Gather CSR values into the value buffer of ``scheme`` (zero in padding slots).
-
-    :param scheme: Sparse conversion plan from :func:`plan`.
-    :param values: 1-D CSR nonzero values array.
-    :return: Value buffer laid out for ``scheme.format``.
-    """
+    """CSR ``values`` in the value buffer of ``scheme``, zero in the padding."""
     out = np.zeros(scheme.table.shape, dtype=values.dtype)
     used = scheme.table >= 0
     out[used] = values[scheme.table[used]]
@@ -166,13 +155,7 @@ def gather(scheme: SparsePlan, values: npt.NDArray[np.generic]) -> npt.NDArray[n
 
 
 def scatter(scheme: SparsePlan, stored: npt.NDArray[np.generic], nnz: int) -> npt.NDArray[np.generic]:
-    """Scatter values from a format's value buffer back to canonical CSR order.
-
-    :param scheme: Sparse conversion plan from :func:`plan`.
-    :param stored: Format value buffer.
-    :param nnz: Number of canonical CSR nonzeros.
-    :return: 1-D CSR values array.
-    """
+    """The ``nnz`` CSR values out of the value buffer ``stored`` of ``scheme``."""
     out = np.zeros(nnz, dtype=stored.dtype)
     used = scheme.table >= 0
     out[scheme.table[used]] = stored[used]
@@ -183,31 +166,43 @@ def coordinates(
     fmt: SparseFormat, buffers: Mapping[str, Index], shape: tuple[int, int], cells: int
 ) -> tuple[Index, Index, Index]:
     """``(row, col, slot)`` of every value slot ``fmt``'s ``buffers`` hold for a ``shape`` matrix whose value
-    buffer has ``cells`` slots: a slot outside the matrix (ell's -1, dia's overhang) is left out."""
+    buffer has ``cells`` slots: a slot outside the matrix (ell's -1, dia's overhang) is left out. A dia buffer may be
+    narrower or wider than the matrix, as scipy's; any other size the index buffers do not imply is refused."""
     rows, cols = shape
+
+    def check(slots: int) -> None:
+        if cells != slots:
+            raise ValueError(f"{fmt.name}: the value buffer has {cells} slots, its index buffers name {slots}")
+
     if fmt.name in ("csr", "csc"):
         outer = np.repeat(np.arange(rows if fmt.name == "csr" else cols, dtype=np.int64), np.diff(buffers["indptr"]))
         inner = np.asarray(buffers["indices"], dtype=np.int64)
+        check(inner.size)
         row, col = (outer, inner) if fmt.name == "csr" else (inner, outer)
         return row, col, np.arange(row.size, dtype=np.int64)
     if fmt.name == "coo":
         row = np.asarray(buffers["row"], dtype=np.int64)
+        check(row.size)
         return row, np.asarray(buffers["col"], dtype=np.int64), np.arange(row.size, dtype=np.int64)
     if fmt.name == "bsr":
         b = fmt.block
         block_row = np.repeat(np.arange(rows // b, dtype=np.int64), np.diff(buffers["indptr"]))
         block_col = np.asarray(buffers["indices"], dtype=np.int64)
+        check(block_col.size * b * b)
         k, i, j = np.indices((block_row.size, b, b), dtype=np.int64).reshape(3, -1)
         return block_row[k] * b + i, block_col[k] * b + j, np.arange(k.size, dtype=np.int64)
     if fmt.name == "dia":
         offsets = np.asarray(buffers["offsets"], dtype=np.int64)
-        d, col = np.indices((offsets.size, cols), dtype=np.int64).reshape(2, -1)
+        width = cells // max(offsets.size, 1)
+        check(offsets.size * width)
+        d, col = np.indices((offsets.size, width), dtype=np.int64).reshape(2, -1)
         row = col - offsets[d]
-        inside = (row >= 0) & (row < rows)
+        inside = (row >= 0) & (row < rows) & (col < cols)
         return row[inside], col[inside], np.arange(d.size, dtype=np.int64)[inside]
     indices = np.asarray(buffers["indices"], dtype=np.int64)  # ell
     row = np.repeat(np.arange(rows, dtype=np.int64), indices.shape[1] if indices.ndim == 2 else 0)
     flat = indices.reshape(-1)
+    check(flat.size)
     used = flat >= 0
     return row[used], flat[used], np.arange(flat.size, dtype=np.int64)[used]
 
@@ -215,17 +210,8 @@ def coordinates(
 def decode(
     fmt: SparseFormat, buffers: Mapping[str, Index], values: npt.NDArray[np.generic], shape: tuple[int, int]
 ) -> tuple[Csr, npt.NDArray[np.generic]]:
-    """Decode a sparse matrix in ``fmt`` into canonical CSR form.
-
-    Entries are sorted by row and column with duplicates summed; explicit padding zeros in blocked
-    or diagonal formats are preserved as entries.
-
-    :param fmt: Input sparse format.
-    :param buffers: Index buffers keyed by role name.
-    :param values: Value buffer.
-    :param shape: Matrix ``(rows, cols)`` shape.
-    :return: Tuple ``(csr, data)`` of canonical :class:`Csr` pattern and 1-D values array.
-    """
+    """The matrix as canonical CSR and its values: duplicates summed, stored zeros of a blocked or diagonal format
+    kept as entries."""
     flat = np.asarray(values).reshape(-1)
     row, col, slot = coordinates(fmt, buffers, shape, flat.size)
     order = np.lexsort((col, row))
@@ -233,7 +219,7 @@ def decode(
     first = np.ones(row.size, dtype=bool)
     first[1:] = (row[1:] != row[:-1]) | (col[1:] != col[:-1])
     starts = np.flatnonzero(first)
-    summed = np.add.reduceat(data, starts) if data.size else data
+    summed = np.add.reduceat(data, starts, dtype=data.dtype) if data.size else data
     indptr = counts_to_indptr(np.bincount(row[starts], minlength=shape[0]))
     return Csr(shape, indptr, col[starts]), summed
 
@@ -245,15 +231,7 @@ def convert(
     shape: tuple[int, int],
     wanted: SparseFormat,
 ) -> tuple[SparsePlan, npt.NDArray[np.generic], Csr]:
-    """Convert a sparse matrix from ``given`` to ``wanted`` via canonical CSR.
-
-    :param given: Source sparse format.
-    :param buffers: Source index buffers keyed by role name.
-    :param values: Source value buffer.
-    :param shape: Matrix ``(rows, cols)`` shape.
-    :param wanted: Target sparse format.
-    :return: Tuple ``(plan, stored_values, csr)``.
-    """
+    """The matrix from ``given`` to ``wanted``: the plan, the stored values and the canonical CSR between them."""
     csr, data = decode(given, buffers, values, shape)
     scheme = plan(csr, wanted)
     return scheme, gather(scheme, data), csr
@@ -289,20 +267,9 @@ def boundary(
     shape: tuple[str, str],
     written: bool = False,
 ) -> Callable[..., object]:
-    """Wrap ``program`` to convert sparse array ``name`` between ``given`` and ``wanted`` at call boundaries.
-
-    Converts ``<name>_<role>`` and ``<name>_data`` arguments from ``given`` to ``wanted`` (plus
-    format scalars) before invoking ``program``, and scatters back into ``<name>_data`` when
-    ``written`` is ``True``.
-
-    :param program: Callable (Python function or SDFG) accepting keyword arguments.
-    :param name: Base name of the sparse array argument group.
-    :param given: Sparse format supplied by callers.
-    :param wanted: Sparse format expected by ``program``.
-    :param shape: Names of the ``(rows, cols)`` keyword arguments.
-    :param written: If ``True``, write modified values back into the caller's ``<name>_data``.
-    :return: Wrapped callable accepting the matrix in ``given`` format.
-    """
+    """``program``, which takes sparse array ``name`` in ``wanted``, wrapped to take it in ``given``: the keyword
+    arguments ``<name>_<role>`` and ``<name>_data`` are converted, the scalars of ``wanted`` added, and when ``written``
+    the values stored back. ``shape`` names the ``(rows, cols)`` arguments."""
 
     def call(**arguments: object) -> object:
         roles = FORMATS[given.name]

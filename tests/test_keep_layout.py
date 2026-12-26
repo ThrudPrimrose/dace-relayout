@@ -226,3 +226,63 @@ def test_a_split_of_an_array_a_kept_node_takes_is_refused(operation: dict[str, o
     call.add_edge(node, "x", call.add_write("Z"), None, dace.Memlet("Z[0:4]"))
     with pytest.raises(LayoutError, match="keep_layout"):
         apply_requests(sdfg, parse_requests({"operations": [operation], "keep_layout": [body.name]}))
+
+
+def regrouping() -> dace.SDFG:
+    sdfg = dace.SDFG("regrouping")
+    for name in "AB":
+        sdfg.add_array(name, [4], dace.float64)
+    sdfg.add_array("W", [4, 2], dace.float64)
+    sdfg.add_transient("T", [4, 2], dace.float64)
+    sdfg.add_state()
+    return sdfg
+
+
+@pytest.mark.parametrize("name", ["Z", "T"])
+def test_a_resident_name_that_is_no_argument_is_refused(name: str) -> None:
+    """Reproducer (never remove): ``resident`` on a zipped or a program's own array was accepted and ignored."""
+    operations: list[dict[str, object]] = [{"action": "zip", "arrays": ["A", "B"], "into": "Z"}]
+    operations.append({"action": "permute", "array": name, "order": ["i1", "i0"]})
+    with pytest.raises(LayoutError, match=f"resident .*{name}"):
+        apply_requests(regrouping(), parse_requests({"operations": operations, "resident": [name]}))
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        {"action": "zip", "arrays": ["A", "B"], "into": "Z"},
+        {"action": "unzip", "array": "W", "into": ["W0", "W1"], "dim": 1},
+    ],
+)
+def test_regrouped_arguments_without_conversion_are_refused(operation: dict[str, object]) -> None:
+    """Reproducer (never remove): ``convert=False`` was ignored, and the program still took the original arguments."""
+    with pytest.raises(LayoutError, match="convert=False"):
+        apply_requests(regrouping(), parse_requests({"operations": [operation]}), convert=False)
+
+
+def test_the_program_s_own_array_regroups_without_conversion() -> None:
+    sdfg = regrouping()
+    split = {"action": "unzip", "array": "T", "into": ["T0", "T1"], "dim": 1}
+    apply_requests(sdfg, parse_requests({"operations": [split]}), convert=False)
+    assert {"T0", "T1"} <= set(sdfg.arrays) and "T" not in sdfg.arrays
+
+
+def test_a_cast_that_reaches_a_kept_node_inside_another_nested_sdfg_is_refused() -> None:
+    """Reproducer (never remove): the kept nested SDFG was retyped without a word."""
+    kept = dace.SDFG("deep_body")
+    kept.add_array("x", [4], dace.float64)
+    kept.add_state().add_mapped_tasklet(
+        "twice", {"i": "0:4"}, {"a": dace.Memlet("x[i]")}, "b = a * 2", {"b": dace.Memlet("x[i]")}, external_edges=True
+    )
+    middle, sdfg = dace.SDFG("deep_middle"), dace.SDFG("deep_outer")
+    for around, name, body, inner_name in ((middle, "y", kept, "x"), (sdfg, "A", middle, "y")):
+        around.add_array(name, [4], dace.float64)
+        state = around.add_state()
+        node = state.add_nested_sdfg(body, {inner_name}, {inner_name})
+        state.add_edge(state.add_read(name), None, node, inner_name, dace.Memlet(f"{name}[0:4]"))
+        state.add_edge(node, inner_name, state.add_write(name), None, dace.Memlet(f"{name}[0:4]"))
+    before = sdfg.to_json()
+    request = parse_requests({"operations": [CAST_A], "keep_layout": ["deep_body"]})
+    with pytest.raises(LayoutError, match="deep_body.*inside another nested SDFG"):
+        apply_requests(sdfg, request, cast=fp32_cast)
+    assert sdfg.to_json() == before

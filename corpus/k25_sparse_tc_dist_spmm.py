@@ -13,9 +13,7 @@ elementwise; the 2D dense ``X(N, K)`` Fortran column-major mirrors numpy
 ``X[K, N]`` transposed when preserving contiguity. Logical ``(i, j)``
 indices are identical.
 
-Numpy-only isolate: no SDFG; the CSR-to-BCSR block-format and row-permute
-decision is exposed through the helper functions (the oracle pins the dense
-mathematics).
+Numpy-only isolate: no SDFG; the oracle pins the dense mathematics.
 """
 
 import numpy
@@ -31,19 +29,6 @@ def oracle(
         for p in range(int(row_ptr[i]), int(row_ptr[i + 1])):
             C[i] += values[p] * X[int(col_idx[p])]
     return {"C": C}
-
-
-def to_bcsr_blocks(row_ptr: numpy.ndarray, col_idx: numpy.ndarray, bh: int = 16, bw: int = 8) -> dict[str, int]:
-    """Count dense bh x bw blocks covering the pattern (fill metric)."""
-    rows = row_ptr.shape[0] - 1
-    blocks = 0
-    for i in range(0, rows, bh):
-        cols = set()
-        for r in range(i, min(i + bh, rows)):
-            for p in range(int(row_ptr[r]), int(row_ptr[r + 1])):
-                cols.add(int(col_idx[p]) // bw)
-        blocks += len(cols)
-    return {"blocks": blocks}
 
 
 def make_inputs(rows: int, cols: int, density: float, feat: int, seed: int = 0) -> dict[str, numpy.ndarray]:

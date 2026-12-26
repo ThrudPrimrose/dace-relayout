@@ -8,7 +8,7 @@ the entry and out at the exit (numpy casts on each assignment), unless the calle
 """
 
 import ast
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 
 from relayout.layout import IndexMap
 from relayout.ops import Precision
@@ -19,12 +19,14 @@ from relayout.passes.py.common import (
     arguments,
     definition,
     ensure_numpy,
+    keep_sizes,
     kernel,
     parse,
     refuse_view,
     statement,
     tuple_text,
 )
+from relayout.passes.py.exchange_types import keep_exchange_types
 from relayout.passes.py.placement import Laid
 from relayout.passes.py.rewrite_accesses import move_array
 
@@ -59,10 +61,12 @@ def cast_array(
     arrays: Mapping[str, Array],
     function: str | None = None,
     convert: bool = True,
+    alike: Collection[str] = (),
 ) -> str:
     """Array ``name`` of ``tree``'s function (shape and element type in ``arrays``) in the element type of
     ``precision``; returns the name the function now works on. An argument with ``convert`` False arrives cast
-    from the caller and stays as it is."""
+    from the caller and stays as it is. ``alike`` names the other arrays that take the same cast: an MPI exchange among
+    them moves the cast type (:func:`~relayout.passes.py.exchange_types.keep_exchange_types`)."""
     spec = arrays.get(name)
     target = None if spec is None else cast_element(spec.element, precision)
     if target is None or spec is None:
@@ -70,9 +74,10 @@ def cast_array(
     if spec.element == target:
         return name
     func = kernel(tree, function)
+    ensure_numpy(tree)
+    keep_exchange_types(func, name, spec, alike)
     if not convert and name in arguments(func):
         return name
-    ensure_numpy(tree)
     dtype = f"np.{target}"
     if name not in arguments(func):
         body, index = definition(func, name)
@@ -89,9 +94,10 @@ def cast_array(
             stmt.value = parse(f"({ast.unparse(stmt.value)}).astype({dtype})")
         return name
     cast = f"{name}_{target}"
+    shape = keep_sizes(func, name, spec.shape)
 
     def allocate(_: str) -> list[ast.stmt]:
-        return [statement(f"{cast} = np.empty({tuple_text(spec.shape)}, dtype={dtype})")]
+        return [statement(f"{cast} = np.empty({tuple_text(shape)}, dtype={dtype})")]
 
-    move_array(func, name, cast, Laid(IndexMap.identity(spec.shape)), spec.shape, allocate)
+    move_array(func, name, cast, Laid(IndexMap.identity(shape)), shape, allocate)
     return cast

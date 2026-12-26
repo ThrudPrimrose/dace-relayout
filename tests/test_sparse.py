@@ -16,6 +16,7 @@ import pytest
 from relayout.convert import Gather, compile_host, host_source
 import dace
 from relayout.sparse import Csr, SparseFormat, SparsePlan, boundary, convert, gather, plan, scatter
+from relayout.sparse import decode as decode_csr
 
 LABELS = ("csr", "csc", "coo", "bsr:2", "bsr:3", "dia", "ell")
 
@@ -161,6 +162,34 @@ def test_a_program_written_for_one_format_is_called_with_another() -> None:
     want = np.append(2.0 * values[order], 0.0)
     want[0] = 2.0 * (values[order][0] + 1.0)
     np.testing.assert_allclose(data, want)
+
+
+@pytest.mark.parametrize("width", [2, 3, 4])
+def test_a_dia_buffer_of_any_width_is_read_with_its_own_stride(width: int) -> None:
+    """Reproducer (never remove): scipy's dia data may be narrower or wider than the matrix; it was read as if it were
+    exactly as wide, so a wider one gave other values and a narrower one an IndexError."""
+    data = np.array([[1.0, 2.0, 3.0, 99.0], [4.0, 5.0, 6.0, 98.0]])[:, :width]
+    want = np.array([[1.0, 5.0, 0.0], [0.0, 2.0, 6.0], [0.0, 0.0, 3.0]])
+    want[:, width:] = 0.0
+    csr, values = decode_csr(SparseFormat.parse("dia"), {"offsets": np.array([0, 1])}, data, (3, 3))
+    dense = np.zeros((3, 3))
+    dense[csr.rows(), csr.indices] = values
+    np.testing.assert_array_equal(dense, want)
+
+
+def test_a_value_buffer_of_another_size_than_its_indices_is_refused() -> None:
+    """Reproducer (never remove): surplus values were dropped without a word."""
+    with pytest.raises(ValueError, match="3 slots"):
+        decode_csr(SparseFormat.parse("coo"), {"row": np.array([0]), "col": np.array([0])}, np.ones(3), (1, 1))
+
+
+@pytest.mark.parametrize("dtype", [np.int32, np.int8, np.bool_, np.float32])
+def test_decoding_keeps_the_element_type(dtype: type) -> None:
+    """Reproducer (never remove): the sum of duplicates widened int32 values to int64."""
+    buffers = {"row": np.array([0, 0, 1]), "col": np.array([1, 1, 0])}
+    _, values = decode_csr(SparseFormat.parse("coo"), buffers, np.ones(3, dtype), (2, 2))
+    assert values.dtype == dtype
+    np.testing.assert_array_equal(values, np.array([1 if dtype is np.bool_ else 2, 1], dtype))
 
 
 if __name__ == "__main__":

@@ -5,7 +5,7 @@
 The runtime uses explicit per-entity nonblocking messages, real owned-plus-halo fields, and three
 cell-connectivity families. Physical candidates are existing relayout ``IndexMap`` objects; no separate
 layout algebra is introduced. It is a synthetic numerical control, not a model of ICON performance or
-coverage. See ``docs/corpus.rst`` for source-to-pattern mapping and claim limits.
+coverage.
 
 Run, for example:
 

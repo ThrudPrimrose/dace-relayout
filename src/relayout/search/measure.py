@@ -18,6 +18,7 @@ from dataclasses import dataclass
 import dace
 import numpy
 from dace import nodes
+from dace.codegen.instrumentation.report import DurationEvent
 
 from relayout.passes.sdfg.common import CONVERSION
 from relayout.ops import Location
@@ -105,18 +106,8 @@ def on_gpu(state: dace.SDFGState) -> bool:
 
 
 def compute_timer(sdfg: dace.SDFG, run: Run, reps: int, warmup: int) -> Timing:
-    """Time compute states of ``sdfg`` using DaCe timers or GPU events, excluding conversions.
-
-    Instruments compute states on ``sdfg`` in place and verifies each timed run writes a fresh
-    instrumentation report.
-
-    :param sdfg: Target SDFG to instrument and time.
-    :param run: Callable executing ``sdfg``.
-    :param reps: Number of timed repetitions.
-    :param warmup: Number of untimed warmup executions.
-    :return: :class:`Timing` samples in seconds.
-    :raises RuntimeError: If no fresh report is produced or no compute states exist.
-    """
+    """The time of the states that compute, over all their runs, by DaCe timers or GPU events set on ``sdfg`` in place. Raises when a run
+    writes no fresh report."""
     for state in sdfg.states():
         if not is_conversion(state) and any(isinstance(n, nodes.CodeNode) for n in state.nodes()):
             state.instrument = dace.InstrumentationType.GPU_Events if on_gpu(state) else dace.InstrumentationType.Timer
@@ -130,16 +121,15 @@ def compute_timer(sdfg: dace.SDFG, run: Run, reps: int, warmup: int) -> Timing:
         report = sdfg.get_latest_report()
         if path is None or path == previous or report is None:
             raise RuntimeError(f"compute_timer: run {rep} of {sdfg.name!r} wrote no fresh instrumentation report")
+        # dace times each copy inside a timed state too, on every thread: only the state's own timer counts
         durations = [
-            sum(values) / len(values)
-            for by_state in report.durations.values()
-            for by_node in by_state.values()
-            for values in by_node.values()
-            if values
+            event.duration
+            for event in report.events
+            if isinstance(event, DurationEvent) and (event.category == "GPU" or event.uuid[2] == -1)
         ]
         if not durations:
             raise RuntimeError(f"compute_timer: {sdfg.name!r} has no state that computes")
-        samples.append(sum(durations) * 1e-3)
+        samples.append(sum(durations) * 1e-6)
     return Timing(tuple(samples))
 
 
@@ -148,6 +138,11 @@ def one_stream() -> Iterator[None]:
     """dace emits one GPU stream, so events around a call see all its kernels; compile inside."""
     with dace.config.set_temporary("compiler", "cuda", "max_concurrent_streams", value=-1):
         yield
+
+
+def agrees(out: numpy.ndarray, reference: numpy.ndarray) -> bool:
+    """Whether a candidate computed ``reference``: up to rounding, or exactly where nothing rounds."""
+    return numpy.allclose(out, reference) if reference.dtype.kind in "fc" else numpy.array_equal(out, reference)
 
 
 @dataclass(frozen=True, slots=True)
@@ -167,17 +162,8 @@ def sweep(
     warmup: int = 2,
     location: Location = Location.HOST,
 ) -> list[SweepResult]:
-    """Build, validate against ``reference``, and time each layout candidate.
-
-    :param candidates: Ordered list of candidates to evaluate.
-    :param run: Callable executing a built SDFG and returning output arrays.
-    :param reference: Reference output mapping for ``numpy.allclose`` validation.
-    :param timer: Timing backend (defaults to :func:`compute_timer`).
-    :param reps: Timed repetitions per valid candidate.
-    :param warmup: Warmup runs per valid candidate.
-    :param location: Execution target (host or device).
-    :return: Results sorted with valid candidates first, then by ascending median time.
-    """
+    """Each candidate built, run and compared with ``reference``, the correct ones timed: correct before wrong, then
+    by median time."""
     results = []
     checked: list[tuple[SweepResult, dace.SDFG]] = []
     with one_stream() if location is Location.DEVICE else contextlib.nullcontext():
@@ -190,7 +176,7 @@ def sweep(
             except Exception as error:  # noqa: BLE001  # any build or run failure disqualifies the candidate alone
                 result.error = f"{type(error).__name__}: {error}"
                 continue
-            result.correct = all(k in out and numpy.allclose(out[k], v) for k, v in reference.items())
+            result.correct = all(k in out and agrees(out[k], v) for k, v in reference.items())
             if result.correct:
                 checked.append((result, sdfg))
         for result, sdfg in checked:
@@ -203,12 +189,7 @@ def sweep(
 
 
 def best(results: list[SweepResult], noise: float = CONTENDED) -> SweepResult | None:
-    """Select the fastest valid candidate, preferring the earliest enumerated within ``noise``.
-
-    :param results: Sweep results from :func:`sweep`.
-    :param noise: Relative tolerance band around the fastest median time.
-    :return: Winning :class:`SweepResult`, or ``None`` if no candidate passed validation.
-    """
+    """The first enumerated of the correct candidates within ``noise`` of the fastest, None when none is correct."""
     timed = [r for r in results if r.correct and r.seconds is not None and r.seconds > 0]
     if not timed:
         return min((r for r in results if r.correct), key=lambda r: r.order, default=None)
@@ -245,21 +226,8 @@ def evaluate_nest(
     name: str | None = None,
     location: Location = Location.HOST,
 ) -> NestEvaluation:
-    """Extract a kernel nest and sweep candidate layouts one array at a time.
-
-    :param kernel: Target kernel to extract and benchmark.
-    :param layouts: Candidate layouts per array.
-    :param symbols: Concrete values for SDFG shape symbols.
-    :param provided: Optional pre-populated input arrays.
-    :param timer: Timing backend (defaults to :func:`compute_timer`).
-    :param reps: Timed repetitions per candidate.
-    :param warmup: Warmup runs per candidate.
-    :param seed: RNG seed for synthetic inputs.
-    :param name: Optional base name for generated SDFGs.
-    :param location: Execution target (host or device).
-    :return: :class:`NestEvaluation` holding the extracted nest and ranked sweep results.
-    :raises ValueError: If the extracted nest writes no outputs to validate against.
-    """
+    """``kernel`` cut out and swept over ``layouts``, one array at a time, against its own result in the identity
+    layout. Arguments missing from ``provided`` are drawn from ``seed``."""
     nest = extract_nest(kernel, name or f"{kernel.state.sdfg.name}_k{kernel.index}")
     outputs = sorted(written_arrays(nest))
     if not outputs:

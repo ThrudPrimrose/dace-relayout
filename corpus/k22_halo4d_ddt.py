@@ -52,11 +52,6 @@ def oracle(psi: numpy.ndarray) -> dict[str, numpy.ndarray]:
     return {"out": out}
 
 
-def pack_x_faces(psi: numpy.ndarray) -> dict[str, numpy.ndarray]:
-    """Non-contiguous x-face halo buffers (the RDMA-hostile layout)."""
-    return {"face_lo": psi[0].copy(), "face_hi": psi[-1].copy()}
-
-
 def make_inputs(nx: int, ny: int, nz: int, nt: int, seed: int = 0) -> dict[str, numpy.ndarray]:
     rng = numpy.random.default_rng(seed)
     psi = (rng.random((nx, ny, nz, nt)) + 1j * rng.random((nx, ny, nz, nt))).astype(numpy.complex128)

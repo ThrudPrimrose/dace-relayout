@@ -342,3 +342,29 @@ if __name__ == "__main__":
             test_the_device_kernels_match_the_host(pathlib.Path(tmp))
         except pytest.skip.Exception as skipped:
             print(f"skipped: {skipped}")
+
+
+@pytest.mark.parametrize("target", ["host", "device"])
+def test_a_shape_symbol_named_like_a_loop_variable_is_not_shadowed(target: str, tmp_path: pathlib.Path) -> None:
+    """Reproducer (never remove): the kernels named their own variables ``t``, ``t1``, ``p0``, ``total`` and ``zero``,
+    so a size of that name was shadowed and the wrong cells were converted. The device kernel runs on the host as a
+    grid of one thread."""
+    emulation = (
+        "#define __global__\n#define __restrict__\nstruct Dim { int x; };\n"
+        "static const Dim blockIdx = {0}, blockDim = {1}, threadIdx = {0}, gridDim = {1};\n"
+    )
+    logical = np.random.default_rng(12).random((3, 4))
+    for rows, cols in (("t", "m"), ("t1", "p0"), ("p0", "p1"), ("total", "zero")):
+        layout = run([Permute("A", ("i1", "i0"))], [ArraySpec("A", 2)], (), "ops").layout("A", [rows, cols])
+        conversion = Conversion(f"{rows}_{cols}", layout, "float64", "float64")
+        if target == "host":
+            source, compiler, flags = host_source([conversion]), os.environ.get("CC", "cc"), ["-O0"]
+        else:
+            source, compiler, flags = emulation + device_source([conversion]), os.environ.get("CXX", "c++"), ["-xc++"]
+        lib = ctypes.CDLL(str(compile_host(source, tmp_path / f"{rows}.so", compiler, flags)))
+        stored, back = np.zeros((4, 3)), np.zeros((3, 4))
+        call(lib, f"relayout_in_{rows}_{cols}", conversion, logical, stored, **{rows: 3, cols: 4})
+        np.testing.assert_array_equal(stored, logical.T)
+        call(lib, f"relayout_out_{rows}_{cols}", conversion, stored, back, **{rows: 3, cols: 4})
+        np.testing.assert_array_equal(back, logical)
+        np.testing.assert_array_equal(to_layout(logical, layout, {rows: 3, cols: 4}), logical.T)

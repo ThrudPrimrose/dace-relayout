@@ -4,7 +4,7 @@
 computes what it computed before; the counterpart of tests/test_sdfg_relayout_array.py."""
 
 import ast
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import numpy as np
@@ -287,6 +287,81 @@ def test_a_complex_array_casts_both_parts() -> None:
     want = 2.0 * z
     function.function(z, N=4)
     np.testing.assert_allclose(z, want, rtol=1e-6)
+
+
+def masked(A: np.ndarray, B: np.ndarray, c: Any, N: int, M: int) -> None:  # noqa: N803
+    B[c, 1] = A[c, 1] + 5.0
+    B[0, 0] = A[np.newaxis, 1].sum() + A[c, 2].sum()
+
+
+@pytest.mark.parametrize("index", [[True, False, True, False], [3, 0], [-1, 0]], ids=["mask", "integers", "negative"])
+@pytest.mark.parametrize("ops", [[Pad("A", "i0", "3")], [Pad("A", "i0", "3"), Permute("A", ("i1", "i0"))]])
+def test_a_mask_and_an_index_array_select_the_same_cells(ops: list[Operation], index: list[int]) -> None:
+    """Reproducer (never remove): a boolean mask went through ``%`` as the indices 0 and 1, and ``A[np.newaxis, 1]``
+    of a permuted array read a column for the row."""
+
+    def transform(tree: ast.Module) -> None:
+        relayout_array(tree, "A", layout(ops))
+        relayout_array(tree, "B", layout([Block("A", "i0", "3", ("o", "f"))]))
+
+    check_as_original(masked, transform, np.array(index))
+
+
+def never_written(A: np.ndarray, B: np.ndarray, c: Any, N: int, M: int) -> None:  # noqa: N803
+    for _ in range(c):
+        for i in range(N):
+            for j in range(M):
+                B[i, j] = A[i, j]
+
+
+def shrunk(A: np.ndarray, B: np.ndarray, c: Any, N: int, M: int) -> None:  # noqa: N803
+    M -= c
+    tmp = np.ones((N, M))
+    M -= c
+    for i in range(N):
+        for j in range(M):
+            B[i, j + c] = A[i, j + c] + tmp[-i, -1]
+
+
+def shadowing(A: np.ndarray, B: np.ndarray, c: Any, N: int, M: int) -> None:  # noqa: N803
+    corner = lambda A, at=A[1, 0]: A[0] + at  # noqa: E731
+    A[0, 0] = corner([B[0, 1]])  # type: ignore[no-untyped-call]
+
+
+@pytest.mark.parametrize("case", ["permute", "block_ragged", "pad"])
+@pytest.mark.parametrize(("function", "c"), [(never_written, 0), (never_written, 2), (shrunk, 1), (shadowing, 0)])
+def test_the_caller_gets_the_original_arrays_back(function: Any, c: int, case: str) -> None:
+    """Reproducer (never remove): an outer loop with no iterations counted as a full write, a size name the function
+    assigns shortened the conversion out, and the parameter of a lambda was read as the laid-out array."""
+
+    def transform(tree: ast.Module) -> None:
+        for name in ("A", "B", *(["tmp"] if function is shrunk else [])):
+            relayout_array(tree, name, layout(LAYOUT_CASES[case]))
+
+    check_as_original(function, transform, c)
+
+
+def check_as_original(function: Any, transform: Callable[[ast.Module], None], c: Any) -> None:
+    laid_function = rewritten(function, transform).function
+    results = []
+    for run_it in (function, laid_function):
+        a, b = np.arange(1.0, 25.0).reshape(4, 6), np.arange(101.0, 125.0).reshape(4, 6)
+        run_it(a, b, c, 4, 6)
+        results.append((a, b))
+    np.testing.assert_array_equal(results[1], results[0])
+
+
+def backward(A: np.ndarray, B: np.ndarray, c: Any, N: int, M: int) -> None:  # noqa: N803
+    for i in range(N - 2, -1, -1):
+        A[i, 0] = A[i + 1, 0] + B[i, 0]
+
+
+def test_a_loop_that_counts_down_to_zero_indexes_without_a_wrap() -> None:
+    def transform(tree: ast.Module) -> None:
+        relayout_array(tree, "A", layout([Block("A", "i0", "3", ("o", "f"))]))
+
+    assert "np.arange" not in rewritten(backward, transform).source
+    check_as_original(backward, transform, None)
 
 
 if __name__ == "__main__":

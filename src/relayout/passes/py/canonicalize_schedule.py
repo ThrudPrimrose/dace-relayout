@@ -18,52 +18,27 @@ import copy
 import math
 from collections.abc import Sequence
 
-from relayout.passes.py.common import breaks, kernel, leaks, named_subscripts, names_in, parse
-from relayout.passes.py.rewrite_accesses import scalar_indices
+from relayout.passes.py.common import (
+    arguments,
+    breaks,
+    kernel,
+    leaks,
+    named_subscripts,
+    names_in,
+    parse,
+    range_args,
+    scalar_indices,
+)
+from relayout.passes.py.untile_blocked_loops import Flatten, linear
 
 __all__ = ["canonicalize_schedule"]
-
-#: A linear form: name -> integer coefficient, the constant under "".
-type Linear = dict[str, int]
-
-
-def linear(node: ast.AST) -> Linear | None:
-    """``node`` as a linear form over names with integer coefficients, else None."""
-    if isinstance(node, ast.Constant) and isinstance(node.value, int) and not isinstance(node.value, bool):
-        return {"": node.value}
-    if isinstance(node, ast.Name):
-        return {node.id: 1}
-    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
-        inner = linear(node.operand)
-        return None if inner is None else {k: -v for k, v in inner.items()}
-    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub)):
-        left, right = linear(node.left), linear(node.right)
-        if left is None or right is None:
-            return None
-        sign = 1 if isinstance(node.op, ast.Add) else -1
-        out = dict(left)
-        for k, v in right.items():
-            out[k] = out.get(k, 0) + sign * v
-        return {k: v for k, v in out.items() if v != 0}
-    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult):
-        left, right = linear(node.left), linear(node.right)
-        if left is None or right is None:
-            return None
-        for scale, form in ((left, right), (right, left)):
-            if set(scale) <= {""}:
-                factor = scale.get("", 0)
-                return {k: v * factor for k, v in form.items() if v * factor != 0}
-    return None
 
 
 def range_bounds(loop: ast.For) -> tuple[ast.expr, ast.expr] | None:
     """``(start, stop)`` of a unit-step ``for <name> in range(...)`` without ``else``, else None."""
-    call = loop.iter
-    if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "range"):
+    args = range_args(loop.iter)
+    if args is None or loop.orelse or not isinstance(loop.target, ast.Name):
         return None
-    if call.keywords or loop.orelse or not isinstance(loop.target, ast.Name):
-        return None
-    args = list(call.args)
     if len(args) == 1:
         return ast.Constant(0), args[0]
     if len(args) == 2 or (len(args) == 3 and ast.unparse(args[2]) == "1"):
@@ -127,15 +102,15 @@ def simplify_tiles(func: ast.FunctionDef) -> None:
             loop.body = [Blocks(outer, loop.target.id, width).visit(s) for s in loop.body]
 
 
-def block_widths(loop: ast.For, enclosing: set[str]) -> int | None:
+def block_widths(loop: ast.For, taken: set[str]) -> int | None:
     """The one constant ``b`` the body of ``loop`` (from 0 by 1) reads its variable through as ``p // b`` or
     ``p % b``, when ``p_o`` is free, else None. A body that breaks (the break would leave one tile only) or that
-    rebinds a name of the bound (the tile reads the bound once per block) is not tiled."""
+    rebinds its variable or a name of the bound (the tile reads the bound once per block) is not tiled."""
     bounds = range_bounds(loop)
     if bounds is None or ast.unparse(bounds[0]) != "0" or not isinstance(loop.target, ast.Name):
         return None
     stored = {n.id for s in loop.body for n in ast.walk(s) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
-    if breaks(loop.body) or names_in(bounds[1]) & stored:
+    if breaks(loop.body) or ({loop.target.id} | names_in(bounds[1])) & stored:
         return None
     p = loop.target.id
     widths = {
@@ -147,7 +122,7 @@ def block_widths(loop: ast.For, enclosing: set[str]) -> int | None:
         and isinstance(node.left, ast.Name)
         and node.left.id == p
     }
-    if len(widths) != 1 or None in widths or f"{p}_o" in enclosing:
+    if len(widths) != 1 or None in widths or f"{p}_o" in taken:
         return None
     return widths.pop()
 
@@ -168,12 +143,12 @@ def tile_by_block(loop: ast.For, width: int) -> None:
     assert bounds is not None and isinstance(loop.target, ast.Name)
     p, hi = loop.target.id, ast.unparse(bounds[1])
     block = f"{p}_o"
-    tile = ast.parse(f"for {p} in range(min({width}, {hi} - {width} * {block})):\n    pass").body[0]
+    tile = ast.parse(f"for {p} in range(min({width}, ({hi}) - {width} * {block})):\n    pass").body[0]
     assert isinstance(tile, ast.For)
     tile.body = [Replace(p, f"({width} * {block} + {p})").visit(s) for s in loop.body]
     tile.body = [Blocks(block, p, width).visit(s) for s in tile.body]
     loop.target = ast.Name(block, ast.Store())
-    loop.iter = parse(f"range(({hi} + {width} - 1) // {width})")
+    loop.iter = parse(f"range((({hi}) + {width} - 1) // {width})")
     loop.body = [tile]
 
 
@@ -198,17 +173,11 @@ def untile(func: ast.FunctionDef) -> int:
             continue  # a break leaves one tile (in the merged loop, all); a variable read after keeps another value
 
         flat = "__relayout_flat"
-
-        class Flatten(ast.NodeTransformer):
-            def visit_BinOp(self, node: ast.BinOp) -> ast.AST:
-                if linear(node) == {o: width, p: 1}:
-                    return ast.Name(flat, ast.Load())
-                return self.generic_visit(node)
-
+        flatten = Flatten({o: width, p: 1}, flat)
         # the block index and offset of the tile read through ``//`` and ``%`` first: an access of a blocked
         # array keeps the tile variables, which is no unblocked access
         blocks = Blocks(o, p, width)
-        simplified = [Flatten().visit(blocks.visit(copy.deepcopy(s))) for s in inner.body]
+        simplified = [flatten.visit(blocks.visit(copy.deepcopy(s))) for s in inner.body]
         body = [Replace(flat, p).visit(copy.deepcopy(s)) for s in simplified]
         left = set().union(*(names_in(s) for s in simplified))
         if {o, p} & left:  # a use of either variable outside the tiled sum is no unblocked access
@@ -365,13 +334,14 @@ def canonicalize_schedule(tree: ast.Module, function: str | None = None) -> int:
     while untile(func):
         pass
     simplify_tiles(func)
+    taken = names_in(func) | set(arguments(func))  # before the first tile: the next loop over j may be tiled too
     tiled = 0
     while True:
         target = next(
             (
                 (loop, width)
                 for loop, enclosing in loops_with_enclosing(func)
-                if (width := block_widths(loop, enclosing)) and not leaks(func, loop, names_in(loop.target))
+                if (width := block_widths(loop, enclosing | taken)) and not leaks(func, loop, names_in(loop.target))
             ),
             None,
         )

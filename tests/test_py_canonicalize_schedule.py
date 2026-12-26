@@ -6,8 +6,10 @@ is merged back, and an independent loop nest is ordered by stride; every result 
 computed."""
 
 import ast
+from typing import Any
 
 import numpy as np
+import pytest
 
 from relayout.layout import IndexMap
 from relayout.ops import ArraySpec, Block, Operation, Permute, run
@@ -219,6 +221,31 @@ def test_a_loop_whose_variable_is_read_after_it_is_not_tiled() -> None:
     b = np.zeros(2)
     function.function(a, b, N=7)
     np.testing.assert_allclose(b, [6.0, 3.0])
+
+
+def first_half(A: np.ndarray, out: np.ndarray, N: int) -> None:  # noqa: N803
+    for j in range(N >> 1):
+        out[0] += A[j // 4, j % 4]
+
+
+def beside_its_block_name(A: np.ndarray, out: np.ndarray, N: int, j_o: int = 100) -> None:  # noqa: N803
+    for j in range(N):
+        out[0] += A[j // 4, j % 4] + j_o
+
+
+def reusing_its_variable(A: np.ndarray, out: np.ndarray, N: int) -> None:  # noqa: N803
+    for j in range(N):
+        out[0] += A[j // 4, j % 4] * sum(j for j in range(3))
+
+
+@pytest.mark.parametrize("function", [first_half, reusing_its_variable, beside_its_block_name])
+def test_a_tiled_loop_runs_the_iterations_of_the_original(function: Any) -> None:
+    """Reproducer (never remove): ``N >> 1`` was pasted without parentheses, which left no block to run, and the
+    variable of a comprehension was read as the tiled loop's, and a parameter ``j_o`` was overwritten."""
+    a, want, out = np.arange(16.0).reshape(4, 4), np.zeros(1), np.zeros(1)
+    function(a, want, 16)
+    rewritten(function, canonicalize_schedule).function(a, out, 16)
+    np.testing.assert_array_equal(out, want)
 
 
 if __name__ == "__main__":

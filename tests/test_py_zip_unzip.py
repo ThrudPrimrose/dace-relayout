@@ -256,6 +256,35 @@ def test_a_cast_before_an_unzip_makes_parts_of_the_cast_type() -> None:
     np.testing.assert_allclose(out, q32[0] + 2 * q32[1] + 3 * q32[2], rtol=1e-6)
 
 
+def species_shrunk(q: np.ndarray, N: int) -> None:  # noqa: N803
+    first = lambda q: q[0, 1]  # noqa: E731
+    N = N - 1  # noqa: N806
+    for i in range(N):
+        q[1, i + 1] = first(np.ones((2, 2)))  # type: ignore[no-untyped-call]
+
+
+def test_an_unzipped_array_keeps_its_size_and_a_lambda_its_parameter() -> None:
+    """Reproducer (never remove): the parts were copied back over the size the function had reassigned."""
+    function = rewritten(species_shrunk, lambda tree: unzip_array(tree, "q", ["a", "b", "c"], 0, SPECIES))
+    q = np.arange(1.0, 16.0).reshape(NCLV, 5)
+    want = q.copy()
+    species_shrunk(want, 5)
+    function.function(q, 5)
+    np.testing.assert_array_equal(q, want)
+
+
+def species_new_axis(q: np.ndarray, N: int) -> None:  # noqa: N803
+    q[np.newaxis, 1] = 0.0
+
+
+def test_an_unzip_refuses_a_new_axis_before_its_dimension() -> None:
+    """Reproducer (never remove): the new axis was counted as the array's first dimension."""
+    with pytest.raises(LayoutError, match="unzipped along dimension 1"):
+        rewritten(
+            species_new_axis, lambda tree: unzip_array(tree, "q", ["a", "b"], 1, {"q": Array(("N", "2"), "float64")})
+        )
+
+
 if __name__ == "__main__":
     test_zipped_fields_are_one_array_in_either_order()
     test_arrays_of_different_element_types_zip_into_a_struct()

@@ -16,14 +16,15 @@ from relayout.passes.py.common import (
     LayoutError,
     allocation,
     arguments,
+    assignments_to,
     definition,
     kernel,
     named_subscripts,
-    set_allocation_shape,
     parse,
+    scalar_indices,
+    set_allocation_shape,
     where,
 )
-from relayout.passes.py.rewrite_accesses import scalar_indices
 
 __all__ = ["BlockedArrays", "unblock_dimensions", "unblock_is_safe"]
 
@@ -87,6 +88,8 @@ def unblock_is_safe(func: ast.FunctionDef, blocked: BlockedArrays) -> bool:
         expected = blocked_rank(masks)
         local = name not in arguments(func)
         definition_target = None
+        if not local and len(list(assignments_to(func, name))) != 1:
+            return False  # a nested function has a parameter of the name
         if local:
             try:
                 body, index = definition(func, name)

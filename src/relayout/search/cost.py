@@ -5,17 +5,14 @@
 A nest moves ``B`` bytes in ``M`` messages (cache lines, GPU 128 B lines): its time is
 ``max(B * G, M * L / C) + o * M`` (:func:`nest_memory_time`), bandwidth-bound or latency-bound by the
 ``C`` requests it keeps in flight. A layout changes ``B`` and ``M`` only: :func:`count_nest` counts the
-new blocks each array's accesses touch per iteration from the index expressions and the laid-out
-strides. A message is a request (``line_bytes``), a transfer is a sector (``sector_bytes``, smaller on a
-GPU), and a written block moves twice (fetched, written back).
+blocks each array's accesses touch (:mod:`relayout.search.traffic`). A message is a request
+(``line_bytes``), a transfer is a sector (``sector_bytes``, smaller on a GPU), and a written block moves
+twice (fetched, written back).
 
 The parameters come from a microbenchmark: :func:`fit_message_size` fits ``T(n) = alpha + beta * n``
 over message sizes and :func:`validate` cross-checks the fit against the measured parameters.
 """
 
-from __future__ import annotations  # symbolic.Facts is extended-only: keep annotations unevaluated on main
-
-import copy
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -23,18 +20,15 @@ from dataclasses import dataclass
 import dace
 import numpy
 import sympy
-from dace import data, nodes, subsets, symbolic
+from dace import data, nodes
 from dace.sdfg.state import SDFGState
 
-from relayout.flavour import extended_only
-from relayout.passes.sdfg.common import SymbolicLike, as_expr
-from relayout.search.program import symbol_values
+from relayout.passes.sdfg.common import as_expr
+from relayout.search.traffic import Frame, Traffic, Uncountable
 
 __all__ = [
-    "ArrayTraffic",
     "Fit",
     "LogGP",
-    "NestCounts",
     "count_nest",
     "exposed_concurrency",
     "fit_message_size",
@@ -44,10 +38,7 @@ __all__ = [
     "validate",
 ]
 
-#: Storage that is no memory traffic: registers and GPU shared memory.
-LOCAL_STORAGE = frozenset({dace.StorageType.Register, dace.StorageType.GPU_Shared})
-
-GPU_SCHEDULES = frozenset({dace.ScheduleType.GPU_Device, dace.ScheduleType.GPU_ThreadBlock})
+GPU_SCHEDULES = frozenset(dace.dtypes.GPU_SCHEDULES)
 
 #: Schedules whose iterations run concurrently.
 PARALLEL_SCHEDULES = GPU_SCHEDULES | {dace.ScheduleType.CPU_Multicore, dace.ScheduleType.Default}
@@ -79,24 +70,12 @@ class LogGP:
 
 
 def nest_memory_time(p: LogGP, bytes_moved: float, messages: float, concurrency: float) -> float:
-    """Compute LogGP memory time ``max(bytes_moved * G, messages * L / concurrency) + o * messages``.
-
-    :param p: Memory-level :class:`LogGP` parameters.
-    :param bytes_moved: Total bytes transferred at sector granularity.
-    :param messages: Total memory requests at cache-line granularity.
-    :param concurrency: Outstanding requests kept in flight.
-    :return: Predicted memory time in seconds.
-    """
+    """``max(bytes_moved * G, messages * L / concurrency) + o * messages`` in seconds."""
     return max(bytes_moved * p.G, messages * p.L / concurrency) + p.o * messages
 
 
 def relayout_time(desc: data.Array, p: LogGP) -> sympy.Expr:
-    """Return a streaming lower bound for relayouting ``desc`` at saturated bandwidth.
-
-    :param desc: Array descriptor.
-    :param p: Memory-level :class:`LogGP` parameters.
-    :return: Symbolic relayout time expression in seconds.
-    """
+    """A lower bound in seconds: ``desc`` streamed in and out at saturated bandwidth."""
     return 2 * as_expr(desc.total_size) * desc.dtype.bytes / p.bw_saturated
 
 
@@ -110,17 +89,14 @@ class Fit:
 
 
 def fit_message_size(sizes: Sequence[int], times: Sequence[float]) -> Fit:
-    """Fit ``T(n) = alpha + beta * n`` via ``1 / T``-weighted least squares.
-
-    :param sizes: Message sizes in bytes.
-    :param times: Measured transfer times in seconds.
-    :return: Fitted :class:`Fit` with intercept, slope, and relative RMS residual.
-    :raises ValueError: If fewer than two points are provided or all sizes are equal.
-    """
+    """``T(n) = alpha + beta * n`` over ``sizes`` in bytes and ``times`` in seconds, by least squares of the relative
+    errors, so small messages count as much as large ones."""
     if len(sizes) != len(times) or len(sizes) < 2:
         raise ValueError("fit_message_size needs at least two (size, time) points of equal length")
     x, y = numpy.asarray(sizes, dtype=float), numpy.asarray(times, dtype=float)
-    w = numpy.where(y > 0, 1.0 / numpy.where(y > 0, y, 1.0), 0.0)
+    if (y <= 0).any():
+        raise ValueError(f"fit_message_size: a time is not positive: {list(times)}")
+    w = 1.0 / y**2
     sw, swx, swy = w.sum(), (w * x).sum(), (w * y).sum()
     denominator = sw * (w * x * x).sum() - swx * swx
     if denominator == 0:
@@ -138,15 +114,8 @@ def relative_gap(a: float, b: float) -> float:
 
 
 def validate(p: LogGP, fit: Fit, peak_bytes_per_s: float, knee: float, tolerance: float = 0.2) -> list[str]:
-    """Cross-check calibrated :class:`LogGP` parameters against independent measurements.
-
-    :param p: Calibrated :class:`LogGP` parameters.
-    :param fit: Message-size sweep :class:`Fit`.
-    :param peak_bytes_per_s: Hardware peak memory bandwidth in bytes/s.
-    :param knee: Measured single-core outstanding-miss knee.
-    :param tolerance: Allowed relative discrepancy.
-    :return: List of rejection reasons (empty if valid).
-    """
+    """Why the calibrated ``p`` disagrees with the independent measurements (bytes/s, misses in flight) by more
+    than the relative ``tolerance``; empty when it does not."""
     if min(p.L, p.G, p.g) <= 0:
         return ["L, G and g must be positive"]
     reasons = []
@@ -161,190 +130,26 @@ def validate(p: LogGP, fit: Fit, peak_bytes_per_s: float, knee: float, tolerance
     return reasons
 
 
-@dataclass(frozen=True, slots=True)
-class ArrayTraffic:
-    """New blocks one array's accesses touch per iteration of a nest (symbolic)."""
-
-    messages: sympy.Expr  # at request granularity
-    sectors: sympy.Expr  # at transfer granularity
-    bytes_moved: sympy.Expr  # sectors * sector_bytes, twice for a written array
-
-
-@dataclass(frozen=True, slots=True)
-class NestCounts:
-    """A nest's iterations and the per-iteration traffic of each array in memory."""
-
-    iterations: sympy.Expr
-    arrays: dict[str, ArrayTraffic]
-
-    def messages(self, symbols: Mapping[str, int], name: str | None = None) -> float:
-        return self.total(symbols, [t.messages for n, t in self.arrays.items() if name in (None, n)])
-
-    def bytes_moved(self, symbols: Mapping[str, int], name: str | None = None) -> float:
-        return self.total(symbols, [t.bytes_moved for n, t in self.arrays.items() if name in (None, n)])
-
-    def total(self, symbols: Mapping[str, int], per_iteration: list[sympy.Expr]) -> float:
-        return float(symbolic.evaluate(sympy.Add(*per_iteration, 0) * self.iterations, symbol_values(symbols)))
-
-
-def nest_maps(state: SDFGState, entry: nodes.MapEntry) -> list[nodes.MapEntry]:
-    """``entry`` and every map inside its scope, outermost first."""
-    scopes = state.scope_dict()
-
-    def depth(node: nodes.MapEntry) -> int:
-        level, outer = 0, scopes[node]
-        while outer is not None:
-            level, outer = level + 1, scopes[outer]
-        return level
-
-    inner = [n for n in state.scope_subgraph(entry).nodes() if isinstance(n, nodes.MapEntry)]
-    return sorted(inner, key=depth)
-
-
-def leaf_memlets(state: SDFGState, entry: nodes.MapEntry) -> list[tuple[str, dace.Memlet, bool]]:
-    """``(array, memlet, written)`` for each point access of a code node in ``entry``'s scope. A tasklet input
-    fed by a transient scalar (``A[i] -> A_index -> tasklet``) is the access of what fills the scalar."""
-    sdfg = state.sdfg
-    out = []
-    for edge in state.scope_subgraph(entry).edges():
-        if edge.data.is_empty():
-            continue
-        if isinstance(edge.dst, nodes.CodeNode):
-            memlet = edge.data
-            source = edge.src
-            if isinstance(source, nodes.AccessNode) and is_register(sdfg, source.data):
-                feeding = state.in_edges(source)
-                memlet = feeding[0].data if len(feeding) == 1 and not feeding[0].data.is_empty() else memlet
-            out.append((memlet, False))
-        elif isinstance(edge.src, nodes.CodeNode):
-            out.append((edge.data, True))
-    return [(m.data, m, w) for m, w in out if m.data is not None and not is_register(sdfg, m.data)]
-
-
-def is_register(sdfg: dace.SDFG, name: str) -> bool:
-    desc = sdfg.arrays.get(name)
-    return isinstance(desc, data.Scalar) and desc.transient
-
-
-def union(a: subsets.Range, b: subsets.Range, facts: symbolic.Facts) -> subsets.Range:
-    merged = subsets.union(a, b, facts)
-    if isinstance(merged, subsets.Range):
-        return merged
-    return subsets.Range(
-        [
-            (sympy.Min(ab, bb), sympy.Max(ae, be), astep if astep == bstep else 1)
-            for (ab, ae, astep), (bb, be, bstep) in zip(a.ranges, b.ranges, strict=True)
-        ]
-    )
-
-
-def iterations(begin: SymbolicLike, end: SymbolicLike, step: SymbolicLike) -> sympy.Expr:
-    return symbolic.int_floor(as_expr(end) - as_expr(begin), as_expr(step)) + 1
-
-
-def blocks_per_iteration(
-    name: str,
-    index: Sequence[SymbolicLike],
-    strides: Sequence[SymbolicLike],
-    loops: Sequence[tuple[str, tuple[SymbolicLike, SymbolicLike, SymbolicLike]]],
-    block: int,
-    desc_shape: Sequence[SymbolicLike] = (),
-) -> sympy.Expr:
-    """The average new blocks of ``block`` elements an access at ``index`` touches per iteration of
-    ``loops`` (outermost first): each step of a loop moves the address by its stride, a fraction
-    ``min(1, |stride| / block)`` of a new block, every time the loops outside it come around."""
-    address = sympy.Add(*[as_expr(i) * as_expr(s) for i, s in zip(index, strides, strict=True)])
-    extents = [iterations(*rng) for _, rng in loops]
-    total = sympy.Integer(1)
-    for depth, (param, (_, _, step)) in enumerate(loops):
-        moved, symbol, delta = symbolic.equalize_symbols_across(address, symbolic.symbol(param), as_expr(step))
-        stride = sympy.simplify(moved.subs(symbol, symbol + delta) - moved)
-        if symbol in stride.free_symbols:
-            raise ValueError(
-                f"{name!r} is indexed by {list(index)}, not affine in {param!r} (a // or %, or a product of "
-                f"parameters): replay its accesses with replayed_blocks and pass them as replayed counts"
-            )
-        outer = sympy.Mul(*extents[:depth])
-        total += outer * (extents[depth] - 1) * sympy.Min(1, sympy.Abs(stride) / block)
-    average = as_expr(symbolic.simplify(total / sympy.Mul(*extents)))
-    leaked = {str(s) for s in average.free_symbols} & {param for param, _ in loops}
-    if leaked:
-        raise ValueError(f"{name!r} is indexed by {list(index)}, not affine in {sorted(leaked)} together")
-    # An array cannot contribute more new blocks per iteration than it has.
-    capacity = (
-        sympy.ceiling(sympy.Mul(*(as_expr(extent) for extent in desc_shape)) / block)
-        if desc_shape
-        else sympy.Integer(1)
-    )
-    return as_expr(sympy.Min(average, capacity))
-
-
 def count_nest(
     state: SDFGState,
     entry: nodes.MapEntry,
     line_bytes: int,
     sector_bytes: int,
-    replayed: dict[str, tuple[float, float]] | None = None,
-) -> NestCounts:
-    """Count symbolic memory traffic per iteration for the map nest rooted at ``entry``.
-
-    :param state: SDFG state containing ``entry``.
-    :param entry: Outermost map entry of the nest.
-    :param line_bytes: Request granularity in bytes (cache line size).
-    :param sector_bytes: Transfer granularity in bytes (sector size).
-    :param replayed: Optional per-iteration ``(messages, sectors)`` counts from
-        :func:`replayed_blocks` for arrays with dynamic or non-affine accesses.
-    :return: Symbolic :class:`NestCounts`.
-    :raises ValueError: If a dynamic or non-affine array access lacks ``replayed`` counts.
-    """
-    extended_only("the SDFG facts of search.cost.count_nest")  # SDFG.facts exists in dace-extended only
-    sdfg = state.sdfg
-    loops = [(p, rng) for m in nest_maps(state, entry) for p, rng in zip(m.map.params, m.map.range, strict=True)]
-    facts = sdfg.facts()
-    accessed: dict[str, subsets.Range] = {}
-    written: set[str] = set()
-    dynamic: set[str] = set()
-    for name, memlet, writes in leaf_memlets(state, entry):
-        subset = memlet.subset
-        if not isinstance(subset, subsets.Range):
-            raise TypeError(f"{name!r} is accessed by {subset}, not a range")
-        accessed[name] = union(accessed[name], subset, facts) if name in accessed else copy.deepcopy(subset)
-        if writes and memlet.other_subset is not None and isinstance(memlet.other_subset, subsets.Range):
-            # A write-conflict resolution reads the old value (the other subset) and writes the new one.
-            accessed[name] = union(accessed[name], memlet.other_subset, facts)
-        written.update([name] if writes else [])
-        dynamic.update([name] if memlet.dynamic else [])
-    replayed = replayed or {}
-    arrays = {}
-    for name, subset in accessed.items():
-        desc = sdfg.arrays[name]
-        if desc.storage in LOCAL_STORAGE:
-            continue
-        if name in replayed:
-            messages, sectors = (sympy.sympify(v) for v in replayed[name])
-        elif name in dynamic:
-            raise ValueError(f"{name!r} is accessed through a data-dependent memlet: pass its replayed counts")
-        else:
-            index = [begin for begin, _, _ in subset.ranges]
-            counts = []
-            for block in (line_bytes, sector_bytes):
-                elements, span = max(1, block // desc.dtype.bytes), max(1, -(-desc.dtype.bytes // block))
-                counts.append(blocks_per_iteration(name, index, desc.strides, loops, elements, desc.shape) * span)
-            messages, sectors = counts
-        moved = sectors * sector_bytes * (2 if name in written else 1)
-        arrays[name] = ArrayTraffic(messages, sectors, moved)
-    return NestCounts(sympy.Mul(*[iterations(*rng) for _, rng in loops]), arrays)
+    replayed: Mapping[str, tuple[float, float]] | None = None,
+) -> Traffic:
+    """The traffic of the nest under ``entry``. An array with a data-dependent or non-affine access needs its
+    ``(messages, sectors)`` per iteration in ``replayed`` (:func:`replayed_blocks`), or the count is refused."""
+    traffic = Traffic(line_bytes, sector_bytes, replayed or {})
+    traffic.nest(state, entry, Frame(), state.scope_children())
+    refused = traffic.refused + [f"{node} is a library node: expand it first" for _, node, _ in traffic.libraries]
+    if refused:
+        raise Uncountable("; ".join(refused))
+    return traffic
 
 
 def replayed_blocks(indices: numpy.ndarray, block_elements: int) -> tuple[float, float]:
-    """Estimate blocks touched per access for a 1-D indirect access trace.
-
-    :param indices: 1-D array of accessed element offsets in traversal order.
-    :param block_elements: Elements per memory block.
-    :return: Tuple ``(streaming, distinct)`` giving the no-reuse upper bound and full-reuse lower
-        bound on blocks per access.
-    :raises ValueError: If ``block_elements < 1`` or ``indices`` is not 1-D.
-    """
+    """The blocks per access of the trace ``indices`` (element offsets in traversal order): ``(streaming,
+    distinct)``, the upper bound without reuse and the lower bound with full reuse."""
     if block_elements < 1:
         raise ValueError(f"block_elements must be positive, got {block_elements}")
     if indices.ndim != 1:
@@ -357,17 +162,10 @@ def replayed_blocks(indices: numpy.ndarray, block_elements: int) -> tuple[float,
 
 
 def exposed_concurrency(state: SDFGState, entry: nodes.MapEntry, p: LogGP, cores: int | None) -> float:
-    """Compute the number of in-flight memory requests exposed by a map nest.
-
-    GPU schedules count demand misses; CPU schedules count prefetched streams.
-
-    :param state: SDFG state containing ``entry``.
-    :param entry: Outermost map entry of the nest.
-    :param p: Target :class:`LogGP` parameters.
-    :param cores: Available parallel units (``None`` for unbounded parallel concurrency).
-    :return: Concurrency ``C`` for :func:`nest_memory_time`.
-    """
-    schedules = {m.map.schedule for m in nest_maps(state, entry)}
+    """The requests a nest keeps in flight: demand misses on a GPU, prefetched streams on a CPU. ``cores`` None
+    leaves a parallel nest unbounded."""
+    nest = state.scope_subgraph(entry).all_nodes_recursive()
+    schedules = {node.map.schedule for node, _ in nest if isinstance(node, nodes.MapEntry)}
     unit = p.core_mlp if schedules & GPU_SCHEDULES else p.core_stream_mlp
     if not schedules & PARALLEL_SCHEDULES:
         return unit

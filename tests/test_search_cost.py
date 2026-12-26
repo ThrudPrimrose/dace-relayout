@@ -42,7 +42,6 @@ def test_a_fit_recovers_its_line_and_validates_against_the_parameters() -> None:
     assert len(validate(CPU, fit, peak_bytes_per_s=5e10, knee=40.0)) == 2
 
 
-@pytest.mark.extended
 def test_a_transposed_read_touches_a_line_per_element_and_a_write_moves_twice() -> None:
     rows, columns = counts(copy_rows), counts(copy_columns)
     elements = 64 * 64
@@ -51,9 +50,38 @@ def test_a_transposed_read_touches_a_line_per_element_and_a_write_moves_twice() 
     assert rows["B"][1] == pytest.approx(2 * rows["A"][1])
 
 
+def test_a_fit_weighs_relative_errors_and_refuses_a_time_of_zero() -> None:
+    """Reproducer (never remove): the largest message pulled the fit to itself, and a time of 0 was left out."""
+    sizes = np.array([64, 256, 1024, 4096, 1 << 20])
+    times = 1e-6 + 1e-10 * sizes
+    times[-1] *= 1.1
+    fit = fit_message_size(list(sizes), list(times))
+    beta, alpha = np.polyfit(sizes, times, 1, w=1 / times)
+    assert fit.alpha == pytest.approx(alpha, rel=1e-9) and fit.beta == pytest.approx(beta, rel=1e-9)
+    with pytest.raises(ValueError, match="not positive"):
+        fit_message_size([0, 1, 2], [0.0, 1e-6, 2e-6])
+
+
 def test_the_time_is_the_binding_term() -> None:
     assert nest_memory_time(CPU, 1e9, 1.0, 1.0) == pytest.approx(1e9 * CPU.G)
     assert nest_memory_time(CPU, 64.0, 1e6, 1.0) == pytest.approx(1e6 * CPU.L)
+
+
+def test_a_conditional_write_of_one_element_is_counted() -> None:
+    """A write that may be skipped names its element, so it needs no replay, unlike a dynamic range."""
+    counted = []
+    for dynamic, written in ((False, "A[i]"), (True, "A[i]"), (True, "A[0:N]")):
+        sdfg = dace.SDFG("conditional")
+        sdfg.add_array("A", [N], dace.float64)
+        state = sdfg.add_state()
+        out = {"o": dace.Memlet(written, dynamic=dynamic)}
+        _, entry, _ = state.add_mapped_tasklet("m", {"i": "0:N"}, {}, "o = 1.0", out, external_edges=True)
+        if written == "A[0:N]":
+            with pytest.raises(ValueError, match="data-dependent memlet"):
+                count_nest(state, entry, 64, 64)
+        else:
+            counted.append(count_nest(state, entry, 64, 64).bytes_moved({"N": 64}))
+    assert counted[0] == counted[1] > 0
 
 
 def test_replayed_blocks_bound_an_indirect_access() -> None:

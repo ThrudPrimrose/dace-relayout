@@ -7,6 +7,7 @@ import pytest
 from dace.libraries.blas.nodes.symm import Symm
 from dace.libraries.blas.nodes.syrk import Syrk
 
+from relayout.passes.sdfg.common import LayoutError
 from relayout.passes.sdfg.relayout_array import relayout_array
 from tests.test_sdfg_relayout_array import library_sdfg, transposed
 
@@ -42,3 +43,12 @@ def test_syrk_and_symm_absorb_a_transposed_operand() -> None:
     c = np.zeros((4, 2))
     symm(A=np.tril(s) + np.triu(rng.standard_normal((4, 4)), 1), B=b, C=c)
     np.testing.assert_allclose(c, s @ b)
+
+
+@pytest.mark.parametrize("laid", ["C", "D"])
+def test_an_update_of_another_array_than_it_adds_to_is_refused(laid: str) -> None:
+    """Reproducer (never remove): the triangle flipped for the result alone, or the prior value kept its own."""
+    node = Syrk("syrk", uplo=False, transA=False)
+    sdfg = library_sdfg("syrk_apart", node, {"_A": ("A", (4, 3)), "_Cin": ("D", (4, 4)), "_Cout": ("C", (4, 4))})
+    with pytest.raises(LayoutError, match="adds to one array and writes another"):
+        relayout_array(sdfg, laid, transposed(laid, (4, 4)))
