@@ -399,7 +399,7 @@ class Traffic:
         state: SDFGState,
         entry: nodes.MapEntry,
         frame: Frame,
-        children: Mapping[nodes.EntryNode | None, list[nodes.Node]],
+        children: Mapping[nodes.Node | SDFGState | None, list[nodes.Node]],
     ) -> None:
         """Add everything the map of ``entry`` does under ``frame``."""
         inner, maps = map_frame(entry, frame), len(self.nests)
@@ -412,7 +412,7 @@ class Traffic:
         state: SDFGState,
         entry: nodes.EntryNode | None,
         frame: Frame,
-        children: Mapping[nodes.EntryNode | None, list[nodes.Node]],
+        children: Mapping[nodes.Node | SDFGState | None, list[nodes.Node]],
     ) -> None:
         for node in children[entry]:
             with self.refusing(f"{state.label}/{node}"):

@@ -19,7 +19,7 @@ from dace import nodes
 from dace.libraries.comm.nodes import CommF2c, CommRank, CommSize, Wait, Waitall
 from dace.sdfg.state import SDFGState
 
-from relayout.passes.sdfg.common import as_range
+from relayout.passes.sdfg.common import as_range, data_name
 from relayout.search.cost import LogGP, nest_memory_time
 from relayout.search.traffic import Frame, Traffic, Uncountable, bind, numbers, region_traffic, runs
 
@@ -232,7 +232,7 @@ def payload_bytes(state: SDFGState, node: nodes.Node, frame: Frame, symbols: Map
     count = bind(frame.resolve(as_range(memlet.subset).num_elements()), numbers(symbols))
     if not count.is_number:
         raise Uncountable(f"{type(node).__name__} {node.label!r}: its buffer holds {count} elements")
-    return float(count) * int(state.sdfg.arrays[memlet.data].dtype.bytes)
+    return float(count) * int(state.sdfg.arrays[data_name(memlet)].dtype.bytes)
 
 
 def comm_traffic(

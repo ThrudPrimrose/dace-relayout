@@ -32,6 +32,17 @@ Every fix below is for a request that changed what a program computes, or that w
   branch that touches memory, a while loop, and a library node that computes (expand it first). `Traffic` replaces
   `NestCounts` and `ArrayTraffic`, and `AssignmentCosts.untrusted` is gone.
 - Measured times add up state timers only. Timers of the copies inside a state were added a second time.
+- Complex arrays: a cast of a complex array that is split later runs on its parts, in any order of the operations.
+  `unzip_complex` also splits the complex temporaries of the products it touches. `zip_complex` joins products with real
+  coefficients, transposes and sums again, and refuses complex coefficients, write conflicts, batched products, Gemv and
+  Dot before it changes anything. A split with `compute=complex` no longer computes wrong values for copies in a map.
+- `unzip` keeps a loop with a `break` and the order of writes. Prior values of Syrk, slices of TensorDot and
+  TensorTranspose, and fills of a row are laid out right.
+- New refusals, since the layout cannot be proven: a permuted Gemm or Syrk whose prior value is another array, C++ tasklets
+  over a range whose strides change, a range combined with an `unzip` index read from data, and TensorDot with explicit
+  `*_dims`.
+- `split_complex(compute=)` takes `ComplexCompute`, `part_pairs` takes the arrays, and kernel parameters are named
+  `relayout_*`. The result of `apply_requests` also names zipped arrays and cast parts. `UnblockDimensions.verbose` is gone.
 - Removed: `zip_struct`, `indirect_accesses`, `IndirectAccess`, `conflict_report`, `ConflictRow`,
   `brute_force_trajectories`, and the option `pending` of the Python `zip_arrays`.
 
