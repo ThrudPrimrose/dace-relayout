@@ -14,6 +14,7 @@ from collections.abc import Mapping, Sequence
 from relayout.passes.py.common import (
     Array,
     LayoutError,
+    OuterScope,
     add_entry,
     add_exit,
     allocation,
@@ -22,11 +23,14 @@ from relayout.passes.py.common import (
     element_loops,
     ensure_numpy,
     fully_written,
+    index_elements,
     is_read,
     is_written,
+    keep_sizes,
     kernel,
     locate,
     refuse_view,
+    shifts_axes,
     statement,
     tuple_text,
     where,
@@ -50,7 +54,7 @@ def part_moves(name: str, parts: Sequence[str], dim: int, shape: Sequence[str], 
     return out
 
 
-class Split(ast.NodeTransformer):
+class Split(OuterScope):
     """The accesses of ``name`` moved to the part their index on ``dim`` names."""
 
     def __init__(self, name: str, parts: Sequence[str], dim: int, rank: int) -> None:
@@ -62,9 +66,9 @@ class Split(ast.NodeTransformer):
     def visit_Subscript(self, node: ast.Subscript) -> ast.AST:
         if not (isinstance(node.value, ast.Name) and node.value.id == self.name):
             return self.generic_visit(node)
-        elements = list(node.slice.elts) if isinstance(node.slice, ast.Tuple) else [node.slice]
-        elements = [self.visit(e) for e in elements]
-        if len(elements) != self.rank or isinstance(elements[self.dim], ast.Slice):
+        elements = [self.visit(e) for e in index_elements(node)]
+        added = any(shifts_axes(e) and ast.unparse(e) != "..." for e in elements[: self.dim + 1])
+        if len(elements) != self.rank or isinstance(elements[self.dim], ast.Slice) or added:
             raise LayoutError(f"{where(node)}: {self.name!r} is unzipped along dimension {self.dim}; index it there")
         index = elements.pop(self.dim)
         rest = ast.Tuple(elements or [ast.Constant(0)], ast.Load())
@@ -106,12 +110,10 @@ def unzip_array(
         raise LayoutError(
             f"{name!r} has extent {spec.shape[dim]} on dimension {dim}; name one array per index ({len(into)} given)"
         )
-    rest = [extent for k, extent in enumerate(spec.shape) if k != dim] or ["1"]
-    allocate = [statement(f"{part} = np.zeros({tuple_text(rest)}, dtype=np.dtype({spec.element!r}))") for part in into]
     split = Split(name, into, dim, len(spec.shape))
     original = copy.deepcopy(func.body)
     try:
-        parts = unzip_body(func, name, into, dim, spec, allocate, split)
+        parts = unzip_body(func, name, into, dim, spec, split)
     except LayoutError:
         func.body = original  # Split rewrites in place: a refusal leaves the function as it was
         raise
@@ -125,19 +127,21 @@ def unzip_body(
     into: Sequence[str],
     dim: int,
     spec: Array,
-    allocate: list[ast.stmt],
     split: Split,
 ) -> list[str]:
     """The rewrite of :func:`unzip_array` once its arguments are checked."""
+    shape = keep_sizes(func, name, spec.shape)
+    rest = [extent for k, extent in enumerate(shape) if k != dim] or ["1"]
+    allocate = [statement(f"{part} = np.zeros({tuple_text(rest)}, dtype=np.dtype({spec.element!r}))") for part in into]
     if name in arguments(func):
         read, written = is_read(func, name), is_written(func, name, len(spec.shape))
-        keeps_cells = written and not fully_written(func, name, spec.shape)
+        keeps_cells = written and not fully_written(func, name, shape)
         func.body = [split.visit(stmt) for stmt in func.body]
         entry = list(allocate)
         if read or keeps_cells:
-            entry += part_moves(name, into, dim, spec.shape, inward=False)
+            entry += part_moves(name, into, dim, shape, inward=False)
         if written:  # the exit wraps the body only: the entry runs before it
-            add_exit(func, part_moves(name, into, dim, spec.shape, inward=True))
+            add_exit(func, part_moves(name, into, dim, shape, inward=True))
         add_entry(func, entry)
         return list(into)
     body, index = definition(func, name)
@@ -152,7 +156,7 @@ def unzip_body(
     if alloc is None or alloc.kind not in ("zeros", "empty"):
         value = f"relayout_value_{name}"
         stmt.targets = [ast.Name(value, ast.Store())]
-        replacement = [stmt, *allocate, *part_moves(value, into, dim, spec.shape, inward=False)]
+        replacement = [stmt, *allocate, *part_moves(value, into, dim, shape, inward=False)]
     body, at = locate(func, placeholder)
     body[at : at + 1] = replacement
     return list(into)

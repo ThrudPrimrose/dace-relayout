@@ -15,7 +15,16 @@ hold zeros.
 import ast
 
 from relayout.layout import IndexMap
-from relayout.passes.py.common import arguments, ensure_numpy, kernel, laid_name, statement, tuple_text
+from relayout.passes.py.common import (
+    add_entry,
+    arguments,
+    ensure_numpy,
+    keep_sizes,
+    kernel,
+    laid_name,
+    statement,
+    tuple_text,
+)
 from relayout.passes.py.pack_mpi_buffers import MpiBuffer, pack_mpi_buffers
 from relayout.passes.py.placement import Laid
 from relayout.passes.py.rewrite_accesses import move_array, rewrite_accesses
@@ -40,13 +49,14 @@ def relayout_array(
     if layout.is_identity():
         return name
     func = kernel(tree, function)
+    ensure_numpy(tree)
+    layout = layout.with_shape(keep_sizes(func, name, layout.shape))
     own: list[MpiBuffer] = [] if pending is None else pending
     if not convert and name in arguments(func):
-        rewrite_accesses(func, name, name, Laid(layout), layout.shape, own)
+        add_entry(func, rewrite_accesses(func, name, name, Laid(layout), layout.shape, own))
         if pending is None:
             pack_mpi_buffers(func, own)
         return name
-    ensure_numpy(tree)
     laid = laid_name(name) if name in arguments(func) else name
     extents = tuple_text(layout.extents())
 

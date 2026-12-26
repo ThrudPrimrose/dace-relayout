@@ -28,9 +28,11 @@ from relayout.passes.py.common import (
     arguments,
     ensure_numpy,
     fresh_name,
+    keep_sizes,
     kernel,
     locate,
     names_in,
+    scalar_indices,
     statement,
     tuple_text,
     where,
@@ -38,7 +40,7 @@ from relayout.passes.py.common import (
 from relayout.passes.py.pack_mpi_buffers import MpiBuffer, pack_mpi_buffers
 from relayout.passes.py.placement import Laid
 from relayout.passes.py.relayout_array import relayout_array
-from relayout.passes.py.rewrite_accesses import scalar_indices, transfer
+from relayout.passes.py.rewrite_accesses import transfer
 from relayout.passes.py.unzip_array import unzip_array
 from relayout.passes.py.zip_arrays import zip_arrays, zipped_array
 from relayout.passes.single_node import unapplied
@@ -192,10 +194,11 @@ def keep_calls(tree: ast.Module, func: ast.FunctionDef, keep: Sequence[str], arr
                 raise LayoutError(f"{where(stmt)}: {name!r} has no numpy element type to pass to a keep_layout call")
             copy = fresh_name(taken, f"kept_{name}")
             taken.add(copy)
-            row_major = Laid(IndexMap.identity(spec.shape))
-            before.append(statement(f"{copy} = np.empty({tuple_text(spec.shape)}, dtype=np.{spec.element})"))
-            before += transfer(name, row_major, copy, row_major, spec.shape)
-            after += transfer(copy, row_major, name, row_major, spec.shape)
+            shape = keep_sizes(func, name, spec.shape)
+            row_major = Laid(IndexMap.identity(shape))
+            before.append(statement(f"{copy} = np.empty({tuple_text(shape)}, dtype=np.{spec.element})"))
+            before += transfer(name, row_major, copy, row_major, shape)
+            after += transfer(copy, row_major, name, row_major, shape)
             for arg in args:  # one copy per array, so a call that takes it twice still sees one array
                 arg.id = copy
         body, at = locate(func, stmt)

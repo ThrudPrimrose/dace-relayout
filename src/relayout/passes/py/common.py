@@ -13,8 +13,11 @@ import ast
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 
+from relayout.layout import substitute
+
 __all__ = [
     "MPI_BUFFERS",
+    "MPI_UNPACKED",
     "RECV_KEYWORDS",
     "SEND_KEYWORDS",
     "LAID",
@@ -27,9 +30,12 @@ __all__ = [
     "arguments",
     "breaks",
     "definition",
+    "keep_sizes",
+    "OuterScope",
     "element_loops",
     "fresh_name",
     "fully_written",
+    "index_elements",
     "ensure_numpy",
     "is_read",
     "is_written",
@@ -38,8 +44,11 @@ __all__ = [
     "keyword_role",
     "locate",
     "refuse_view",
+    "scalar_indices",
+    "shifts_axes",
     "laid_name",
     "names_in",
+    "range_args",
     "parse",
     "statement",
     "statements",
@@ -68,6 +77,26 @@ MPI_BUFFERS: dict[str, tuple[tuple[int, ...], tuple[int, ...]]] = {
     "Scan": ((0,), (1,)),
     "Exscan": ((0,), (1,)),
 }
+#: The other mpi4py methods that take a buffer. A list, a counts argument or a request of theirs is not packed.
+MPI_UNPACKED = frozenset(
+    """
+    Allgather_init Allgatherv Allgatherv_init Allreduce_init Alltoall_init Alltoallv Alltoallv_init Alltoallw
+    Alltoallw_init Bcast_init Bsend_init Exscan_init Gather_init Gatherv Gatherv_init Iallgather Iallgatherv
+    Iallreduce Ialltoall Ialltoallv Ialltoallw Ibcast Ibsend Iexscan Igather Igatherv Ireduce Ireduce_scatter
+    Ireduce_scatter_block Irsend Iscan Iscatter Iscatterv Isendrecv Isendrecv_replace Issend Precv_init Psend_init
+    Recv_init Reduce_init Reduce_local Reduce_scatter Reduce_scatter_block Reduce_scatter_block_init
+    Reduce_scatter_init Rsend_init Scan_init Scatter_init Scatterv Scatterv_init Send_init Sendrecv_replace Ssend_init
+    Neighbor_allgather Neighbor_allgather_init Neighbor_allgatherv Neighbor_allgatherv_init Neighbor_alltoall
+    Neighbor_alltoall_init Neighbor_alltoallv Neighbor_alltoallv_init Neighbor_alltoallw Neighbor_alltoallw_init
+    Ineighbor_allgather Ineighbor_allgatherv Ineighbor_alltoall Ineighbor_alltoallv Ineighbor_alltoallw
+    Accumulate Attach Compare_and_swap Create Fetch_and_op Get Get_accumulate Put Raccumulate Rget Rget_accumulate Rput
+    Pack Pack_external Unpack Unpack_external
+    Iread Iread_all Iread_at Iread_at_all Iread_shared Read Read_all Read_all_begin Read_all_end Read_at Read_at_all
+    Read_at_all_begin Read_at_all_end Read_ordered Read_ordered_begin Read_ordered_end Read_shared
+    Iwrite Iwrite_all Iwrite_at Iwrite_at_all Iwrite_shared Write Write_all Write_all_begin Write_all_end Write_at
+    Write_at_all Write_at_all_begin Write_at_all_end Write_ordered Write_ordered_begin Write_ordered_end Write_shared
+    """.split()
+)
 SEND_KEYWORDS, RECV_KEYWORDS = frozenset({"sendbuf", "buf"}), frozenset({"recvbuf"})
 
 
@@ -83,6 +112,10 @@ def keyword_role(method: str, keyword: str | None) -> tuple[bool, bool]:
 
 #: The prefix of the local an argument is laid out into.
 LAID = "laid_"
+
+
+#: The prefix of a size's copy (:func:`keep_sizes`).
+KEPT_SIZE = "relayout_size_"
 
 
 class LayoutError(ValueError):
@@ -118,6 +151,13 @@ def statements(text: str) -> list[ast.stmt]:
 
 def where(node: ast.AST) -> str:
     return f"line {node.lineno}" if isinstance(node, (ast.expr, ast.stmt)) and "lineno" in vars(node) else "the program"
+
+
+def range_args(node: ast.expr) -> list[ast.expr] | None:
+    """The one to three arguments of a call of ``range``, else None."""
+    if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "range"):
+        return None
+    return list(node.args) if not node.keywords and 1 <= len(node.args) <= 3 else None
 
 
 def names_in(node: ast.AST) -> set[str]:
@@ -164,16 +204,22 @@ def arguments(func: ast.FunctionDef) -> list[str]:
 
 
 def body_start(func: ast.FunctionDef) -> int:
-    """The index of the first statement after the docstring."""
+    """The index of the first statement after the docstring and the kept sizes, which every entry statement reads."""
     first = func.body[0] if func.body else None
     docstring = (
         isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str)
     )
-    return 1 if docstring else 0
+    start = 1 if docstring else 0
+    while start < len(func.body):
+        stmt = func.body[start]
+        if not (isinstance(stmt, ast.Assign) and ast.unparse(stmt.targets[0]).startswith(KEPT_SIZE)):
+            break
+        start += 1
+    return start
 
 
 def add_entry(func: ast.FunctionDef, added: Sequence[ast.stmt], at: int | None = None) -> None:
-    """``added`` run at the function's entry (after its docstring), or before top-level statement ``at``."""
+    """``added`` run at the function's entry (:func:`body_start`), or before top-level statement ``at``."""
     index = body_start(func) if at is None else at
     func.body[index:index] = list(added)
 
@@ -312,6 +358,21 @@ def named_subscripts(nodes: Iterable[ast.AST]) -> list[tuple[ast.Subscript, str]
     return [(n, n.value.id) for n in nodes if isinstance(n, ast.Subscript) and isinstance(n.value, ast.Name)]
 
 
+def index_elements(node: ast.Subscript) -> list[ast.expr]:
+    return list(node.slice.elts) if isinstance(node.slice, ast.Tuple) else [node.slice]
+
+
+def shifts_axes(element: ast.expr) -> bool:
+    """Whether an index is an ellipsis or a new axis: the ones after it index other dimensions than their position."""
+    return ast.unparse(element) in ("...", "Ellipsis", "None", "newaxis", "np.newaxis", "numpy.newaxis")
+
+
+def scalar_indices(node: ast.Subscript) -> list[ast.expr] | None:
+    """The index expressions of an element access, or None when an index is a slice, an ellipsis or a new axis."""
+    elements = index_elements(node)
+    return None if any(isinstance(e, ast.Slice) or shifts_axes(e) for e in elements) else elements
+
+
 def assignments_to(func: ast.FunctionDef, name: str) -> Iterator[ast.AST]:
     """Every node of ``func`` that binds ``name``."""
     for node in ast.walk(func):
@@ -343,6 +404,38 @@ def definition(func: ast.FunctionDef, name: str) -> tuple[list[ast.stmt], int]:
         if len(tries) != 1:
             raise LayoutError(f"{name!r} is neither an argument of {func.name!r} nor defined once at its top level")
         body = tries[0].body
+
+
+def keep_sizes(func: ast.FunctionDef, name: str, shape: Sequence[str]) -> tuple[str, ...]:
+    """``shape`` of array ``name`` with each size the function assigns later replaced by a copy taken where the array
+    starts (the function's entry for an argument, its definition for a local): the rewritten accesses and the
+    conversion out read the sizes again."""
+    if name in arguments(func):
+        body, at = func.body, body_start(func)
+    else:
+        body, at = definition(func, name)
+    kept: dict[str, str] = {}
+    for size in sorted(set().union(*(names_in(parse(extent)) for extent in shape))):
+        later = [n for stmt in body[at:] for n in ast.walk(stmt) if isinstance(n, ast.Name) and n.id == size]
+        if any(isinstance(n.ctx, (ast.Store, ast.Del)) for n in later):
+            kept[size] = fresh_name(names_in(func), f"{KEPT_SIZE}{size}_")
+            body.insert(at, statement(f"{kept[size]} = {size}"))
+            at += 1
+    return tuple(substitute(extent, kept) for extent in shape) if kept else tuple(shape)
+
+
+class OuterScope(ast.NodeTransformer):
+    """A rewrite of the array ``name`` that leaves the body of a nested function with a parameter of that name."""
+
+    name: str
+
+    def visit_nested(self, node: ast.Lambda | ast.FunctionDef | ast.AsyncFunctionDef) -> ast.AST:
+        if not any(n.arg == self.name for n in ast.walk(node.args) if isinstance(n, ast.arg)):
+            return self.generic_visit(node)
+        node.args = self.visit(node.args)  # the defaults read the outer array
+        return node
+
+    visit_Lambda = visit_FunctionDef = visit_AsyncFunctionDef = visit_nested  # noqa: N815
 
 
 #: The attributes of an array that read its metadata, not its cells.
@@ -412,7 +505,7 @@ class Uses(ast.NodeVisitor):
             operands = [*node.args, *(k.value for k in node.keywords)]
             if isinstance(node.func, ast.Attribute):
                 operands.append(node.func.value)
-        if any(self.root(operand) == self.name for operand in operands):
+        if any(self.root(operand) == self.name or self.aliases(operand) for operand in operands):
             self.written = True
         self.generic_visit(node)
 
@@ -438,12 +531,8 @@ class Uses(ast.NodeVisitor):
             return value.id == self.name
         if isinstance(value, ast.Subscript):
             if isinstance(value.value, ast.Name) and value.value.id == self.name and self.rank is not None:
-                elements = value.slice.elts if isinstance(value.slice, ast.Tuple) else [value.slice]
-                scalar = not any(
-                    isinstance(e, ast.Slice) or (isinstance(e, ast.Constant) and e.value in (Ellipsis, None))
-                    for e in elements
-                )
-                if scalar and len(elements) == self.rank:
+                indices = scalar_indices(value)
+                if indices is not None and len(indices) == self.rank:
                     return False
             return self.aliases(value.value)
         if isinstance(value, ast.Attribute):
@@ -539,36 +628,37 @@ def top_level(func: ast.FunctionDef) -> list[list[ast.stmt]]:
 
 def covering_store(nest: ast.For, name: str, shape: Sequence[str]) -> bool:
     """Whether ``nest`` (loops only, down to its statements) stores every element of ``name``: an assignment whose
-    every index is a distinct variable of an enclosing loop over ``range(extent)`` of its dimension."""
+    every index is a distinct variable of an enclosing loop over ``range(extent)`` of its dimension, and every other
+    loop of the nest runs at least once. An empty index loop is over an empty array, which has nothing to store."""
     ranges: dict[str, str] = {}
+    stored = [n.id for n in ast.walk(nest) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)]
     body: list[ast.stmt] = [nest]
     while len(body) >= 1 and all(isinstance(s, ast.For) for s in body[:1]) and isinstance(body[0], ast.For):
         loop = body[0]
-        call = loop.iter
+        bounds = range_args(loop.iter)
         if not (
-            isinstance(call, ast.Call)
-            and isinstance(call.func, ast.Name)
-            and call.func.id == "range"
-            and len(call.args) == 1
-            and not call.keywords
+            bounds is not None
+            and len(bounds) == 1
             and isinstance(loop.target, ast.Name)
+            and stored.count(loop.target.id) == 1
             and not loop.orelse
         ) or any(isinstance(n, (ast.Break, ast.Continue, ast.Return, ast.Raise)) for n in ast.walk(loop)):
             return False
-        ranges[loop.target.id] = ast.unparse(call.args[0])
+        ranges[loop.target.id] = ast.unparse(bounds[0])
         body = loop.body
+    runs = {loop for loop, extent in ranges.items() if extent.isdigit() and int(extent) > 0}
     for stmt in body:
         if not (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1):
             continue
         target = stmt.targets[0]
         if not (isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name) and target.value.id == name):
             continue
-        elements = target.slice.elts if isinstance(target.slice, ast.Tuple) else [target.slice]
-        names = [e.id if isinstance(e, ast.Name) else None for e in elements]
+        names = [e.id if isinstance(e, ast.Name) else None for e in index_elements(target)]
         if (
             len(names) == len(shape)
             and None not in names
             and len(set(names)) == len(names)
+            and ranges.keys() <= {*names, *runs}
             and all(ranges.get(n) == extent for n, extent in zip(names, shape, strict=True))  # type: ignore[arg-type]
         ):
             return True

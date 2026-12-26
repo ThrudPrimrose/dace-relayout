@@ -264,8 +264,9 @@ def grid_stride(var: str, bound: str) -> str:
     return f"for (int64_t {var} = {first}; {var} < {bound}; {var} += (int64_t)blockDim.x * gridDim.x)"
 
 
-def device_function(conversion: Conversion, inward: bool) -> str:
-    extents, positions = c_positions(conversion.layout)
+def device_loop(positions: Sequence[str], extents: Sequence[str], body: str) -> str:
+    """The rest of a device kernel: a grid-stride loop over the cells of ``extents``, ``body`` run at each one's
+    ``positions`` (C variables)."""
     decompose, rest = [], "t"
     for k in reversed(range(len(extents))):
         decompose.append(f"        const int64_t {positions[k]} = {rest} % {extents[k]};\n")
@@ -273,12 +274,18 @@ def device_function(conversion: Conversion, inward: bool) -> str:
             decompose.append(f"        const int64_t t{k} = {rest} / {extents[k]};\n")
             rest = f"t{k}"
     total = " * ".join(extents) or "1LL"
+    return (
+        f"    const int64_t total = {total};\n"
+        f"    {grid_stride('t', 'total')} {{\n{''.join(decompose)}        {body}\n    }}\n}}\n"
+    )
+
+
+def device_function(conversion: Conversion, inward: bool) -> str:
+    extents, positions = c_positions(conversion.layout)
     zero = f"    const {conversion.types(inward)[1]} zero = {{0}};\n" if inward else ""
     return (
         f'extern "C" __global__ {conversion.signature(inward, "__restrict__")} {{\n{zero}'
-        f"    const int64_t total = {total};\n"
-        f"    {grid_stride('t', 'total')} {{\n"
-        f"{''.join(decompose)}        {conversion.body(positions, inward)}\n    }}\n}}\n"
+        f"{device_loop(positions, extents, conversion.body(positions, inward))}"
     )
 
 
@@ -427,20 +434,11 @@ class Group:
     def device(self) -> str:
         shape = [c_expr(extent) for extent in self.parts[0].layout.shape]
         index = [f"i{d}" for d in range(len(shape))]
-        decompose, rest = [], "t"
-        for k in reversed(range(len(shape))):
-            decompose.append(f"        const int64_t {index[k]} = {rest} % {shape[k]};\n")
-            if k:
-                decompose.append(f"        const int64_t t{k} = {rest} / {shape[k]};\n")
-                rest = f"t{k}"
-        total = " * ".join(shape) or "1LL"
-        out = []
-        for signature, statement in zip(self.signatures("__restrict__"), self.bodies(index), strict=True):
-            out.append(
-                f'extern "C" __global__ {signature} {{\n    const int64_t total = {total};\n'
-                f"    {grid_stride('t', 'total')} {{\n{''.join(decompose)}        {statement}\n    }}\n}}\n"
-            )
-        return self.typedef() + "".join(out)
+        kernels = "".join(
+            f'extern "C" __global__ {signature} {{\n{device_loop(index, shape, statement)}'
+            for signature, statement in zip(self.signatures("__restrict__"), self.bodies(index), strict=True)
+        )
+        return self.typedef() + kernels
 
 
 def compile_host(source: str, out: pathlib.Path, compiler: str = "cc", flags: Sequence[str] = ("-O2",)) -> pathlib.Path:

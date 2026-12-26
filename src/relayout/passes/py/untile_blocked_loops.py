@@ -18,17 +18,10 @@ import ast
 import copy
 from collections.abc import Mapping
 
-from relayout.passes.py.common import Array, arguments, breaks, fresh_name, kernel, leaks, names_in, parse
+from relayout.passes.py.common import Array, arguments, breaks, fresh_name, kernel, leaks, names_in, parse, range_args
 from relayout.passes.py.unblock_dimensions import unblock_dimensions, unblock_is_safe
 
-__all__ = ["untile_blocked_loops"]
-
-
-def range_args(node: ast.expr) -> list[ast.expr] | None:
-    """The arguments of ``range(...)`` with keywords absent, else None."""
-    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "range" and not node.keywords:
-        return list(node.args)
-    return None
+__all__ = ["Flatten", "linear", "untile_blocked_loops"]
 
 
 def same(a: ast.AST, b: ast.AST) -> bool:
@@ -50,13 +43,14 @@ def is_sum(node: ast.AST, a: str, b: str) -> bool:
 
 
 def is_min(node: ast.AST, first: str, second: str) -> bool:
-    """``node`` is ``min(first, second)`` in either order."""
+    """``node`` is ``min(first, second)`` in either order, whatever parentheses the two sources have."""
     return (
         isinstance(node, ast.Call)
         and is_name(node.func, "min")
         and len(node.args) == 2
         and not node.keywords
-        and {ast.unparse(node.args[0]), ast.unparse(node.args[1])} == {first, second}
+        and {ast.unparse(node.args[0]), ast.unparse(node.args[1])}
+        == {ast.unparse(parse(first)), ast.unparse(parse(second))}
     )
 
 
@@ -69,23 +63,67 @@ def is_tile_origin(node: ast.AST, i: str, ii: str, K: str) -> bool:
             is_name(offset, ii)
             and isinstance(origin, ast.BinOp)
             and isinstance(origin.op, ast.Mult)
-            and ast.unparse(origin.left) == f"{i} // {K}"
+            and same(origin.left, parse(f"{i} // ({K})"))
             and ast.unparse(origin.right) == K
         ):
             return True
     return False
 
 
-class Substitute(ast.NodeTransformer):
-    """``i + ii`` (and, ``aligned``, ``(i // K) * K + ii``) read as ``k``."""
+#: A linear form: name -> integer coefficient, the constant under "".
+type Linear = dict[str, int]
 
-    def __init__(self, i: str, ii: str, K: str, k: str, aligned: bool) -> None:
-        self.i, self.ii, self.K, self.k, self.aligned = i, ii, K, k, aligned
+
+def linear(node: ast.AST) -> Linear | None:
+    """``node`` as a linear form over names with integer coefficients, else None."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, int) and not isinstance(node.value, bool):
+        return {"": node.value}
+    if isinstance(node, ast.Name):
+        return {node.id: 1}
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
+        inner = linear(node.operand)
+        return None if inner is None else {k: -v for k, v in inner.items()}
+    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub)):
+        left, right = linear(node.left), linear(node.right)
+        if left is None or right is None:
+            return None
+        sign = 1 if isinstance(node.op, ast.Add) else -1
+        out = dict(left)
+        for k, v in right.items():
+            out[k] = out.get(k, 0) + sign * v
+        return {k: v for k, v in out.items() if v != 0}
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult):
+        left, right = linear(node.left), linear(node.right)
+        if left is None or right is None:
+            return None
+        for scale, form in ((left, right), (right, left)):
+            if set(scale) <= {""}:
+                factor = scale.get("", 0)
+                return {k: v * factor for k, v in form.items() if v * factor != 0}
+    return None
+
+
+class Flatten(ast.NodeTransformer):
+    """Every expression of linear form ``form`` read as the variable ``name``."""
+
+    def __init__(self, form: Linear, name: str) -> None:
+        self.form, self.name = form, name
 
     def visit_BinOp(self, node: ast.BinOp) -> ast.AST:
-        if is_sum(node, self.i, self.ii) or (self.aligned and is_tile_origin(node, self.i, self.ii, self.K)):
-            return ast.Name(self.k, ast.Load())
-        return self.generic_visit(node)
+        return ast.Name(self.name, ast.Load()) if linear(node) == self.form else self.generic_visit(node)
+
+
+class FlattenAligned(Flatten):
+    """:class:`Flatten` of ``i + ii``, and of ``(i // K) * K + ii`` for tiles starting at multiples of ``K``."""
+
+    def __init__(self, i: str, ii: str, K: str, name: str) -> None:  # noqa: N803
+        super().__init__({i: 1, ii: 1}, name)
+        self.i, self.ii, self.K = i, ii, K
+
+    def visit_BinOp(self, node: ast.BinOp) -> ast.AST:
+        if is_tile_origin(node, self.i, self.ii, self.K):
+            return ast.Name(self.name, ast.Load())
+        return super().visit_BinOp(node)
 
 
 def blocked_reads(body: list[ast.stmt], i: str, ii: str, K: str) -> dict[str, int]:
@@ -104,8 +142,8 @@ def blocked_reads(body: list[ast.stmt], i: str, ii: str, K: str) -> dict[str, in
 def tile_end(lo: str, hi: str, K: str) -> str:
     """The end of the last tile of ``range(lo, hi, K)``."""
     if lo == "0":
-        return f"({hi} + {K} - 1) // {K} * {K}"
-    return f"{lo} + ({hi} - {lo} + {K} - 1) // {K} * {K}"
+        return f"(({hi}) + ({K}) - 1) // ({K}) * ({K})"
+    return f"({lo}) + (({hi}) - ({lo}) + ({K}) - 1) // ({K}) * ({K})"
 
 
 def untile_one(func: ast.FunctionDef, outer: ast.For, arrays: Mapping[str, Array]) -> ast.FunctionDef | None:
@@ -128,11 +166,11 @@ def untile_one(func: ast.FunctionDef, outer: ast.For, arrays: Mapping[str, Array
         return None
     start, stop = inner_bounds
     stores = {n.id for s in inner.body for n in ast.walk(s) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
-    if {i, ii} & stores or leaks(func, outer, {i, ii}):
-        return None  # a loop variable read after the nest keeps another value (or none) once collapsed
-    if ast.unparse(start) == "0" and (same(stop, parse(K)) or is_min(stop, K, f"{hi} - {i}")):
+    if ({i, ii} | names_in(outer.iter)) & stores or leaks(func, outer, {i, ii}):
+        return None  # a variable read after the nest keeps another value once collapsed, a rebound size ends it early
+    if ast.unparse(start) == "0" and (same(stop, parse(K)) or is_min(stop, K, f"({hi}) - {i}")):
         case, clamped = "A", not same(stop, parse(K))
-    elif is_name(start, i) and (is_sum(stop, i, K) or is_min(stop, f"{i} + {K}", hi)):
+    elif is_name(start, i) and (is_sum(stop, i, K) or is_min(stop, f"{i} + ({K})", hi)):
         case, clamped = "B", not is_sum(stop, i, K)
     else:
         return None
@@ -163,7 +201,8 @@ def untile_one(func: ast.FunctionDef, outer: ast.For, arrays: Mapping[str, Array
         holder = ast.Module([out], [])
         unblock_dimensions(holder, spec)
     k = fresh_name(names_in(out), "_untile_k_")
-    body = [Substitute(i, ii, K, k, aligned).visit(s) for s in nest_inner.body]
+    flatten = FlattenAligned(i, ii, K, k) if aligned else Flatten({i: 1, ii: 1}, k)
+    body = [flatten.visit(s) for s in nest_inner.body]
     if {i, ii} & {n for s in body for n in names_in(s)}:
         return None
     nest.target = ast.Name(k, ast.Store())

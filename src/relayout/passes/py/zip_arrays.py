@@ -15,11 +15,11 @@ from relayout.passes.py.common import (
     add_entry,
     arguments,
     ensure_numpy,
+    keep_sizes,
     kernel,
     statement,
     tuple_text,
 )
-from relayout.passes.py.pack_mpi_buffers import MpiBuffer, pack_mpi_buffers
 from relayout.passes.py.placement import Field, Member, Placement
 from relayout.passes.py.rewrite_accesses import move_array
 
@@ -33,7 +33,6 @@ def zip_arrays(
     arrays: Mapping[str, Array],
     dim: int | None = None,
     function: str | None = None,
-    pending: list[MpiBuffer] | None = None,
 ) -> str:
     """Fuse arrays ``fields`` of ``tree``'s function (shapes and element types in ``arrays``) into the new local
     ``into``: of one element type, stacked along a new dimension at ``dim`` (None: last; ``into[..., k]`` is
@@ -49,12 +48,9 @@ def zip_arrays(
         raise LayoutError(f"zip of {list(fields)}: {into!r} is already a name in {func.name!r}")
     zipped, dtype, placements = zipped_array(fields, arrays, dim)
     ensure_numpy(tree)
-    own: list[MpiBuffer] = [] if pending is None else pending
     for field, placement in zip(fields, placements, strict=True):
-        move_array(func, field, into, placement, arrays[field].shape, None, own)
+        move_array(func, field, into, placement, keep_sizes(func, field, arrays[field].shape))
     add_entry(func, [statement(f"{into} = np.zeros({tuple_text(zipped.shape)}, dtype={dtype})")])
-    if pending is None:
-        pack_mpi_buffers(func, own)
     return into
 
 
