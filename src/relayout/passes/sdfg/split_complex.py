@@ -232,14 +232,18 @@ def check_tasklet(state: SDFGState, node: nodes.Tasklet, parts: Collection[str],
         lower_complex(node.code.as_string, reads, writes)
 
 
+def moves_data(node: nodes.Node) -> bool:
+    """Whether ``node`` is an MPI exchange. DaCe's standard Reduce shares its name with the MPI node."""
+    return type(node).__name__ in MOVING_NODES and not issubclass(type(node), SumReduce)
+
+
 def check_library(state: SDFGState, node: Any, parts: Mapping[str, Sequence[str]]) -> None:
     """A library node is split when one node per part does its work, or when it is a product."""
     kind = type(node).__name__
     if kind in PRODUCT_NODES:
         product_of(state, node, {name: (pair[0], pair[-1]) for name, pair in parts.items()})
         return
-    summing = issubclass(type(node), SumReduce)  # DaCe's standard Reduce shares its name with the MPI node
-    moves = kind in MOVING_NODES and not summing
+    summing, moves = issubclass(type(node), SumReduce), moves_data(node)
     if not (moves or kind in PART_WISE_NODES or summing):
         raise LayoutError(
             f"split: library node {node.label!r} ({kind}) computes on complex values and has no split form"
@@ -360,7 +364,7 @@ def split_state(
             for edge in [e for e in state.all_edges(node) if e.data.is_empty()]:
                 if edge in state.edges() and (edge.src in pair and edge.dst in pair):
                     state.remove_edge(edge)
-            if type(node).__name__ in MOVING_NODES:  # every rank posts the parts' messages in one order
+            if moves_data(node):  # every rank posts the parts' messages in one order
                 state.add_nedge(pair[0], pair[1], dace.Memlet())
     for node in old:
         state.remove_node(node)

@@ -31,7 +31,7 @@ from dace.transformation.dataflow.tasklet_fusion import TaskletFusion
 from relayout.passes.sdfg.common import LayoutError, copy_through_tasklets, data_name, remove_path_edge
 from relayout.passes.sdfg.complex_arithmetic import raise_complex
 from relayout.passes.sdfg.complex_gemm import PRODUCT_NODES, merge_gemms, mergeable_products
-from relayout.passes.sdfg.split_complex import MOVING_NODES
+from relayout.passes.sdfg.split_complex import moves_data
 
 __all__ = ["zip_complex"]
 
@@ -218,7 +218,8 @@ def zip_state(state: SDFGState, by_part: Mapping[str, tuple[str, int]]) -> None:
             whole = state.add_access(name)
             for node in re_nodes[k : k + 1] + im_nodes[k : k + 1]:
                 joined[node] = whole
-    joined.update(twin_exchanges(state, by_part))
+    twins = twin_exchanges(state, by_part)
+    joined.update(twins)
     leaves: OrderedDict[tuple[object, ...], dict[int, MultiConnectorEdge[dace.Memlet]]] = OrderedDict()
     old_edges = []
     for node in [n for n in joined if isinstance(n, nodes.AccessNode)]:
@@ -234,6 +235,9 @@ def zip_state(state: SDFGState, by_part: Mapping[str, tuple[str, int]]) -> None:
                     raise LayoutError(f"zip: {leaf.data} meets another path of the same part at one end")
                 found[k] = leaf
             old_edges.extend(tree)
+    for edge in [e for node in twins for e in state.all_edges(node)]:
+        if edge.data.is_empty() and edge in state.edges():
+            ordering(state, edge, joined)  # the exchanges keep their order, which every rank has to share
     reads: dict[nodes.Tasklet, dict[str, dict[int, str]]] = {}
     writes: dict[nodes.Tasklet, dict[str, dict[int, str]]] = {}
     for key, found in leaves.items():
@@ -243,7 +247,9 @@ def zip_state(state: SDFGState, by_part: Mapping[str, tuple[str, int]]) -> None:
             remove_path_edge(state, edge)
     for node in OrderedDict.fromkeys(joined):
         if node not in joined.values() and node in state.nodes():
+            controls = [e.src for e in state.in_edges(node)]  # the root or peer of a twin exchange
             state.remove_node(node)
+            state.remove_nodes_from([n for n in OrderedDict.fromkeys(controls) if state.degree(n) == 0])
     for tasklet in OrderedDict.fromkeys([*reads, *writes]):
         zip_tasklet(state, tasklet, reads.get(tasklet, {}), writes.get(tasklet, {}))
 
@@ -268,18 +274,25 @@ def twin_exchanges(state: SDFGState, by_part: Mapping[str, tuple[str, int]]) -> 
     real: dict[tuple[object, ...], nodes.Node] = {}
     imaginary: dict[tuple[object, ...], nodes.Node] = {}
     for node in state.nodes():
-        if not isinstance(node, nodes.LibraryNode) or type(node).__name__ not in MOVING_NODES:
+        if not isinstance(node, nodes.LibraryNode) or not moves_data(node):
             continue
-        moved = {
-            (e.src_conn if e.src is node else e.dst_conn, e.data.data) for e in state.all_edges(node) if e.data.data
+        ends = {
+            (str(e.src_conn if e.src is node else e.dst_conn), e.data.data, str(e.data.subset))
+            for e in state.all_edges(node)
+            if e.data.data
         }
+        moved = {(conn, array) for conn, array, _ in ends if conn.endswith("buffer")}
         if not moved or any(array not in by_part for _, array in moved):
             continue
+        control = frozenset(end for end in ends if not end[0].endswith("buffer"))  # a root, a peer, a tag
         ks = {by_part[array][1] for _, array in moved}
         if len(ks) != 1:
             raise LayoutError(f"zip: MPI node {node.label!r} moves real and imaginary parts at once")
-        key = (type(node).__name__, node.label, frozenset((conn, by_part[array][0]) for conn, array in moved))
-        (real if ks.pop() == 0 else imaginary)[key] = node
+        key = (type(node).__name__, node.label, frozenset((conn, by_part[array][0]) for conn, array in moved), control)
+        found = real if ks.pop() == 0 else imaginary
+        if key in found:
+            raise LayoutError(f"zip: {node.label!r} exchanges the same part twice in one state; its twin is ambiguous")
+        found[key] = node
     if set(real) != set(imaginary):
         raise LayoutError("zip: an MPI exchange of one part has no twin exchanging the other")
     return {imaginary[key]: real[key] for key in real} | {real[key]: real[key] for key in real}
@@ -370,7 +383,8 @@ def complex_connector(tasklet: nodes.Tasklet, part_conns: Mapping[int, str]) -> 
     """The connector of the complex value whose parts ``tasklet`` takes through ``part_conns``: their common
     stem (``x`` of ``x__re`` and ``x__im``), else a new name."""
     stems = {conn.removesuffix("__re").removesuffix("__im") for conn in part_conns.values()}
-    name = stems.pop() if len(stems) == 1 else "_".join(part_conns[k] for k in sorted(part_conns))
+    stem = stems.pop() if len(stems) == 1 else ""
+    name = stem or "_".join(part_conns[k] for k in sorted(part_conns))
     taken = set(tasklet.in_connectors) | set(tasklet.out_connectors)
     while name in taken or name in part_conns.values():
         name = f"{name}_z"

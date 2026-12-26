@@ -13,10 +13,12 @@ import dace
 from tests.conftest import LAYOUT_CASES, mpi_or_skip, variant
 from dace import nodes
 from dace.sdfg.utils import distributed_compile
+from dace.libraries.comm.nodes.bcast import Bcast
 from dace.libraries.comm.nodes.node import CommNode
 from relayout.passes.sdfg.pack_mpi_buffers import MpiBuffer, pack_mpi_buffers
 from relayout.passes.sdfg.relayout_array import relayout_array
 from relayout.passes.sdfg.zip_arrays import zip_arrays
+from relayout.passes.sdfg.zip_complex import zip_complex
 from relayout.passes.sdfg.apply_requests import apply_requests
 from relayout.passes.sdfg.common import LayoutError
 from relayout.requests import parse_requests
@@ -192,6 +194,59 @@ def test_a_blocking_exchange_splits_into_one_per_part(program: object) -> None:
         if str(e.dst_conn if e.dst is node else e.src_conn).endswith("buffer")
     }
     assert moved <= {"X_re", "X_im", "Y_re", "Y_im"}, moved
+
+
+def chained_broadcasts() -> dace.SDFG:
+    sdfg = dace.SDFG("chained_broadcasts")
+    sdfg.add_array("X", [4], dace.complex128)
+    sdfg.add_scalar("root", dace.int32)
+    state = sdfg.add_state()
+    source = state.add_read("X")
+    for name in ("first", "second"):
+        node = Bcast(name)
+        state.add_node(node)
+        state.add_edge(source, None, node, "_inbuffer", dace.Memlet("X[0:4]"))
+        state.add_edge(state.add_read("root"), None, node, "_root", dace.Memlet("root[0]"))
+        source = state.add_access("X")
+        state.add_edge(node, "_outbuffer", source, None, dace.Memlet("X[0:4]"))
+    return sdfg
+
+
+@pytest.mark.parametrize("whole", ["X", "joined"])
+def test_split_exchanges_zip_back_into_one_with_one_root(whole: str) -> None:
+    """Reproducer (never remove): zip passed over an exchange with a root, whose two halves stayed apart, and named
+    the value a split converts '' when it zips to a new name."""
+    sdfg = chained_broadcasts()
+    split_parts(sdfg)
+    assert sum(isinstance(node, CommNode) for node, _ in sdfg.all_nodes_recursive()) == 4
+    zip_complex(sdfg, {whole: ("X_re", "X_im")})
+    sdfg.validate()
+    held = [(node, state) for state in sdfg.states() for node in state.nodes() if isinstance(node, CommNode)]
+    assert sorted(node.label for node, _ in held) == ["first", "second"]
+    for node, state in held:
+        assert sorted(str(e.dst_conn) for e in state.in_edges(node)) == ["_inbuffer", "_root"]
+        assert {e.data.data for e in state.all_edges(node)} == {whole, "root"}
+
+
+def test_zipped_exchanges_keep_the_order_of_their_halves() -> None:
+    """Reproducer (never remove): the order between two exchanges went with the imaginary half that carried it."""
+    sdfg = dace.SDFG("ordered_broadcasts")
+    state = sdfg.add_state()
+    last = None
+    for array in ("A", "B"):
+        for part in ("re", "im"):
+            name = f"{array}_{part}"
+            sdfg.add_transient(name, [4], dace.float64)
+            node = Bcast(array)
+            state.add_node(node)
+            state.add_edge(state.add_read(name), None, node, "_inbuffer", dace.Memlet(f"{name}[0:4]"))
+            state.add_edge(node, "_outbuffer", state.add_write(name), None, dace.Memlet(f"{name}[0:4]"))
+            if last is not None:
+                state.add_nedge(last, node, dace.Memlet())
+            last = node
+    zip_complex(sdfg, {"A": ("A_re", "A_im"), "B": ("B_re", "B_im")})
+    ordered = [(e.src.label, e.dst.label) for e in state.edges() if e.data.is_empty()]
+    assert ordered == [("A", "B")]
 
 
 def test_a_nonblocking_exchange_of_a_split_array_is_refused() -> None:
