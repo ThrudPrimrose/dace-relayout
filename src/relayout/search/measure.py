@@ -18,6 +18,7 @@ from dataclasses import dataclass
 import dace
 import numpy
 from dace import nodes
+from dace.codegen.instrumentation.report import DurationEvent
 
 from relayout.passes.sdfg.common import CONVERSION
 from relayout.ops import Location
@@ -105,7 +106,7 @@ def on_gpu(state: dace.SDFGState) -> bool:
 
 
 def compute_timer(sdfg: dace.SDFG, run: Run, reps: int, warmup: int) -> Timing:
-    """The time of the states that compute, by DaCe timers or GPU events set on ``sdfg`` in place. Raises when a run
+    """The time of the states that compute, over all their runs, by DaCe timers or GPU events set on ``sdfg`` in place. Raises when a run
     writes no fresh report."""
     for state in sdfg.states():
         if not is_conversion(state) and any(isinstance(n, nodes.CodeNode) for n in state.nodes()):
@@ -120,16 +121,15 @@ def compute_timer(sdfg: dace.SDFG, run: Run, reps: int, warmup: int) -> Timing:
         report = sdfg.get_latest_report()
         if path is None or path == previous or report is None:
             raise RuntimeError(f"compute_timer: run {rep} of {sdfg.name!r} wrote no fresh instrumentation report")
+        # dace times each copy inside a timed state too, on every thread: only the state's own timer counts
         durations = [
-            sum(values) / len(values)
-            for by_state in report.durations.values()
-            for by_node in by_state.values()
-            for values in by_node.values()
-            if values
+            event.duration
+            for event in report.events
+            if isinstance(event, DurationEvent) and (event.category == "GPU" or event.uuid[2] == -1)
         ]
         if not durations:
             raise RuntimeError(f"compute_timer: {sdfg.name!r} has no state that computes")
-        samples.append(sum(durations) * 1e-3)
+        samples.append(sum(durations) * 1e-6)
     return Timing(tuple(samples))
 
 
@@ -138,6 +138,11 @@ def one_stream() -> Iterator[None]:
     """dace emits one GPU stream, so events around a call see all its kernels; compile inside."""
     with dace.config.set_temporary("compiler", "cuda", "max_concurrent_streams", value=-1):
         yield
+
+
+def agrees(out: numpy.ndarray, reference: numpy.ndarray) -> bool:
+    """Whether a candidate computed ``reference``: up to rounding, or exactly where nothing rounds."""
+    return numpy.allclose(out, reference) if reference.dtype.kind in "fc" else numpy.array_equal(out, reference)
 
 
 @dataclass(frozen=True, slots=True)
@@ -171,7 +176,7 @@ def sweep(
             except Exception as error:  # noqa: BLE001  # any build or run failure disqualifies the candidate alone
                 result.error = f"{type(error).__name__}: {error}"
                 continue
-            result.correct = all(k in out and numpy.allclose(out[k], v) for k, v in reference.items())
+            result.correct = all(k in out and agrees(out[k], v) for k, v in reference.items())
             if result.correct:
                 checked.append((result, sdfg))
         for result, sdfg in checked:

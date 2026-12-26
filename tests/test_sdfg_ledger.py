@@ -12,7 +12,7 @@ from dace.libraries.comm.nodes import Barrier, Gather
 from dace.libraries.standard import Reduce
 from relayout.corpus import e6_indirect_stencil, k19_omen_batched_gemm
 from relayout.corpus.omen_sse.sse_mpi import sse_mpi
-from relayout.search.ledger import comm_messages, sdfg_ledger, wire_bytes
+from relayout.search.ledger import Ledger, comm_messages, sdfg_ledger, wire_bytes
 
 
 @dace.program
@@ -35,11 +35,17 @@ def test_collective_message_and_wire_formulas() -> None:
         comm_messages("Frobnicate", 4)
 
 
-@pytest.mark.extended
+def exchange_of(ledger: Ledger) -> Ledger:
+    """The kernels of ``sse_mpi`` around its Alltoall. The rest multiplies matrices under an ``if``: no static count."""
+    (branch,) = [k for k in ledger.kernels if k.unmodeled]
+    assert "ConditionalBlock" in branch.unmodeled[0]
+    return Ledger(tuple(k for k in ledger.kernels if k is not branch))
+
+
 def test_omen_redistribution_wire_bytes_exclude_the_self_chunk() -> None:
     sdfg = sse_mpi.to_sdfg(simplify=True)
     symbols = {"P": 2, "Nkzl": 2, "NEl": 2, "NE": 4, "Nqz": 2, "Nw": 2, "N3D": 2, "NA": 6, "NB": 2, "Norb": 3}
-    ledger = sdfg_ledger(sdfg, symbols, line_bytes=64, sector_bytes=64)
+    ledger = exchange_of(sdfg_ledger(sdfg, symbols, line_bytes=64, sector_bytes=64, strict=False))
     calls = [call for kernel in ledger.kernels for call in kernel.comm]
     assert len(calls) == 1
     assert calls[0].operation == "Alltoall"
@@ -53,20 +59,15 @@ def test_omen_redistribution_wire_bytes_exclude_the_self_chunk() -> None:
     assert moved >= calls[0].bytes_moved
 
 
-@pytest.mark.extended
 def test_local_kernel_has_no_communication() -> None:
-    # The inner Norb reduction is a scalar loop the ledger refuses to price; the outer map still counts.
+    """The inner Norb reduction is a scalar loop in a nested SDFG: each of its iterations reads one element of both
+    operands, and the result is written once."""
     sdfg = k19_omen_batched_gemm.batched_gemm.to_sdfg(simplify=True)
-    symbols = {"Batch": 4, "Norb": 3}
-    ledger = sdfg_ledger(sdfg, symbols, strict=False)
-    assert any(kernel.unmodeled for kernel in ledger.kernels)
-    messages = sum(kernel.total_messages() for kernel in ledger.kernels)
-    moved = sum(kernel.total_bytes() for kernel in ledger.kernels)
-    assert messages > 0
-    assert moved > 0
+    ledger = sdfg_ledger(sdfg, {"Batch": 4, "Norb": 3}, line_bytes=16, sector_bytes=16)
     assert all(not kernel.comm for kernel in ledger.kernels)
-    with pytest.raises(ValueError, match="unmodeled"):
-        ledger.totals()
+    messages = {name: counts[0] for kernel in ledger.kernels for name, counts in kernel.arrays.items()}
+    assert messages == {"Gb": 4 * 3**3, "Hb": 4 * 3**3, "out": 4 * 3**2}
+    assert ledger.totals() == (252, 16 * (108 + 108 + 2 * 36))
 
 
 def test_a_local_reduce_is_not_communication() -> None:
@@ -84,7 +85,6 @@ def test_a_local_reduce_is_not_communication() -> None:
     assert all(not kernel.comm for kernel in ledger.kernels)
 
 
-@pytest.mark.extended
 def test_indirect_access_raises_in_strict_mode() -> None:
     sdfg = e6_indirect_stencil.indirect_stencil.to_sdfg(simplify=True)
     symbols = {"NC": 8, "NV": 8, "NE": 12, "NL": 4}
@@ -96,10 +96,9 @@ def test_indirect_access_raises_in_strict_mode() -> None:
         ledger.totals()
 
 
-def test_scalar_loop_is_unmodeled() -> None:
+def test_a_scalar_loop_counts_every_iteration() -> None:
     sdfg = scalar_loop.to_sdfg(simplify=True)
-    with pytest.raises(ValueError, match="no top-level map nest"):
-        sdfg_ledger(sdfg, {})
+    assert sdfg_ledger(sdfg, {}, line_bytes=8, sector_bytes=8).totals() == (10, 2 * 8 * 10)
 
 
 def test_barrier_needs_no_buffer() -> None:
@@ -119,11 +118,10 @@ def test_unpriced_communication_is_unmodeled() -> None:
         sdfg_ledger(sdfg, {}, ranks=2)
 
 
-@pytest.mark.extended
 def test_network_time_does_not_charge_latency_twice() -> None:
     sdfg = sse_mpi.to_sdfg(simplify=True)
     symbols = {"P": 2, "Nkzl": 1, "NEl": 1, "NE": 2, "Nqz": 1, "Nw": 1, "N3D": 1, "NA": 2, "NB": 1, "Norb": 1}
-    ledger = sdfg_ledger(sdfg, symbols)
+    ledger = exchange_of(sdfg_ledger(sdfg, symbols, strict=False))
     call = next(c for kernel in ledger.kernels for c in kernel.comm)
     latency, inverse_bandwidth = 1e-6, 1.0 / 1e9
     byte_time = call.bytes_moved * inverse_bandwidth
