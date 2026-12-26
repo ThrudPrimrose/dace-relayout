@@ -2,9 +2,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Initial experiments
 
-Standalone drivers for the first experimental slice, plus `icon_halo_exchange.py`, a pure library
-(no CLI, no JSON) with the single-rank reference and the ownership-to-peer derivation the
-communication experiments build on. Each driver prints a Markdown summary and writes JSON
+Standalone drivers for the first experimental slice. Each driver prints a Markdown summary and writes JSON
 with the raw repetitions; driver JSON records carry `"kind": "measured"` or `"kind": "fitted"`.
 The analysis and measurement protocol are in [docs/mpi_cost_models.rst](../../docs/mpi_cost_models.rst).
 
@@ -49,16 +47,14 @@ mpirun -n 2 python examples/initial_experiments/icon_cell_exchange.py --out icon
 ```
 
 A synthetic three-cell-neighbor exchange plus consuming stencil in three physical layouts, with equal message
-entries and wire bytes. It is a control, not an ICON application result (sources in
-[docs/corpus.rst](../../docs/corpus.rst)).
+entries and wire bytes. It is a control, not an ICON application result.
 
 ## Tests
 
 The pure tests run without MPI:
 
 ```bash
-pytest -q tests/test_mpi_cost_models.py tests/test_icon_halo_exchange.py tests/test_omen_transpose.py \
-    tests/test_icon_cell_exchange.py
+pytest -q tests/test_mpi_cost_models.py tests/test_omen_transpose.py tests/test_icon_cell_exchange.py
 ```
 
 The MPI tests need two ranks (the pure sizing tests in `test_mpi_microbenchmarks.py` also run
