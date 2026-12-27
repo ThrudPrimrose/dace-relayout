@@ -368,7 +368,7 @@ wheels = [
 
 [[package]]
 name = "dace-fortran"
-version = "2.0.0a8"
+version = "2.0.0a9"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "fparser" },
@@ -377,9 +377,9 @@ dependencies = [
     { name = "numpy" },
     { name = "ordered-set" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/9f/ec/cd91c85fd80f07f62658124303adb9a06a3964fdefb053f2a07e1ae84296/dace_fortran-2.0.0a8.tar.gz", hash = "sha256:b2e2f96ab85052fdd08e849a884bad21b62ff71cac559953d244b00f1991c6f6", size = 1075794, upload-time = "2026-12-26T12:36:17.843Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/8d/17/1dfa18ab2d42a48398f7ec18414611ba50efd96f54f855374ab6989838ae/dace_fortran-2.0.0a9.tar.gz", hash = "sha256:78313b6e1647b2a54ec97a6d472d76ee1490d897f8e7e4b51d1a1ecf0a77bb53", size = 760714, upload-time = "2026-12-27T07:50:00.591Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/00/c7/f0078b583673ce844d3f9fd7b2b5b455c15fd13844ad843f2f6461da0778/dace_fortran-2.0.0a8-py3-none-any.whl", hash = "sha256:dfc92ad4f8fe28561f5fb00de70698e9b86067a158301fa6c8f04b6a51200513", size = 1140892, upload-time = "2026-12-26T12:36:15.898Z" },
+    { url = "https://files.pythonhosted.org/packages/b6/bc/fba9793a00d10265292f7d911feb64933e766a2b5958230325f20512ce1a/dace_fortran-2.0.0a9-py3-none-any.whl", hash = "sha256:5fb15bf4384c0fca6171ded8464ee5c52f4b4a7624fe4a3471fbbfc8f1afe9a3", size = 823596, upload-time = "2026-12-27T07:49:58.88Z" },
 ]
 
 [package.optional-dependencies]
@@ -417,6 +417,7 @@ dev = [
     { name = "pyright", extra = ["nodejs"] },
     { name = "pytest" },
     { name = "pytest-timeout" },
+    { name = "pytest-xdist" },
     { name = "ruff" },
     { name = "scipy" },
 ]
@@ -450,6 +451,7 @@ dev = [
     { name = "pyright", extras = ["nodejs"] },
     { name = "pytest" },
     { name = "pytest-timeout" },
+    { name = "pytest-xdist" },
     { name = "ruff" },
     { name = "scipy" },
 ]
@@ -458,7 +460,7 @@ docs = [
     { name = "sphinx-autodoc-typehints" },
     { name = "sphinx-rtd-theme" },
 ]
-fortran = [{ name = "dace-fortran", extras = ["dace-extended"], specifier = ">=2.0.0a8" }]
+fortran = [{ name = "dace-fortran", extras = ["dace-extended"], specifier = ">=2.0.0a9" }]
 
 [[package]]
 name = "dill"
@@ -485,6 +487,15 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/ae/b6/03bb70946330e88ffec97aefd3ea75ba575cb2e762061e0e62a213befee8/docutils-0.22.4.tar.gz", hash = "sha256:4db53b1fde9abecbb74d91230d32ab626d94f6badfc575d6db9194a49df29968", size = 2291750, upload-time = "2025-12-18T19:00:26.443Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/02/10/5da547df7a391dcde17f59520a231527b8571e6f46fc8efb02ccb370ab12/docutils-0.22.4-py3-none-any.whl", hash = "sha256:d0013f540772d1420576855455d050a2180186c91c15779301ac2ccb3eeb68de", size = 633196, upload-time = "2025-12-18T19:00:18.077Z" },
+]
+
+[[package]]
+name = "execnet"
+version = "2.1.2"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/bf/89/780e11f9588d9e7128a3f87788354c7946a9cbb1401ad38a48c4db9a4f07/execnet-2.1.2.tar.gz", hash = "sha256:63d83bfdd9a23e35b9c6a3261412324f964c2ec8dcd8d3c6916ee9373e0befcd", size = 166622, upload-time = "2025-11-12T09:56:37.75Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/ab/84/02fc1827e8cdded4aa65baef11296a9bbe595c474f0d6d758af082d849fd/execnet-2.1.2-py3-none-any.whl", hash = "sha256:67fba928dd5a544b783f6056f449e5e3931a5c378b128bc18501f7ea79e296ec", size = 40708, upload-time = "2025-11-12T09:56:36.333Z" },
 ]
 
 [[package]]
@@ -1356,6 +1367,20 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/ac/82/4c9ecabab13363e72d880f2fb504c5f750433b2b6f16e99f4ec21ada284c/pytest_timeout-2.4.0.tar.gz", hash = "sha256:7e68e90b01f9eff71332b25001f85c75495fc4e3a836701876183c4bcfd0540a", size = 17973, upload-time = "2025-05-05T19:44:34.99Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/fa/b6/3127540ecdf1464a00e5a01ee60a1b09175f6913f0644ac748494d9c4b21/pytest_timeout-2.4.0-py3-none-any.whl", hash = "sha256:c42667e5cdadb151aeb5b26d114aff6bdf5a907f176a007a30b940d3d865b5c2", size = 14382, upload-time = "2025-05-05T19:44:33.502Z" },
+]
+
+[[package]]
+name = "pytest-xdist"
+version = "3.9.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "execnet" },
+    { name = "pluggy" },
+    { name = "pytest" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/c4/b3/4ffa3bf16345aa32a161d0cc68de837fb9a01824e37d855d6bedbe5ee57c/pytest_xdist-3.9.0.tar.gz", hash = "sha256:be6fc4abb8221993f209b7b10ff02a00c98c42b14cf891b917bd56910ac2d1c8", size = 95780, upload-time = "2026-12-11T10:54:03.92Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/65/9e/9993bf7c539a34201a31328348358bab41816f938a448eb59f25b31a2f73/pytest_xdist-3.9.0-py3-none-any.whl", hash = "sha256:e382b84c0dbd00d6183b03ca2e10a1f39778e0fadc9f36a50096417bbb577186", size = 48406, upload-time = "2026-12-11T10:54:02.553Z" },
 ]
 
 [[package]]

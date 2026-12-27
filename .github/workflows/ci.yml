@@ -42,7 +42,7 @@ jobs:
         run: uv run --no-sync mypy
       - if: matrix.flavour == 'dace-extended'
         run: uv run --no-sync pyright
-      - run: uv run --no-sync pytest -q -rfEs tests
+      - run: uv run --no-sync pytest -q -rfEs -n auto tests
         env:
           OMP_NUM_THREADS: "1"
   mpi:
