@@ -37,10 +37,10 @@ mpi = ["mpi4py>=4.1.2"]
 # Groups are for a checkout and never published.
 [dependency-groups]
 # scipy: the rank correlations of examples/initial_experiments/mpi_cost_models.py.
-dev = ["pytest", "pytest-timeout", "ruff", "pre-commit", "mypy", "pyright[nodejs]", "scipy"]
+dev = ["pytest", "pytest-timeout", "pytest-xdist", "ruff", "pre-commit", "mypy", "pyright[nodejs]", "scipy"]
 docs = ["sphinx>=7", "sphinx-rtd-theme", "sphinx-autodoc-typehints"]
 # The Fortran kernels, on DaCe extended only.
-fortran = ["dace-fortran[dace-extended]>=2.0.0a8"]
+fortran = ["dace-fortran[dace-extended]>=2.0.0a9"]
 
 [tool.uv]
 # `dace` and `dace-extended` both install the `dace` package: never both. The Fortran group brings dace-extended.
