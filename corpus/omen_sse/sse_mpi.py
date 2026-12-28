@@ -1,11 +1,11 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Distributed SSE: G arrives energy-distributed (as the RGF phase produces it), SSE runs momentum-distributed.
+"""Distributed SSE.
 
-Rank r owns energies [r*NEl, (r+1)*NEl) of G and momenta [r*Nkzl, (r+1)*Nkzl) of Sigma. One Alltoall moves
-G between the two distributions. Both packs are contiguous block copies (chunk d is
-Gl[d*Nkzl:(d+1)*Nkzl]); the unpack writes P x Nkzl blocks into Gk. The layout lever is the unpack block
-granularity, not a transpose.
+``G`` arrives distributed by energy. SSE runs distributed by momentum.
+One Alltoall moves ``G`` between the two.
+The packs are contiguous copies. The unpack writes ``P x Nkzl`` blocks into ``Gk``.
+The layout decides the size of these blocks.
 """
 
 import dace

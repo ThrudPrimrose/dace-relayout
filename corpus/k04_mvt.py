@@ -1,17 +1,15 @@
 # Copyright 2019-2026 ETH Zurich and the DaCe authors. All rights reserved.
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""k04 mvt -- the "layouts are global" witness (PolyBench mvt, reduction form).
+"""PolyBench mvt: one matrix read in both orientations.
 
-    x1[i] = sum_j A[i,j] * y1[j]     (row-streaming of A)
-    x2[j] = sum_i A[i,j] * y2[i]     (column-streaming of A)
+    x1[i] = sum_j A[i,j] * y1[j]     reads rows of A
+    x2[j] = sum_i A[i,j] * y2[i]     reads columns of A
 
-One array ``A`` is read in BOTH orientations, so no single physical layout is best for both nests --
-the global layout decision the sweep explores by permuting ``A`` (row-major vs column-major). The
-permutation is transparent, so every candidate must reproduce the oracle.
+No single layout of ``A`` suits both nests. The sweep permutes ``A``.
+The reductions are not BLAS calls. A BLAS call packs its operands and hides the layout.
 
-Source: Pouchet & Yuki, PolyBench/C 4.2; Ziogas et al., NPBench (ICS'21). Reduction (not BLAS gemv)
-form so the layout is honest -- BLAS packs operands internally and would hide it.
+Source: Pouchet and Yuki, PolyBench/C 4.2. Ziogas et al., NPBench, ICS'21.
 """
 
 from collections.abc import Callable

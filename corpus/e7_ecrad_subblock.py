@@ -1,21 +1,11 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""e7 ecRad subblock isolate -- wavelength versus horizontal parallelism.
+"""ecRad flux kernel: ``flux[jg, jk, c] = trans[jg, jk] * src[jg, jk, c]``.
 
-Minimal ecRad layout kernel: shortwave/longwave fluxes over ``ng``
-wavelengths, ``nlev`` levels, and ``ncol`` reduced-grid columns processed in
-``nproma_sub``-sized subblocks so one subblock stays resident::
+It runs over ``ng`` wavelengths, ``nlev`` levels and ``ncol`` columns in blocks of ``nproma_sub``.
+The layout decisions are subblocking, loop order and the size of ``ng``.
 
-    flux[jg, jk, c] = trans[jg, jk] * src[jg, jk, c]
-
-Layout decisions: ``(ng, nlev, nproma_sub)`` subblocking (T1), horizontal
-``GANG`` plus wavelength ``WORKER VECTOR`` without transposing loops (T2),
-and gas-optics spectral shrink of ``ng`` (T3). Both loop orders are tested
-against the same oracle.
-
-Fortran mapping: Fortran ``flux(ng, nlev, ncol)`` column-major (``ng``
-fastest) mirrors numpy ``flux[ncol, nlev, ng]`` row-major (``ng`` fastest).
-Logical ``(jg, jk, c)`` indices are identical.
+The Fortran ``flux(ng, nlev, ncol)`` holds the numpy ``flux[ncol, nlev, ng]``.
 """
 
 from collections.abc import Callable
@@ -63,5 +53,5 @@ def make_inputs(ng: int, nlev: int, ncol: int, seed: int = 0) -> dict[str, numpy
 def run_closure(
     inputs: Arrays, ng: int, nlev: int, ncol: int
 ) -> Callable[[dace.SDFG], dict[str, npt.NDArray[numpy.generic]]]:
-    """Bind a fresh zeroed flux each call."""
+    """Return a runner that binds a zeroed flux."""
     return bind_run(inputs, {"flux": lambda: numpy.zeros((ng, nlev, ncol))}, {"Ng": ng, "Nlev": nlev, "Ncol": ncol})

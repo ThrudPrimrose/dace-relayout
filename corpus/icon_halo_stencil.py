@@ -1,14 +1,11 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""ICON-inspired semi-structured communication control, not an ICON equation or grid.
+"""A semi-structured halo stencil, modelled on ICON. It is not an ICON equation or grid.
 
-The synthetic periodic control has three entity types and explicit connectivity: each cell reads its
-center and three cell neighbors, three incident edges, and three incident vertices at the same level.
-That isolates owned/halo packing and indirect access. The global cell identifier is the flattened
-``(block, lane)`` identifier ``block * nproma + lane``; no partial final block is padded into the mesh.
-
-Pattern source (ICON ``release-2026.10-public``): the grid domain carries three-entry cell connectivity,
-and three-dimensional fields are synchronized through exchange routines.
+A periodic mesh has cells, edges and vertices with explicit connectivity.
+Each cell reads itself, three cells, three edges and three vertices of the same level.
+This isolates halo packing and indirect access.
+A global cell identifier is ``block * nproma + lane``. No block is partial.
 """
 
 from dataclasses import dataclass
@@ -20,7 +17,7 @@ import numpy.typing as npt
 
 @dataclass(frozen=True, slots=True)
 class Mesh:
-    """A synthetic global control mesh and its level-dependent coefficients."""
+    """A global mesh and its level coefficients."""
 
     cells: int
     levels: int
@@ -35,13 +32,13 @@ class Mesh:
         return -(-self.cells // self.nproma)
 
     def block_lane(self, identifiers: npt.NDArray[np.int64]) -> tuple[npt.NDArray[np.int64], ...]:
-        """Global identifiers as their two semi-structured components."""
+        """Split global identifiers into block and lane."""
         return identifiers // self.nproma, identifiers % self.nproma
 
 
 @dataclass(frozen=True, slots=True)
 class EntityPartition:
-    """One entity type's owned-plus-halo indexing and deduplicated point-to-point messages."""
+    """Owned and halo indices of one entity type, with one message per peer."""
 
     owned: npt.NDArray[np.int64]
     extended: npt.NDArray[np.int64]
@@ -69,7 +66,7 @@ class EntityPartition:
 
 @dataclass(frozen=True, slots=True)
 class LocalProblem:
-    """All local connectivity and logical fields (ghosts initially NaN) for one rank."""
+    """Connectivity and fields of one rank. Ghost cells start as NaN."""
 
     mesh: Mesh
     ranks: int
@@ -84,14 +81,14 @@ class LocalProblem:
 
 
 def owners(count: int, ranks: int, identifiers: npt.NDArray[np.int64]) -> npt.NDArray[np.int64]:
-    """The balanced contiguous owner of every global identifier."""
+    """The owner rank of every global identifier. Each rank owns a contiguous block."""
     if count < 1 or ranks < 1:
         raise ValueError("the entity and rank counts must be positive")
     return identifiers * ranks // count
 
 
 def make_mesh(cells: int = 19, levels: int = 4, nproma: int = 4, reverse: bool = False) -> Mesh:
-    """Make an explicit three-neighbor control; ``reverse`` reverses slots, not their multiset."""
+    """Make a mesh. ``reverse`` reverses the order of the neighbour slots."""
     if cells < 8 or levels < 1 or nproma < 1:
         raise ValueError("the control needs at least 8 cells, one level and a positive nproma")
     identifiers = np.arange(cells, dtype=np.int64)
@@ -115,14 +112,14 @@ def make_mesh(cells: int = 19, levels: int = 4, nproma: int = 4, reverse: bool =
 
 
 def field_values(count: int, levels: int, entity: int) -> npt.NDArray[np.float64]:
-    """Deterministic non-symmetric values, so an index permutation cannot cancel out."""
+    """Fixed values without symmetry, so an index permutation does not cancel out."""
     identifiers = np.arange(count, dtype=np.float64)[:, None]
     level = np.arange(levels, dtype=np.float64)[None, :]
     return entity * 0.125 + (identifiers + 1) / 32 + (level + 1) / 128 + ((identifiers * 17 + level * 13) % 11) / 256
 
 
 def partition(table: npt.NDArray[np.int64], total: int, ranks: int, rank: int) -> EntityPartition:
-    """Plan deduplicated messages for one entity type from a cell-to-entity connectivity table."""
+    """Plan the messages of one entity type from its connectivity table."""
     if not 0 <= rank < ranks:
         raise ValueError(f"rank {rank} is outside 0..{ranks - 1}")
     rank_owners = owners(total, ranks, np.arange(total, dtype=np.int64))
@@ -170,7 +167,7 @@ def partition(table: npt.NDArray[np.int64], total: int, ranks: int, rank: int) -
 
 
 def build_local(mesh: Mesh, ranks: int, rank: int) -> LocalProblem:
-    """Resolve owned and halo connectivity independently from any physical storage layout."""
+    """Build the local connectivity of one rank. It does not depend on the layout."""
     cells = partition(mesh.cell_neighbors, mesh.cells, ranks, rank)
     edges = partition(mesh.cell_edges, mesh.cells, ranks, rank)
     vertices = partition(mesh.cell_vertices, mesh.cells, ranks, rank)
@@ -212,7 +209,7 @@ def stencil(
     cell_vertices: npt.NDArray[np.int64],
     coefficients: npt.NDArray[np.float64],
 ) -> npt.NDArray[np.float64]:
-    """The single-rank numerical definition; local tables may address owned and halo entries alike."""
+    """The stencil on local tables."""
     destinations = len(cell_neighbors)
     out = coefficients[0][None, :] * cell[:destinations]
     for neighbor in range(3):
@@ -230,7 +227,7 @@ def reference_step(
     edge: npt.NDArray[np.float64],
     vertex: npt.NDArray[np.float64],
 ) -> npt.NDArray[np.float64]:
-    """An explicit-loop global reference, independent of local ownership, halos, messages and relayout."""
+    """One global step in explicit loops. It uses no halos and no layout."""
     out = np.zeros_like(cell)
     for c in range(mesh.cells):
         for k in range(mesh.levels):
@@ -249,7 +246,7 @@ def reference_step(
 
 
 def reference(mesh: Mesh) -> npt.NDArray[np.float64]:
-    """The one-step independent single-rank reference on deterministic initial fields."""
+    """One step on the initial fields."""
     return reference_step(
         mesh,
         field_values(mesh.cells, mesh.levels, 0),
@@ -267,7 +264,7 @@ def oracle(
     cell_vertices: npt.NDArray[np.int64],
     coefficients: npt.NDArray[np.float64],
 ) -> dict[str, npt.NDArray[np.float64]]:
-    """The corpus's numpy-oracle form."""
+    """``reference`` as a corpus oracle."""
     return {"out": stencil(cell, edge, vertex, cell_neighbors, cell_edges, cell_vertices, coefficients)}
 
 
@@ -285,7 +282,7 @@ def icon_cell_stencil(
     coefficients: dace.float64[6, NL],
     out: dace.float64[NC, NL],
 ) -> None:
-    """An SDFG form of the control, including all three indirect connectivity table families."""
+    """The stencil as a DaCe program with all three connectivity tables."""
     for c, k in dace.map[0:NC, 0:NL] @ dace.ScheduleType.Sequential:
         out[c, k] = (
             coefficients[0, k] * cell[c, k]

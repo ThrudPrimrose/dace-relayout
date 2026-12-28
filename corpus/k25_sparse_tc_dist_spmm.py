@@ -1,19 +1,10 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""k25 sparse Tensor-Core SpMM isolate (K6) -- BCSR 16x8 plus row permute.
+"""Sparse-dense product ``C = A @ X`` with ``A`` in CSR.
 
-Minimal distributed sparse-dense kernel: ``C = A @ X`` with CSR matrix
-``A`` (``row_ptr``, ``col_idx``, ``values``) times dense ``X[N, K]``.
-The layout decision is the Tensor-Core block format: plain CSR versus
-row-permuted BCSR with 16x8 dense tiles (Jaccard/LSH ordering cuts stored
-zeros 1.8-2.5x) plus a 1D/2D nonzero-balanced feature exchange.
-
-Fortran mapping: Fortran CSR ``values(NNZ)`` vectors match numpy 1D arrays
-elementwise; the 2D dense ``X(N, K)`` Fortran column-major mirrors numpy
-``X[K, N]`` transposed when preserving contiguity. Logical ``(i, j)``
-indices are identical.
-
-Numpy-only isolate: no SDFG; the oracle pins the dense mathematics.
+The layout decision is the block format: CSR, or row-permuted BCSR with 16x8 dense tiles.
+This kernel is numpy only. It has no SDFG.
+A Fortran ``X(N, K)`` holds the numpy ``X[K, N]``.
 """
 
 import numpy

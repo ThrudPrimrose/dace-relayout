@@ -1,30 +1,18 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""k23 FFT3D reshape isolate (K3-dist) -- slab versus pencil redistribution.
+"""Redistribution for a distributed 3-D FFT of ``A[Nx, Ny, Nz]``.
 
-Minimal distributed-FFT layout kernel: a complex 3D field ``A[Nx, Ny, Nz]``
-is partitioned across ``Pr`` ranks, locally transposed/packed to contiguous
-rank buckets, exchanged, and consumed by a 3D FFT.
-
-Layouts: slab (1D partition along ``z``, one Alltoall, ``P-1`` messages)
-versus pencil (2D partition along ``y``/``z``, two Alltoalls). Slab wins at
-low rank counts; pencil wins once per-message payload drops below the
-bandwidth-delay product. cuFFT mandates unit-stride local axes, so the local
-repack before exchange is compulsory.
-
-Fortran mapping: Fortran ``A(Nx, Ny, Nz)`` column-major (``Nx`` fastest)
-mirrors numpy ``A[Nz, Ny, Nx]`` row-major (``Nx`` fastest). Logical
-``(x, y, z)`` indices are identical; physical contiguity is mirrored.
-
-Numpy-only isolate: no SDFG (numpy has no FFT library node here); the slab
-partition and its packing are the layout decision.
+A slab partition needs one Alltoall. A pencil partition needs two with smaller messages.
+The local repack before the exchange is the layout decision.
+This kernel is numpy only. It has no SDFG.
+A Fortran ``A(Nx, Ny, Nz)`` holds the numpy ``A[Nz, Ny, Nx]``.
 """
 
 import numpy
 
 
 def slab_partition(nz: int, ranks: int, rank: int) -> tuple[int, int]:
-    """Contiguous z-slab owned by rank."""
+    """The contiguous z slab of one rank."""
     base = nz // ranks
     rem = nz % ranks
     start = rank * base + min(rank, rem)
@@ -37,7 +25,7 @@ def oracle(A: numpy.ndarray) -> dict[str, numpy.ndarray]:
 
 
 def pack_slab(A: numpy.ndarray, ranks: int) -> list[numpy.ndarray]:
-    """Per-rank contiguous z-slabs (payloads equal across layouts)."""
+    """One contiguous z slab per rank."""
     return [
         A[:, :, slab_partition(A.shape[2], ranks, r)[0] : slab_partition(A.shape[2], ranks, r)[1]].copy()
         for r in range(ranks)

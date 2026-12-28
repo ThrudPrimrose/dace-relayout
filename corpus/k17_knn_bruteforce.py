@@ -2,24 +2,13 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""k17 brute-force k-nearest-neighbour (1-NN) -- the layout+tiling witness over an argmin reduction.
-
-For each query point, scan every reference point and keep the nearest::
+"""Brute-force nearest neighbour.
 
     out_idx[q]  = argmin_r  |query[q] - ref[r]|^2
     out_dist[q] = min_r     |query[q] - ref[r]|^2
 
-The searched set ``ref`` is read in full for every query, so -- like k16 -- how ``ref`` is stored is
-the layout decision. It differs from k16 in the reduction (a running-min argmin, not a sum) and in the
-query/reference asymmetry.
-
-    AoS   (NR, D) : point-major, a reference point's coords are contiguous   (identity)
-    SoA   (D, NR) : coord-major, one contiguous vector per axis              (transparent Permute)
-
-``ref[r, d]`` is read at the same logical index in every candidate, so the layout is transparent and
-each reproduces the argmin oracle. Ties resolve to the first (lowest) index in both the kernel
-(strict ``<``) and numpy ``argmin``. Source: brute-force kNN (the exhaustive-scan baseline behind
-FLANN/FAISS IVF); SC26 layout paper (Permute over an all-pairs scan).
+Every query reads all of ``ref``. The sweep permutes ``ref``: ``(NR, D)`` or ``(D, NR)``.
+The first index wins a tie, as in numpy ``argmin``.
 """
 
 from collections.abc import Callable
@@ -32,14 +21,14 @@ from relayout.corpus import Arrays, bind_run
 
 
 NR, NQ = dace.symbol("NR"), dace.symbol("NQ")
-D = 3  # spatial dimension (small compile-time constant, like Norb in k10)
+D = 3  # spatial dimension
 
 
 @dace.program
 def knn(
     ref: dace.float64[NR, D], query: dace.float64[NQ, D], out_idx: dace.int64[NQ], out_dist: dace.float64[NQ]
 ) -> None:
-    """The q-loop is data-parallel; the r-scan is a sequential running-min argmin."""
+    """The queries run in parallel. Each scan over ``ref`` is sequential."""
     for q in dace.map[0:NQ] @ dace.ScheduleType.Sequential:
         best = dace.float64(1e38)
         bidx = dace.int64(0)
@@ -56,7 +45,7 @@ def knn(
 
 
 def oracle(ref: npt.NDArray[numpy.float64], query: npt.NDArray[numpy.float64]) -> dict[str, npt.NDArray[numpy.generic]]:
-    d2 = numpy.square(query[:, None, :] - ref[None, :, :]).sum(-1)  # (NQ, NR)
+    d2 = numpy.square(query[:, None, :] - ref[None, :, :]).sum(-1)
     return {"out_idx": d2.argmin(1).astype(numpy.int64), "out_dist": d2.min(1)}
 
 

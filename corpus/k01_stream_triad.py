@@ -1,17 +1,12 @@
 # Copyright 2019-2026 ETH Zurich and the DaCe authors. All rights reserved.
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""k01 STREAM triad -- the bandwidth / fragmentation instrument (McCalpin STREAM).
+"""STREAM triad ``a[i] = b[i] + Q * c[i]``.
 
-    a[i] = b[i] + Q * c[i]
+The sweep blocks ``b`` and ``c`` into ``[N/T, T]`` tiles.
+It measures how much of each cache line strided reads use.
 
-The reference kernel is a memory-bandwidth calibration instrument that measures the useful cache-line
-fraction under strided reads. Here it is expressed as a 1D elementwise triad whose read operands ``b``
-and ``c`` can be blocked into ``[N/T, T]`` tiles, sweeping tile width ``T`` across cache-line fractions.
-Every block factor is transparent to numerical output, so all candidates match the oracle.
-
-Source: J. D. McCalpin, "Memory Bandwidth and Machine Balance in Current High Performance
-Computers," IEEE TCCA Newsletter, 1995 (STREAM Triad); SC26 layout paper (fragmentation parameter).
+Source: McCalpin, IEEE TCCA Newsletter, 1995.
 """
 
 from collections.abc import Callable

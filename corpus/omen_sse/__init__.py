@@ -1,10 +1,9 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""OMEN scattering self-energy (SSE) kernel, the SC19 Gordon Bell example.
+"""The OMEN scattering self-energy (SSE) kernel.
 
-Ziogas et al., "A Data-Centric Approach to Extreme-Scale Ab initio Dissipative Quantum Transport
-Simulations", SC'19, doi.org/10.1145/3295500.3357156. Sizes follow the hpcagent-bench
-``scattering_self_energies`` manifest (default layout: every array k-outer, C order).
+Source: Ziogas et al., SC'19, doi.org/10.1145/3295500.3357156.
+The sizes follow the ``scattering_self_energies`` manifest of hpcagent-bench.
 """
 
 import numpy as np
@@ -25,7 +24,7 @@ def initialize(
     npt.NDArray[np.complex128],
     npt.NDArray[np.complex128],
 ]:
-    """Inputs in the default layout: neigh_idx, dH, G, D, and a zeroed Sigma."""
+    """Return ``neigh_idx``, ``dH``, ``G``, ``D`` and a zeroed ``Sigma`` in C order."""
     rng = np.random.default_rng(seed)
 
     def cplx(*shape: int) -> npt.NDArray[np.complex128]:
@@ -46,10 +45,9 @@ def reference(
     D: npt.NDArray[np.complex128],
     Sigma: npt.NDArray[np.complex128],
 ) -> None:
-    """Sigma += SSE(G, D); the closed form the SC19 sequence ends at.
+    """``Sigma += SSE(G, D)`` in its final closed form.
 
-    dHG drops q and j (it reads neither), and D is summed over q and contracted with dH over j
-    before the multiplication, since the product is linear in dHD.
+    It sums ``D`` over ``q`` and contracts it with ``dH`` over ``j`` before the product.
     """
     NE, Nw = G.shape[1], D.shape[1]
     dHG = np.einsum("keabxy,abiyz->keabixz", G[:, :, neigh_idx], dH)

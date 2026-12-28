@@ -1,23 +1,12 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""k26 MoE permute-Alltoall isolate (K7) -- token routing plus grouped GEMM.
+"""Token routing of a mixture of experts.
 
-Minimal mixture-of-experts dispatch kernel: ``T`` tokens of width ``H``
-are routed by ``route[T]`` in ``[0, E)`` to experts, permuted so each
-expert's tokens are contiguous, exchanged (Alltoallv emulation by expert
-placement), then multiplied by per-expert weights.
-
-Layout decisions: token-routing permutation (shuffle) enabling contiguous
-per-peer RDMA messages, plus 16B/128B alignment and grouped-GEMM layout.
-Padded dense ``[E, C, H]`` with capacity factor wastes 50% bytes; dropless
-permutation removes it.
-
-Fortran mapping: Fortran ``tok(T, H)`` column-major (``T`` fastest) mirrors
-numpy ``tok[H, T]`` transposed; the reference below is row-major native
-``tok[T, H]`` with identical logical ``(t, h)`` indices.
-
-Numpy-only isolate: no SDFG; the oracle returns the token permutation and
-the experts' ranges in it.
+``route`` sends each of ``T`` tokens to one of ``E`` experts.
+A permutation makes the tokens of each expert contiguous.
+The layout decision is this permutation, against padding every expert to one capacity.
+This kernel is numpy only. It has no SDFG.
+The oracle returns the permutation and the range of each expert.
 """
 
 import numpy

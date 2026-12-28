@@ -1,25 +1,17 @@
 # Copyright 2019-2026 ETH Zurich and the DaCe authors. All rights reserved.
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""k13 1x1 convolution -- NCHW vs NHWC vs nChw16c channel layouts.
+"""1x1 convolution ``out[n,k,h,w] = sum_c Wt[k,c] * X[n,c,h,w]``.
 
-    out[n,k,h,w] = sum_c Wt[k,c] * X[n,c,h,w]
+The sweep lays out the channel axis of ``X``:
 
-A 1x1 convolution is a per-pixel matmul over the channel axis, so the layout decision is the
-ORIENTATION of the channel reduction in the activation tensor ``X``:
+* NCHW: channels are strided
+* NHWC: channels are contiguous (permute)
+* nChw16c: panels of 16 channels are contiguous (block)
 
-    NCHW    (N, C, H, W): channels strided by H*W per pixel (identity).
-    NHWC    (N, H, W, C): channels contiguous per pixel -> pixel-major GEMM (a Permute of X).
-    nChw16c (N, C/16, H, W, 16): 16-channel SIMD panels contiguous per pixel (a Block of X's C axis).
+The reduction is not a BLAS call. A BLAS call packs its operands and hides the layout.
 
-Every layout is transparent, so every dimension order of X reproduces the oracle; NCHW is the identity
-and NHWC is the permutation (0,2,3,1). The nChw16c Block cuts X's C axis and moves the 16-lane panel to
-the last axis, the physical ``[N, C/16, H, W, 16]`` layout. The reduction (not BLAS gemm) form keeps the
-layout honest -- a BLAS gemm would pack its operands internally and hide the channel stride.
-
-Source: Intel oneDNN "Understanding Memory Formats" (nChw16c); NVIDIA cuDNN (NHWC tensor-core convs);
-Georganas et al., "Anatomy of High-Performance Deep Learning Convolutions on SIMD Architectures,"
-SC'18 (blocked conv layouts).
+Source: Intel oneDNN memory formats. Georganas et al., SC'18.
 """
 
 from collections.abc import Callable

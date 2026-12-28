@@ -1,24 +1,11 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""k19 OMEN batched GEMM isolate -- one SSE inner step, layout-isolated.
+"""Batched matrix product ``out[b, i, j] = sum_k Gb[b, i, k] * Hb[b, k, j]``.
 
-Computes one scattering self-energy inner product per batch element::
+The layout decision is the batch orientation of ``Gb`` and ``Hb``.
+A Fortran ``Gb(M, M, B)`` holds the numpy ``Gb[B, M, M]`` with the axes reversed.
 
-    out[b, i, j] = sum_k Gb[b, i, k] * Hb[b, k, j]
-
-Each ``(i, j)`` block is ``Norb x Norb``. The layout decision is the batch
-orientation of ``Gb``/``Hb``: strided-batch versus localized-transposed
-contiguous batch feeding batched cuBLAS/SBSMM (Law 3 AI threshold). The
-operation is fully transparent to the batch order, so every candidate
-reproduces the oracle.
-
-Fortran mapping: Fortran ``Gb(M, M, B)`` column-major (``i`` fastest) holds
-the same elements as numpy ``Gb[B, M, M]`` row-major (``j`` fastest) after
-reversing axes. The numpy reference below is row-major native; a Fortran
-caller passes the transposed extents ``(Norb, Norb, Batch)``.
-
-Source: A. N. Ziogas et al., SC19, doi:10.1145/3295500.3357156,
-arXiv:1912.10024, SDFG Sec. 6.4 batched GEMM step.
+Source: Ziogas et al., SC'19, arXiv:1912.10024.
 """
 
 from collections.abc import Callable
@@ -47,7 +34,7 @@ def batched_gemm(
 
 
 def oracle(Gb: numpy.ndarray, Hb: numpy.ndarray) -> dict[str, numpy.ndarray]:
-    """Row-major numpy reference: per-batch matmul."""
+    """One matrix product per batch element."""
     return {"out": numpy.matmul(Gb, Hb)}
 
 
@@ -61,6 +48,6 @@ def make_inputs(batch: int, norb: int, seed: int = 0) -> dict[str, numpy.ndarray
 
 
 def run_closure(inputs: Arrays, batch: int, norb: int) -> Callable[[dace.SDFG], dict[str, npt.NDArray[numpy.generic]]]:
-    """Bind fresh outputs each call."""
+    """Return a runner that binds fresh outputs."""
     makers = {"out": lambda: numpy.zeros((batch, norb, norb), dtype=numpy.complex128)}
     return bind_run(inputs, makers, {"Batch": batch, "Norb": norb})

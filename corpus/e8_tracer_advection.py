@@ -1,21 +1,14 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""e8 triangular C-grid tracer advection isolate -- ICON ocean analogue.
-
-Minimal tracer transport on a triangular C-grid: cell tracer ``q[NC, NL]``
-advected by edge-normal velocities through edge-to-cell connectivity::
+"""Tracer advection on a triangular C-grid.
 
     out[c, k] = q[c, k] - dt * sum_e edge_vel[e, k] * w[e, c] / area[c]
 
-with fixed interpolation weights ``w`` and per-cell connectivity lists.
-Layout decisions mirror e6: gathered field ``[N, NL]`` versus ``[NL, N]``
-plus connectivity ``[NE, 2]`` AoS versus ``[2, NE]`` SoA, and halo packing
-for the exchange. Column physics stays level-sequential when vertically
-implicit.
+The layout decisions are the gathered field (``[N, NL]`` or ``[NL, N]``),
+the connectivity (``[NE, 2]`` or ``[2, NE]``) and the halo packing.
 
-Fortran mapping: Fortran ``q(nproma, nlev)`` column-major (``nproma``
-fastest) mirrors numpy ``q[nlev, nproma]`` row-major; the reference below
-is row-major native ``q[NC, NL]`` with identical logical ``(c, k)`` indices.
+The Fortran ``q(nproma, nlev)`` holds the numpy ``q[nlev, nproma]``.
+The reference uses ``q[NC, NL]``.
 """
 
 from collections.abc import Callable
@@ -63,5 +56,5 @@ def make_inputs(nc: int, ne: int, nl: int, seed: int = 0) -> dict[str, numpy.nda
 def run_closure(
     inputs: Arrays, nc: int, ne: int, nl: int
 ) -> Callable[[dace.SDFG], dict[str, npt.NDArray[numpy.generic]]]:
-    """Bind a fresh output each call."""
+    """Return a runner that binds a fresh output."""
     return bind_run(inputs, {"out": lambda: numpy.zeros((nc, nl))}, {"NC": nc, "NE": ne, "NL": nl})

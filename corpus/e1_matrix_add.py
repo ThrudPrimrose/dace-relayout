@@ -1,28 +1,12 @@
 # Copyright 2019-2026 ETH Zurich and the DaCe authors. All rights reserved.
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""E1 matrix add -- the SC26 Fig.4 running example (dense two-input elementwise add).
+"""Elementwise matrix addition ``C = A + B`` over ``[N, N]``.
 
-    C[i, j] = A[i, j] + B[i, j]        (dense elementwise add over an [N, N] domain)
+The layout decision is the storage of ``B``: row-major, column-major or row panels.
+``A`` and ``C`` stay row-major.
 
-This is the paper's running example (SC26 Fig.4, E1_MatrixAdd): the simplest dense kernel that still
-carries a real layout decision. Both operands are read contiguously under row-major, so no layout is
-forced -- which makes it the honest instrument for the *read* side of the algebra. The decision here
-is on operand ``B``: how it is physically stored while ``A`` and ``C`` stay logical [N, N].
-
-    row-major : addr(i, j) = i*N + j             (baseline, identity Permute)
-    permuted  : B stored column-major (Permute)  (transparent dim swap of the read operand)
-    blocked   : B in [T, N] row panels         (Block, panel height T)
-
-The sweep exercises the Permute family (row- vs column-major storage of ``B``) and the Block family
-(a Block cuts the rows of ``B`` into contiguous ``[T, N]`` panels). Every candidate is transparent
--- the permute wraps each read memlet subset, the block re-tiles the read -- so all reproduce the
-oracle; the sweep only picks the physical layout of ``B``. Structurally this is k02 (blocked
-transpose) minus the transposed write: a plain contiguous ``C`` output.
-
-Source: SC26 layout-algebra paper Fig.4 (E1_MatrixAdd running example, Permute + Block primitives on
-the read operand); Chatterjee et al., "Nonlinear array layouts for hierarchical memory systems,"
-ICS'99 (blocked layout).
+Source: Chatterjee et al., ICS'99, on blocked layouts.
 """
 
 from collections.abc import Callable

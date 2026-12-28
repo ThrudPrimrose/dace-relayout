@@ -1,20 +1,10 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""k22 halo-4D DDT isolate (K2) -- 4D stencil plus face-halo packing.
+"""4-D stencil over the 8 nearest neighbours, plus packing of the x faces for MPI.
 
-Minimal analogue of a 4D Wilson-Dirac spinor stencil: a complex scalar field
-``psi[Nx, Ny, Nz, Nt]`` updated from its 8 nearest neighbours, plus explicit
-x-face halo packing for GPU-aware MPI exchange.
-
-The layout decision is the face dimension orientation and 128B alignment:
-site-major AoS versus even-odd parity plus coalesced ``float4``/``double2``
-face layout enabling zero-copy GPUDirect RDMA. Packing stays strided in the
-wrong orientation (up to 40% of exchange time in MILC/QUDA reports).
-
-Fortran mapping: Fortran ``psi(Nx, Ny, Nz, Nt)`` column-major (``Nx``
-fastest) mirrors numpy ``psi[Nt, Nz, Ny, Nx]`` row-major (``Nx`` fastest)
-when preserving contiguity. The reference below is row-major native with
-logical ``(x, y, z, t)`` indices; a Fortran caller reverses extents.
+The layout decision is the orientation and alignment of the faces.
+A Fortran ``psi(Nx, Ny, Nz, Nt)`` holds the numpy ``psi[Nt, Nz, Ny, Nx]``.
+The reference uses ``psi[x, y, z, t]``.
 """
 
 from collections.abc import Callable

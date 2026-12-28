@@ -1,28 +1,18 @@
 # Copyright 2019-2026 ETH Zurich and the DaCe authors. All rights reserved.
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""k03 complex conjugate -- the Zip/Block layout witness (AoS vs SoA vs AoSoA).
-
-Conjugate-and-scale a complex array of N numbers modeled as two real float64 fields (re, im):
+"""Conjugate and scale a complex array held as two float64 fields.
 
     re[i] =  SCALE * re[i]
-    im[i] = -SCALE * im[i]      (negate imag = conjugate; SCALE = uniform scale on both fields)
+    im[i] = -SCALE * im[i]
 
-The two fields can be laid out three ways, and that layout is the decision the sweep explores:
+The sweep chooses the field layout:
 
-  * SoA (unzipped): re and im are two separate [N] arrays -- each field its own contiguous stream.
-  * AoS (zipped)   : one [N, 2] array (re, im interleaved) -- a Zip fuses the two fields.
-  * AoSoA (V)      : one [N/V, 2, V] array -- the Zip, then a Block(V) of the element axis;
-                     V-contiguous runs per field per tile.
+* SoA: two ``[N]`` arrays
+* AoS: one ``[N, 2]`` array (zip)
+* AoSoA: one ``[N/V, 2, V]`` array (zip and block)
 
-Conjugation touches the imaginary field, so AoS pulls the untouched real value into every cache line
-while SoA multiplies prefetcher streams -- the classic AoS/SoA/AoSoA layout tradeoff. Every candidate
-is transparent (the fields carry the same values; only the addressing changes), so all reproduce the
-oracle -- the sweep picks the layout, the Zip/Block algebra guarantees correctness.
-
-Source: SC26 layout paper SS IV-B1 (conjugation microbenchmark); R. Strzodka, "Abstraction for AoS
-and SoA Layout in C++," GPU Computing Gems Jade, 2012; Sung, Liu & Hwu, "DL: a data layout
-transformation system for heterogeneous computing," InPar 2012 (ASTA = AoSoA). Primitives: Zip, Block.
+Source: Strzodka, GPU Computing Gems Jade, 2012. Sung et al., InPar 2012.
 """
 
 from collections.abc import Callable

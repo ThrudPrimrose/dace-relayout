@@ -1,29 +1,14 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""k21 OMEN redistribute isolate -- pack-Alltoall-unpack alone, layout-isolated.
-
-Simulates the ``sse_mpi.py`` energy to momentum redistribution without any
-contraction::
+"""The redistribution of ``omen_sse/sse_mpi.py`` alone: pack, Alltoall, unpack.
 
     send[d, kl, el, ...] = Gl[d * Nkzl + kl, el, ...]
-    recv[s, kl, el, ...] = Alltoall(send)[s, kl, el, ...] on rank r
+    recv[s, kl, el, ...] = Alltoall(send)
     Gk[kl, s * NEl + el, ...] = recv[s, kl, el, ...]
 
-Wire bytes are identical across layouts; only pack contiguity versus unpack
-stride changes. The k-outer default packs contiguously and unpacks strided.
-
-Fortran mirror: both orders pack contiguous blocks because the peer-chunk axis is
-the slowest of the packed copy; what differs is the unpack granularity. The C order
-writes ``P x Nkzl`` blocks into ``Gk``; the Fortran order (``k`` fastest) writes one
-contiguous block per peer. The lever is therefore the unpack block size, not a
-transpose. Logical indices ``(d, kl, el, s)`` are identical; compare Fortran
-``Gl((s-1)*Nkzl+1:s*Nkzl, ...)`` slices with numpy
-``Gl[d * Nkzl:(d+1) * Nkzl, ...]`` blocks.
-
-The numpy entry points below emulate P ranks explicitly so single-rank tests
-check global correctness without MPI. The two SDFG forms cover the local pack
-and unpack paths; the exchange itself is outside the program, so this module is
-a numpy-only isolate and has no combined ``run_closure``.
+All layouts send the same bytes. They differ in the size of the unpack blocks.
+The numpy functions emulate ``P`` ranks, so one process checks the result.
+This kernel has no ``run_closure``.
 """
 
 import dace
@@ -52,10 +37,9 @@ def redist_unpack(
 
 
 def alltoall_emulate(send_all: numpy.ndarray) -> numpy.ndarray:
-    """Emulate MPI_Alltoall over simulated ranks.
+    """Emulate ``MPI_Alltoall``: ``recv_all[r, s] = send_all[s, r]``.
 
-    ``send_all[r, d, kl, el, a]`` is rank ``r`` sending chunk ``d``.
-    Returns ``recv_all[r, s, kl, el, a]`` with ``recv_all[r, s] = send_all[s, r]``.
+    ``send_all[r, d, kl, el, a]`` is the chunk that rank ``r`` sends to rank ``d``.
     """
     ranks = send_all.shape[0]
     recv_all = numpy.empty_like(send_all)
@@ -66,10 +50,9 @@ def alltoall_emulate(send_all: numpy.ndarray) -> numpy.ndarray:
 
 
 def oracle(Gl_all: numpy.ndarray) -> dict[str, numpy.ndarray]:
-    """Full redistribution reference over simulated ranks.
+    """The full redistribution over all ranks.
 
-    ``Gl_all[r, kd, el, a]`` with ``kd = d * Nkzl + kl`` per rank ``r``.
-    Returns ``Gk_all[r, kl, e, a]`` with ``e = s * NEl + el``.
+    ``Gl_all[r, kd, el, a]`` has ``kd = d * Nkzl + kl``. ``Gk_all[r, kl, e, a]`` has ``e = s * NEl + el``.
     """
     ranks, kd_total, nel, na = Gl_all.shape
     nkzl = kd_total // ranks
