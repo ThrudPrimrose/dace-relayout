@@ -45,6 +45,8 @@ Every fix below is for a request that changed what a program computes, or that w
   `relayout_*`. The result of `apply_requests` also names arrays of `zip_complex` and cast parts. `UnblockDimensions.verbose` is gone.
 - Removed: `zip_struct`, `indirect_accesses`, `IndirectAccess`, `conflict_report`, `ConflictRow`,
   `brute_force_trajectories`, and the option `pending` of the Python `zip_arrays`.
+- `rules.contracted_axes` is gone. Use `transpose_axes`. `passes.py.cast_array.PRECISION_TYPES` is now
+  `NUMPY_PRECISIONS`, and `search.ledger.CollectiveKind` is an enum.
 
 ## 0.7.0 (2026-12-26)
 

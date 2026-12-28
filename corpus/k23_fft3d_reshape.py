@@ -4,7 +4,7 @@
 
 Minimal distributed-FFT layout kernel: a complex 3D field ``A[Nx, Ny, Nz]``
 is partitioned across ``Pr`` ranks, locally transposed/packed to contiguous
-rank buckets, exchanged (Alltoall emulation), and consumed by a 3D FFT.
+rank buckets, exchanged, and consumed by a 3D FFT.
 
 Layouts: slab (1D partition along ``z``, one Alltoall, ``P-1`` messages)
 versus pencil (2D partition along ``y``/``z``, two Alltoalls). Slab wins at
@@ -42,11 +42,6 @@ def pack_slab(A: numpy.ndarray, ranks: int) -> list[numpy.ndarray]:
         A[:, :, slab_partition(A.shape[2], ranks, r)[0] : slab_partition(A.shape[2], ranks, r)[1]].copy()
         for r in range(ranks)
     ]
-
-
-def alltoall_emulate(blocks: list[numpy.ndarray]) -> list[numpy.ndarray]:
-    """Identity payload exchange: emulates Alltoall message counts only."""
-    return [b.copy() for b in blocks]
 
 
 def make_inputs(nx: int, ny: int, nz: int, seed: int = 0) -> dict[str, numpy.ndarray]:

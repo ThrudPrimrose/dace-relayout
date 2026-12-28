@@ -41,7 +41,7 @@ def ecrad_flux(
 
 
 def oracle(trans: numpy.ndarray, src: numpy.ndarray) -> dict[str, numpy.ndarray]:
-    return {"flux": trans[:, :, None] * src if src.ndim == 3 else trans * src}
+    return {"flux": trans[:, :, None] * src}
 
 
 def oracle_subblocked(trans: numpy.ndarray, src: numpy.ndarray, sub: int) -> dict[str, numpy.ndarray]:

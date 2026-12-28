@@ -72,8 +72,8 @@ def grid5(side: int) -> tuple[npt.NDArray[numpy.int64], int]:
 
 def to_csr(
     edges: npt.NDArray[numpy.int64], n: int
-) -> tuple[npt.NDArray[numpy.int64], npt.NDArray[numpy.int64], npt.NDArray[numpy.float64], npt.NDArray[numpy.int64]]:
-    """Symmetrize the edge list into CSR arrays ``(indptr, col, val, row-of-nnz)``."""
+) -> tuple[npt.NDArray[numpy.int64], npt.NDArray[numpy.int64], npt.NDArray[numpy.float64]]:
+    """Symmetrize the edge list into CSR arrays ``(indptr, col, val)``."""
     src = numpy.concatenate([edges[:, 0], edges[:, 1]])
     dst = numpy.concatenate([edges[:, 1], edges[:, 0]])
     order = numpy.lexsort((dst, src))
@@ -82,7 +82,7 @@ def to_csr(
     numpy.add.at(indptr, src + 1, 1)
     indptr = numpy.cumsum(indptr)
     val = numpy.ones(dst.shape[0], dtype=numpy.float64)
-    return indptr, numpy.ascontiguousarray(dst), val, numpy.ascontiguousarray(src)
+    return indptr, numpy.ascontiguousarray(dst), val
 
 
 def make_ell(
@@ -99,29 +99,17 @@ def make_ell(
     return numpy.ascontiguousarray(ecol), numpy.ascontiguousarray(eval_), w
 
 
-def spmv_csr(
-    indptr: npt.NDArray[numpy.int64],
-    col: npt.NDArray[numpy.int64],
-    val: npt.NDArray[numpy.float64],
-    row: npt.NDArray[numpy.int64],
-    x: npt.NDArray[numpy.float64],
-    n: int,
-) -> npt.NDArray[numpy.float64]:
-    """Reference CSR SpMV, used only to cross-check the ELL oracle in the sweep driver."""
-    return numpy.bincount(row, weights=val * x[col], minlength=n)
-
-
 def oracle(
     ecol: npt.NDArray[numpy.int64], eval_: npt.NDArray[numpy.float64], x: npt.NDArray[numpy.float64]
 ) -> dict[str, npt.NDArray[numpy.float64]]:
-    """The ELL SpMV ``y = (eval_ * x[ecol]).sum(axis=1)`` -- equal to ``spmv_csr`` on the same graph."""
+    """The ELL SpMV ``y = (eval_ * x[ecol]).sum(axis=1)``."""
     return {"y": (eval_ * x[ecol]).sum(axis=1)}
 
 
 def make_inputs(side: int = 8, seed: int = 0) -> dict[str, npt.NDArray[Any]]:
     """Build the grid5 graph, convert to CSR, pad to ELL, and draw a random ``x`` (int64 index array)."""
     edges, n = grid5(side)
-    indptr, col, val, _row = to_csr(edges, n)
+    indptr, col, val = to_csr(edges, n)
     ecol, eval_, w = make_ell(indptr, col, val, n)
     if w != W:
         raise ValueError(f"k05_spmv: grid5(side={side}) has max degree {w}, expected W={W}")
