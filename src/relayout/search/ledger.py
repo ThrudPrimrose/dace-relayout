@@ -10,6 +10,7 @@ What has no static count raises in strict mode and is listed as unmodeled otherw
 ``cost.replayed_blocks`` and pass the per-iteration counts as ``replay``.
 """
 
+import enum
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -37,22 +38,37 @@ __all__ = [
     "wire_bytes",
 ]
 
-type CollectiveKind = str
 
-#: Operations with a critical-path message count, most specific name first.
+class CollectiveKind(enum.StrEnum):
+    """The families a communication node is priced as."""
+
+    ALLTOALL = "alltoall"
+    ALLGATHER = "allgather"
+    ALLREDUCE = "allreduce"
+    REDUCE_SCATTER = "reduce_scatter"
+    REDUCE = "reduce"
+    BCAST = "bcast"
+    BARRIER = "barrier"
+    POINT_TO_POINT = "point-to-point"
+
+
+#: Operation name tokens and their family, most specific token first.
 KINDS = (
-    ("alltoallv", "alltoall"),
-    ("alltoall", "alltoall"),
-    ("allgather", "allgather"),
-    ("allreduce", "allreduce"),
-    ("reduce_scatter", "reduce_scatter"),
-    ("reducescatter", "reduce_scatter"),
-    ("reduce", "reduce"),
-    ("bcast", "bcast"),
-    ("broadcast", "bcast"),
-    ("barrier", "barrier"),
+    ("alltoallv", CollectiveKind.ALLTOALL),
+    ("alltoall", CollectiveKind.ALLTOALL),
+    ("allgather", CollectiveKind.ALLGATHER),
+    ("allreduce", CollectiveKind.ALLREDUCE),
+    ("reduce_scatter", CollectiveKind.REDUCE_SCATTER),
+    ("reducescatter", CollectiveKind.REDUCE_SCATTER),
+    ("reduce", CollectiveKind.REDUCE),
+    ("bcast", CollectiveKind.BCAST),
+    ("broadcast", CollectiveKind.BCAST),
+    ("barrier", CollectiveKind.BARRIER),
+    ("isend", CollectiveKind.POINT_TO_POINT),
+    ("irecv", CollectiveKind.POINT_TO_POINT),
+    ("send", CollectiveKind.POINT_TO_POINT),
+    ("recv", CollectiveKind.POINT_TO_POINT),
 )
-POINT_TO_POINT = ("isend", "irecv", "send", "recv")
 #: Communication nodes that move no data: a query, or the end of an operation priced at its own node.
 FREE = (CommF2c, CommRank, CommSize, Wait, Waitall)
 
@@ -100,7 +116,7 @@ class Ledger:
             raise ValueError(f"the ledger has unmodeled traffic (pass replay= or strict=False): {unmodeled}")
 
     def totals(self) -> tuple[float, float]:
-        """``(messages, bytes)`` over every kernel and communication call; raises if anything is unmodeled."""
+        """``(messages, bytes)`` over every kernel and communication call. Raises if anything is unmodeled."""
         self.modeled()
         return (
             sum(k.total_messages() for k in self.kernels),
@@ -108,7 +124,7 @@ class Ledger:
         )
 
     def local_time(self, p: LogGP, concurrency: float) -> float:
-        """Serialized local time of every kernel's memory traffic at ``p``; raises if unmodeled."""
+        """Serialized local time of every kernel's memory traffic at ``p``. Raises if unmodeled."""
         self.modeled()
         return sum(nest_memory_time(p, k.bytes_moved, k.messages, concurrency) for k in self.kernels if k.messages)
 
@@ -134,12 +150,7 @@ class Ledger:
 def collective_kind(operation: str) -> CollectiveKind | None:
     """The collective family of ``operation``, or ``None`` for a point-to-point node."""
     lowered = operation.lower()
-    for token, kind in KINDS:
-        if token in lowered:
-            return kind
-    if any(token in lowered for token in POINT_TO_POINT):
-        return "point-to-point"
-    return None
+    return next((kind for token, kind in KINDS if token in lowered), None)
 
 
 def node_kind(node: nodes.Node) -> CollectiveKind | None:
@@ -152,32 +163,26 @@ def node_kind(node: nodes.Node) -> CollectiveKind | None:
     if not isinstance(node, nodes.LibraryNode):
         return None
     kind = collective_kind(type(node).__name__)
-    if kind == "barrier":
+    if kind is CollectiveKind.BARRIER:
         return kind
     connectors = (*node.in_connectors, *node.out_connectors)
     return kind if any("buffer" in name for name in connectors) else None
 
 
 def comm_messages(operation: str, ranks: int) -> float:
-    """Critical-path messages of one call at ``ranks`` ranks; raises for an unknown operation."""
+    """Critical-path messages of one call at ``ranks`` ranks. Raises for an unknown operation."""
     kind = collective_kind(operation)
     if kind is None:
-        raise ValueError(f"{operation!r}: no message-count rule; name the operation in KINDS or POINT_TO_POINT")
+        raise ValueError(f"{operation!r}: no message-count rule; name the operation in KINDS")
     steps = max(0, math.ceil(math.log2(max(1, ranks))))
     match kind:
-        case "alltoall":
+        case CollectiveKind.ALLTOALL:
             return float(2 * (ranks - 1))
-        case "allgather":
-            return float(steps)
-        case "allreduce":
+        case CollectiveKind.ALLREDUCE:
             return float(2 * steps)
-        case "reduce_scatter":
+        case CollectiveKind.ALLGATHER | CollectiveKind.REDUCE_SCATTER | CollectiveKind.REDUCE | CollectiveKind.BCAST:
             return float(steps)
-        case "reduce" | "bcast":
-            return float(steps)
-        case "barrier":
-            return 1.0
-        case _:
+        case CollectiveKind.BARRIER | CollectiveKind.POINT_TO_POINT:
             return 1.0
 
 
@@ -194,22 +199,16 @@ def wire_bytes(operation: str, buffer_bytes: float, ranks: int) -> float:
         raise ValueError(f"{operation!r}: no wire-byte rule")
     steps = max(0, math.ceil(math.log2(max(1, ranks))))
     match kind:
-        case "alltoall":
+        case CollectiveKind.ALLTOALL | CollectiveKind.REDUCE_SCATTER:
             return buffer_bytes * (ranks - 1) / ranks
-        case "allgather":
+        case CollectiveKind.ALLGATHER:
             return buffer_bytes * (ranks - 1)
-        case "allreduce":
+        case CollectiveKind.ALLREDUCE | CollectiveKind.REDUCE | CollectiveKind.BCAST:
             return buffer_bytes * steps
-        case "reduce_scatter":
-            return buffer_bytes * (ranks - 1) / ranks
-        case "reduce" | "bcast":
-            return buffer_bytes * steps
-        case "point-to-point":
+        case CollectiveKind.POINT_TO_POINT:
             return buffer_bytes
-        case "barrier":
+        case CollectiveKind.BARRIER:
             return 0.0
-        case _:
-            raise ValueError(f"{operation!r}: no wire-byte rule")
 
 
 def ranks_of(symbols: Mapping[str, int]) -> int | None:
@@ -243,7 +242,7 @@ def comm_traffic(
     if kind is None:
         raise Uncountable(f"{operation} has no price rule (expand a library node that computes)")
     times = (runs(frame.loops, symbols)[0] or [1])[-1]
-    buffer = 0.0 if kind == "barrier" else payload_bytes(state, node, frame, symbols)
+    buffer = 0.0 if kind is CollectiveKind.BARRIER else payload_bytes(state, node, frame, symbols)
     return CommTraffic(
         operation, times * comm_messages(operation, ranks), times * wire_bytes(operation, buffer, ranks), buffer
     )

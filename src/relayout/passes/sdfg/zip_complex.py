@@ -7,7 +7,7 @@ In each state the access nodes of a pair become one complex access node, taken i
 ``k``-th node of each part is one node). A memlet path of the real part and one of the imaginary part that
 reach the same end through the same scopes with the same subset become one path: a tasklet reads the
 complex value and takes its parts (``x__re = real(x)``), or builds it from the parts it computed
-(``x = dace.complex128(x__re, x__im)``); a copy between two pairs copies the complex array once; the two
+(``x = dace.complex128(x__re, x__im)``). A copy between two pairs copies the complex array once. The two
 library nodes a split runs once per part (an MPI exchange, a transpose, a sum) become one. The four real products of a split complex ``MatMul`` or ``Gemm`` with real
 coefficients become one complex product. The other splits have no way back and are refused by name before anything
 changes: a product through a combining map (a complex ``alpha`` or ``beta``, a sum into the result), one with a real
@@ -42,12 +42,12 @@ from relayout.passes.sdfg.common import (
 from relayout.passes.sdfg.complex_arithmetic import raise_complex
 from relayout.passes.sdfg.complex_gemm import PRODUCT_NODES, merge_gemms, mergeable_products
 from relayout.passes.sdfg.rewrite_accesses import expand_direct_copies
-from relayout.passes.sdfg.split_complex import check_part_wise, moves_data, runs_per_part
+from relayout.passes.sdfg.split_complex import COMPONENT, check_part_wise, moves_data, runs_per_part
 
 __all__ = ["WHOLE", "zip_complex"]
 
 #: The complex type of each real part type.
-WHOLE = {dace.float64: dace.complex128, dace.float32: dace.complex64}
+WHOLE = {part: whole for whole, part in COMPONENT.items()}
 
 #: A path's end the zip joins on: a node and, for a tasklet, the connector's stem.
 End = tuple[nodes.Node, str | None]
@@ -57,9 +57,9 @@ def zip_complex(sdfg: dace.SDFG, into: Mapping[str, Sequence[str]]) -> list[str]
     """Store the real arrays ``into[name]`` (real part, imaginary part) as the complex array ``name`` (see the
     module). A ``name`` that exists already is the argument a split converted into the parts: its conversion
     states go and the program works on it again. Refused: parts of different element types or shapes, or of
-    no complex type (fp16); an argument part; a part on an interstate edge or in a nested SDFG; a tasklet
-    writing one part of an element without the other or taking a range; a copy of one part alone, or into the other
-    part; a library node with no complex form (see the module)."""
+    no complex type (fp16). An argument part. A part on an interstate edge or in a nested SDFG. A tasklet
+    writing one part of an element without the other or taking a range. A copy of one part alone, or into the other
+    part. A library node with no complex form (see the module)."""
     pairs = {name: tuple(pair) for name, pair in into.items()}
     check(sdfg, pairs)
     for name, (re, _) in pairs.items():

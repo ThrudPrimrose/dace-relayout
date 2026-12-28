@@ -13,6 +13,7 @@ import ast
 from collections.abc import Collection
 
 from relayout.layout import IndexMap
+from relayout.ops import PART_OF
 from relayout.passes.py.common import (
     METADATA,
     MPI_BLOCKING,
@@ -105,7 +106,7 @@ def buffers(call: ast.Call, method: str) -> list[ast.expr]:
 
 
 class CastBuffers(Rewriter):
-    """The buffers of ``name`` in ``calls``, taken out for :func:`pack_mpi_buffers`; every other access stays."""
+    """The buffers of ``name`` in ``calls``, taken out for :func:`pack_mpi_buffers`. Every other access stays."""
 
     calls: Collection[int]
 
@@ -141,7 +142,7 @@ def keep_exchange_types(func: ast.FunctionDef, name: str, spec: Array, alike: Co
         if not all(isinstance(arg, (ast.Name, ast.Subscript)) and Uses.root(arg) in alike for _, arg in group)
         for item in group
     ]
-    real = {"complex128": "float64", "complex64": "float32"}.get(spec.element or "", spec.element)
+    real = PART_OF.get(spec.element or "", spec.element)
     for call, arg in mixed:
         first = arg.elts[0] if isinstance(arg, (ast.List, ast.Tuple)) and arg.elts else arg
         array = first.value if isinstance(first, ast.Subscript) else first
