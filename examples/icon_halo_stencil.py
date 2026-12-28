@@ -323,7 +323,6 @@ def measure(comm: MPI.Comm, problem: LocalProblem, kind: str, repeats: int) -> H
     conversion = []
     transport = []
     phases = []
-    fields = make_fields(problem, kind)
     for repetition in range(repeats):
         started = time.perf_counter()
         fields = make_fields(problem, kind)

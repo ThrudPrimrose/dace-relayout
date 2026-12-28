@@ -2,9 +2,8 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Initial experiments
 
-Standalone drivers for the first experimental slice. Each driver prints a Markdown summary and writes JSON
-with the raw repetitions; driver JSON records carry `"kind": "measured"` or `"kind": "fitted"`.
-The analysis and measurement protocol are in [docs/mpi_cost_models.rst](../../docs/mpi_cost_models.rst).
+Each driver prints a Markdown summary and writes JSON with all repetitions. The JSON says whether a number is
+`measured` or `fitted`. [docs/mpi_cost_models.rst](../../docs/mpi_cost_models.rst) gives the protocol.
 
 ## OMEN: transpose before communication
 
@@ -13,9 +12,9 @@ MPI4PY_RC_INITIALIZE=0 mpirun -n 2 python examples/initial_experiments/omen_tran
     --scale 8 --out omen_transpose.json
 ```
 
-Compares the default layout with `phase2` (contiguous atom energy windows) and `precomm` (the same transpose
-moved into the pack before the Alltoall). All configurations communicate the same bytes and are checked
-against `omen_sse.reference`. `Nkz` and `NE` must both divide by the rank count.
+The driver compares three layouts. `identity` is the default. `phase2` keeps each atom's energy window
+contiguous. `precomm` also transposes in the pack, before the Alltoall. All three send the same bytes. Each is
+checked against `omen_sse.reference`. The rank count must divide `Nkz` and `NE`.
 
 ## MPI microbenchmarks
 
@@ -24,9 +23,9 @@ MPI4PY_RC_INITIALIZE=0 mpirun -n 2 python examples/initial_experiments/mpi_micro
     --out measurements.json
 ```
 
-Measures a real ping-pong, broadcast, reduce, allreduce, allgather, and alltoall over interleaved train and
-held-out message sizes. Every rank times every call; a sample's time is the make-span. Larger rank counts
-skip ping-pong and can be merged into one fit.
+The driver measures ping-pong, broadcast, reduce, allreduce, allgather and alltoall at `train` and `test`
+message sizes. A sample takes the time of the slowest rank. Ping-pong needs exactly two ranks. You can merge
+files from several rank counts into one fit.
 
 ## MPI cost models
 
@@ -36,9 +35,9 @@ python examples/initial_experiments/mpi_cost_models.py measurements-*.json \
     --test-ranks 8 --out fits-held-out-ranks.json
 ```
 
-Fits `bytes`, `hockney-global`, `hockney-per-op`, `postal`, and `logp` on training records only and reports
-held-out error, rank correlation, and a per-operation breakdown. `hockney-per-op` cannot predict an operation
-with no calibration records.
+The script fits `bytes`, `hockney-global`, `hockney-per-op`, `postal` and `logp` on the `train` records. It
+reports the error and rank correlation on the `test` records. `hockney-per-op` cannot predict an operation
+without `train` records.
 
 ## ICON-inspired cell exchange
 
@@ -46,25 +45,24 @@ with no calibration records.
 mpirun -n 2 python examples/initial_experiments/icon_cell_exchange.py --out icon_cell_exchange.json
 ```
 
-A synthetic three-cell-neighbor exchange plus consuming stencil in three physical layouts, with equal message
-entries and wire bytes. It is a control, not an ICON application result.
+A synthetic exchange over three cell neighbors, with a stencil that reads the halo, in three layouts. All
+layouts send the same bytes. It is a control experiment and no ICON result.
 
 ## Tests
 
-The pure tests run without MPI:
+These tests run without MPI:
 
 ```bash
 pytest -q tests/test_mpi_cost_models.py tests/test_omen_transpose.py tests/test_icon_cell_exchange.py
 ```
 
-The MPI tests need two ranks (the pure sizing tests in `test_mpi_microbenchmarks.py` also run
-without mpirun wherever `mpi4py` is importable):
+The MPI tests need two ranks:
 
 ```bash
 mpirun -n 2 python -m pytest -q -m mpi tests/test_mpi_microbenchmarks.py
 ```
 
-MPI drivers need the MPI launch prefix even for `--help` (top-level `mpi4py` import):
+The MPI drivers import `mpi4py` at the top, so even `--help` needs `mpirun`:
 
 ```bash
 MPI4PY_RC_INITIALIZE=0 mpirun -n 2 python examples/initial_experiments/mpi_microbenchmarks.py --help

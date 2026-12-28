@@ -16,7 +16,7 @@ The models are deliberately small and are fitted by relative-error least squares
 - ``bytes``: one bandwidth term, ``G * B``;
 - ``hockney-global``: one startup and one bandwidth term shared by every operation, ``L + G * B``;
 - ``hockney-per-op``: the same form, fitted separately for each operation;
-- ``postal``: a startup for every message on the critical path, ``L * H + G * B``;
+- ``postal``: a startup for every step on the critical path, ``L * H + G * B``;
 - ``logp``: startup, per-message overhead and bandwidth, ``L * H + o * M + G * B``.
 
 ``H`` is the number of sequential communication steps, ``M`` the messages one active rank issues or
@@ -52,9 +52,6 @@ __all__ = [
 ]
 
 MODEL_NAMES = ("bytes", "hockney-global", "hockney-per-op", "postal", "logp")
-
-#: Every model is fitted to time relative to the measured time, so small and large messages count alike.
-RELATIVE_WEIGHTS = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -185,7 +182,7 @@ def metrics(measured: np.ndarray, predicted: np.ndarray) -> Metrics:
 
 def nonnegative_fit(design: np.ndarray, times: np.ndarray) -> np.ndarray:
     """Least squares with nonnegative coefficients."""
-    weights = 1.0 / times if RELATIVE_WEIGHTS else np.ones_like(times)
+    weights = 1.0 / times  # relative error, so small and large messages count alike
     coefficients, _ = optimize.nnls(design * weights[:, None], times * weights)
     return coefficients
 
@@ -193,19 +190,15 @@ def nonnegative_fit(design: np.ndarray, times: np.ndarray) -> np.ndarray:
 def design_matrix(records: list[SourcedRecord], model: str) -> np.ndarray:
     rows = []
     for record in records:
-        count = float(record.message_bytes)
-        rank_count = int(record.ranks)
-        feature = features(record.operation, int(count), rank_count)
+        feature = features(record.operation, record.message_bytes, record.ranks)
         if model == "bytes":
             rows.append([feature.bytes])
-        elif model == "hockney-global":
+        elif model in ("hockney-global", "hockney-per-op"):
             rows.append([1.0, feature.bytes])
         elif model == "postal":
             rows.append([feature.steps, feature.bytes])
         elif model == "logp":
             rows.append([feature.steps, feature.messages, feature.bytes])
-        elif model == "hockney-per-op":
-            rows.append([1.0, feature.bytes])
         else:
             raise ValueError(f"unknown model {model!r}")
     return np.asarray(rows, dtype=float)
@@ -224,25 +217,15 @@ def coefficient_names(model: str) -> tuple[str, ...]:
 def predicted_times(
     records: list[SourcedRecord], model: str, group_fits: dict[str, np.ndarray], global_fit: np.ndarray
 ) -> np.ndarray:
-    predictions = []
-    for record in records:
-        feature = features(record.operation, int(record.message_bytes), int(record.ranks))
-        if model == "bytes":
-            predictions.append(global_fit[0] * feature.bytes)
-        elif model == "hockney-global":
-            predictions.append(global_fit[0] + global_fit[1] * feature.bytes)
-        elif model == "postal":
-            predictions.append(global_fit[0] * feature.steps + global_fit[1] * feature.bytes)
-        elif model == "logp":
-            predictions.append(
-                global_fit[0] * feature.steps + global_fit[1] * feature.messages + global_fit[2] * feature.bytes
-            )
-        elif model == "hockney-per-op":
-            coefficients = group_fits[record.operation]
-            predictions.append(coefficients[0] + coefficients[1] * feature.bytes)
-        else:
-            raise ValueError(f"unknown model {model!r}")
-    return np.maximum(np.asarray(predictions, dtype=float), 0.0)
+    """``model``'s time of each record, never negative."""
+    design = design_matrix(records, model)
+    if model == "hockney-per-op":
+        predictions = np.array(
+            [row @ group_fits[record.operation] for row, record in zip(design, records, strict=True)]
+        )
+    else:
+        predictions = design @ global_fit
+    return np.maximum(predictions, 0.0)
 
 
 def fit_model(train: list[SourcedRecord], test: list[SourcedRecord], model: str) -> ModelFit:
