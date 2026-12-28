@@ -34,9 +34,3 @@ def test_a_blas_operand_flips_its_flag_for_a_transpose_only() -> None:
     assert not flips_transpose((0, 1))
     with pytest.raises(ValueError, match="2-D permutation"):
         flips_transpose((0, 2, 1))
-
-
-if __name__ == "__main__":
-    for perm in PERMS:
-        test_transpose_einsum_tensordot_and_sum_absorb_a_permutation(perm)
-    test_a_blas_operand_flips_its_flag_for_a_transpose_only()

@@ -402,27 +402,6 @@ def test_a_sliced_operand_flips_its_flag_only_when_the_layout_swaps_the_dimensio
     np.testing.assert_allclose(c, a[1] @ b)
 
 
-if __name__ == "__main__":
-    for refused in (
-        {"operations": [{"action": "replicate", "array": "A"}]},
-        {"operations": [{"action": "place", "array": "A", "on": "device"}]},
-        {"startup": {"load": ["blas"]}, "operations": []},
-        {"operations": [{"action": "format", "array": "A", "to": "csr"}]},
-    ):
-        test_what_the_caller_carries_out_is_refused_by_name(refused)
-    test_reduce_absorbs_a_transposed_operand()
-    test_an_argument_written_in_part_keeps_the_cells_the_program_leaves()
-    test_laid_out_arguments_and_transients_compute_the_same(
-        [Permute("A", ("i1", "i0"))], [Pad("A", "i0", "2")], [Permute("A", ("i1", "i0"))]
-    )
-    for name in LAYOUT_CASES:
-        test_every_layout_case_computes_the_same_on_arguments_and_transients(name)
-    test_a_json_request_lays_out_the_program()
-    test_a_library_node_without_a_rule_is_refused()
-    for order, flipped in ((("i1", "i0", "i2"), False), (("i0", "i2", "i1"), True)):
-        test_a_sliced_operand_flips_its_flag_only_when_the_layout_swaps_the_dimensions_it_spans(order, flipped)
-
-
 def test_an_opaque_array_beside_the_laid_out_one_is_left_alone() -> None:
     """A program holding an array of an opaque C type (``MPI_Request`` in ICON's solve_nh) still lays out its
     numeric arrays: the opaque array has no element type and no request names it."""

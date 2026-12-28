@@ -139,11 +139,3 @@ def test_fortran_frontend_mpi(tmp_path_factory: pytest.TempPathFactory) -> None:
     # Fortran names are case-insensitive: the SDFG declares them lower-case
     func(**{name.lower(): value for name, value in {**fargs, "Sigmal": Sigmal, **sizes}.items()})
     np.testing.assert_allclose(Sigmal, expected, rtol=1e-12)
-
-
-if __name__ == "__main__":
-    try:
-        test_python_frontend_mpi()
-        test_a_laid_out_kernel_runs_distributed()
-    except pytest.skip.Exception as skipped:
-        print(f"skipped: {skipped}")

@@ -165,14 +165,6 @@ def test_an_array_used_beside_its_keep_layout_call_is_refused() -> None:
         rewrite(beside_a_use, {"operations": [TRANSPOSE_A], "keep_layout": ["first_then_last"]})
 
 
-if __name__ == "__main__":
-    test_a_resident_argument_is_passed_laid_out_and_not_converted()
-    test_a_resident_argument_is_passed_cast_too()
-    test_a_keep_layout_call_takes_the_original_array_and_its_writes_come_back()
-    test_a_keep_layout_call_keeps_the_original_element_type()
-    test_the_schedule_cleanup_option_tiles_after_the_layout()
-
-
 def takes_a_row(A: np.ndarray, B: np.ndarray, N: int, M: int) -> None:  # noqa: N803
     double(A[1:2])
 

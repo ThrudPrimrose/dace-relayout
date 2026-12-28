@@ -88,10 +88,3 @@ def test_replayed_blocks_bound_an_indirect_access() -> None:
     first, second = replayed_blocks(np.array([0, 1, 8, 9, 0, 1]), 8)
     assert first == pytest.approx(3 / 6)
     assert second == pytest.approx(2 / 6)
-
-
-if __name__ == "__main__":
-    test_a_fit_recovers_its_line_and_validates_against_the_parameters()
-    test_a_transposed_read_touches_a_line_per_element_and_a_write_moves_twice()
-    test_the_time_is_the_binding_term()
-    test_replayed_blocks_bound_an_indirect_access()

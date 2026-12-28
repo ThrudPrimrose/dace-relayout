@@ -81,9 +81,3 @@ def test_a_refused_nest_keeps_its_blocked_array() -> None:
     sdfg = lone_block_index.to_sdfg(simplify=True)
     assert not UntileBlockedLoops().apply_pass(sdfg, {})
     assert len(sdfg.arrays["blk"].shape) == 2 and len(loops(sdfg)) == 4
-
-
-if __name__ == "__main__":
-    test_an_array_blocked_to_the_tile_is_unblocked_and_both_nests_untile()
-    test_a_cut_last_tile_keeps_its_values()
-    test_a_refused_nest_keeps_its_blocked_array()

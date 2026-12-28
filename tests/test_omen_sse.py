@@ -3,7 +3,6 @@
 """Single-process OMEN SSE: the Python and Fortran frontends against the numpy closed form."""
 
 import pathlib
-import tempfile
 from typing import Any
 
 import numpy as np
@@ -75,11 +74,3 @@ def test_fortran_frontend(tmp_path: pathlib.Path) -> None:
     # Fortran names are case-insensitive: the SDFG declares them lower-case
     sdfg(**{name.lower(): value for name, value in {**fargs, **SIZE}.items()})
     np.testing.assert_allclose(fargs["Sigma"], expected, rtol=1e-12)
-
-
-if __name__ == "__main__":
-    test_reference_matches_loop_nest()
-    test_python_frontend()
-    if not flang_missing():
-        with tempfile.TemporaryDirectory() as tmp:
-            test_fortran_frontend(pathlib.Path(tmp))

@@ -377,20 +377,3 @@ def test_an_exchange_of_cast_or_permuted_arrays_gives_the_original_values(
         run_it(comm, mpi, a, b, P=size, N=6)
         results.append(b)
     np.testing.assert_array_equal(results[1], results[0])
-
-
-if __name__ == "__main__":
-    test_a_transfer_of_a_laid_out_array_goes_through_a_packed_buffer()
-    test_one_layout_on_both_buffers_with_rows_outermost_moves_without_a_pack()
-    test_a_cut_layout_packs_through_loops_and_an_irecv_unpacks_after_its_wait()
-    for name in ("permute", "block_ragged"):
-        test_a_buffer_named_buf_receives_in_a_recv(name)
-    for name in LAYOUT_CASES:
-        test_every_layout_case_moves_the_logical_rows_on_one_rank(name, True)
-        test_every_layout_case_moves_the_logical_rows_on_one_rank(name, False)
-    try:
-        for name in LAYOUT_CASES:
-            test_every_layout_case_moves_the_logical_rows(name, True)
-            test_every_layout_case_moves_the_logical_rows(name, False)
-    except pytest.skip.Exception as skipped:
-        print(f"skipped: {skipped}")

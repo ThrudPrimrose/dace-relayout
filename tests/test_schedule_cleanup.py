@@ -239,11 +239,3 @@ def test_a_block_index_takes_no_name_the_program_uses(holder: str) -> None:
     a, b = np.random.default_rng(1).random(8), np.zeros((8, 2))
     sdfg(A=a, B=b, **({"i_o": 3} if holder == "symbol" else {}))
     np.testing.assert_allclose(b, a[:, None] + (np.full(2, 3) if holder == "symbol" else np.arange(2)))
-
-
-if __name__ == "__main__":
-    test_a_loop_over_a_blocked_array_is_tiled()
-    test_a_loop_reading_its_blocks_through_an_interstate_edge_is_tiled()
-    test_a_loop_reading_its_variable_at_two_widths_stays()
-    test_the_worklist_visits_each_map_a_bounded_number_of_times()
-    test_the_schedule_cleanup_option_tiles_after_the_layout()

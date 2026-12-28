@@ -142,11 +142,3 @@ def test_a_bound_that_is_an_expression_keeps_its_value(function: Any, left: int)
     function(want, 17)
     collapsed.function(a, 17)
     np.testing.assert_array_equal(a, want)
-
-
-if __name__ == "__main__":
-    test_an_array_blocked_to_the_tile_is_unblocked_and_both_nests_untile()
-    test_case_a_and_case_b_nests_untile_also_when_clamped()
-    test_a_blocked_argument_unblocks_only_when_its_last_extent_is_the_tile()
-    test_a_tile_that_breaks_is_left_tiled()
-    test_a_nest_whose_variable_is_read_after_it_is_left_tiled()
