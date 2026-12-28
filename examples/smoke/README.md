@@ -13,7 +13,6 @@ mpiexec -n 2 python examples/smoke/gather_vs_bulk.py \
 
 Two ranks exchange a cell-by-level halo in three ways: a contiguous cell range, a list of cells and a strided
 range. The script prints CSV medians of pack, transport, unpack and end-to-end time, then a JSON summary.
-The `bulk-slow-axis` rows under `results/` predate a fix. They gathered a list of cells.
 
 ## ICON-VT sub-computation: layout and staging
 
