@@ -1,18 +1,16 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""``unzip`` of complex arrays: each complex array stored as two real arrays, its real and its imaginary
-part, so a later cast can store each part at any real precision (no complex type exists below complex64)
-and BLAS and vector units work on real data.
+"""``unzip`` of complex arrays stores each one as two real arrays.
 
-The tasklets compute in one of two ways. ``ComplexCompute.REAL`` (the default) writes their complex arithmetic as
-real arithmetic on the parts (:func:`~relayout.passes.sdfg.complex_arithmetic.lower_complex`), so a precision
-pass types each real operation on its own. ``ComplexCompute.COMPLEX`` keeps the complex arithmetic: a read builds
-the complex value of the array's type from its parts, a write stores its parts, so a cast of the parts
-changes storage only. Every complex array a copy or an MPI exchange connects must be split in the same
-call, as both ends of a copy change type together. A copy runs once per part, as does an MPI exchange, a
-transpose, a sum reduction and a memory fill. A matrix, batched, matrix-vector or dot product becomes real
-ones (:mod:`~relayout.passes.sdfg.complex_gemm`). A nested SDFG is split with the arrays flowing into it.
-Every other library node on a split array refuses the split, before anything changes.
+A later cast can then store each part at any real precision. BLAS and vector units work on real data.
+
+``ComplexCompute.REAL`` (default) writes tasklet arithmetic as real arithmetic
+(:func:`~relayout.passes.sdfg.complex_arithmetic.lower_complex`). ``ComplexCompute.COMPLEX`` keeps it, so a cast
+changes storage only.
+
+Both ends of a copy or MPI exchange must split in the same call. Copies, MPI exchanges, transposes, sum reductions
+and fills run once per part. Matrix and dot products become real ones (:mod:`~relayout.passes.sdfg.complex_gemm`). A
+nested SDFG splits with its arrays. Every other library node refuses the split before anything changes.
 """
 
 import ast
@@ -71,8 +69,10 @@ def complex_arrays(sdfg: dace.SDFG) -> list[str]:
 
 
 def connected(state: SDFGState, node: nodes.AccessNode, tasklets: bool) -> Iterator[nodes.AccessNode]:
-    """The access nodes a copy, a library node or a nested SDFG connects to ``node``, through scopes or not, and with
-    ``tasklets`` those a tasklet does."""
+    """The access nodes that a copy, library node or nested SDFG connects to ``node``.
+
+    ``tasklets`` adds those a tasklet connects.
+    """
     for edge in state.all_edges(node):
         for leaf in state.memlet_tree(edge).leaves() if not edge.data.is_empty() else ():
             path = state.memlet_path(leaf)
@@ -87,9 +87,11 @@ def connected(state: SDFGState, node: nodes.AccessNode, tasklets: bool) -> Itera
 def with_copies(
     sdfg: dace.SDFG, into: Mapping[str, Sequence[str]], compute: ComplexCompute = ComplexCompute.REAL
 ) -> dict[str, tuple[str, ...]]:
-    """``into`` and every complex transient that has to split with its arrays, directly or through other such
-    transients, each into ``<name>_re`` and ``<name>_im``: both ends of a copy, what a library node or a nested SDFG
-    takes together, and in real arithmetic every value a tasklet computes on."""
+    """``into`` plus every complex transient that must split with its arrays.
+
+    That covers copy ends, library node and nested SDFG operands, and tasklet values in real arithmetic. Each splits
+    into ``<name>_re`` and ``<name>_im``.
+    """
     out = {name: tuple(pair) for name, pair in into.items()}
     queue = list(out)
     while queue:
@@ -112,14 +114,16 @@ def split_complex(
     compute: ComplexCompute = ComplexCompute.REAL,
     passed: Collection[str] = (),
 ) -> dict[str, tuple[str, str]]:
-    """Store each complex array ``name`` of ``into`` as the two real arrays ``into[name]`` (real part,
-    imaginary part) of its shape and component precision, the tasklets computing as ``compute`` says
-    (see the module). An argument keeps its descriptor and converts into the parts at the start and back
-    at the end, unless it is in ``passed``: then the caller passes the two parts in its place. Refused: a
-    split array on an interstate edge or in a condition, or copied to or from a complex array not split
-    with it. A tasklet that is not Python, takes a range of it, computes on it and an unsplit complex
-    value (``ComplexCompute.REAL``) or has arithmetic with no real form. A reduction other than a sum. A library node
-    with no split form."""
+    """Store each complex array of ``into`` as its two real arrays.
+
+    ``compute`` sets how tasklets compute. An argument converts at start and end, unless ``passed`` holds it. Then
+    the caller passes the two parts.
+
+    Refused: a split array on an interstate edge or in a condition. A copy to or from an unsplit complex array. A
+    tasklet that is not Python or takes a range. A tasklet that mixes it with an unsplit complex value under
+    ``ComplexCompute.REAL``. Arithmetic without a real form. A reduction other than a sum. A library node without a
+    split form.
+    """
     parts = {name: (pair[0], pair[-1]) for name, pair in into.items()}
     check(sdfg, into, compute)
     everything = set(complex_arrays(sdfg)) <= set(parts)
@@ -154,8 +158,7 @@ def nested_parts(
     everything: bool,
     compute: ComplexCompute,
 ) -> dict[str, tuple[str, str]]:
-    """The arrays of ``node``'s SDFG to split: those bound to a split array and the transients that split with them
-    (:func:`with_copies`), or every complex transient when every array splits."""
+    """The arrays of the nested SDFG of ``node`` to split."""
     bound = {
         (e.dst_conn if e.dst is node else e.src_conn)
         for e in state.all_edges(node)
@@ -253,8 +256,7 @@ def check_tasklet(state: SDFGState, node: nodes.Tasklet, parts: Collection[str],
 
 
 def only_moves(node: nodes.Tasklet) -> bool:
-    """Whether ``node`` stores its inputs or their parts without computing on them, as a conversion does: there is no
-    arithmetic to do on parts, so one end may stay complex."""
+    """Whether ``node`` stores its inputs without computing, so one end may stay complex."""
     if node.language is not dace.Language.Python:
         return False
     plain = (ast.Module, ast.Assign, ast.Name, ast.Attribute, ast.expr_context)
@@ -270,7 +272,7 @@ def moves_data(node: nodes.Node) -> bool:
 
 
 def check_library(state: SDFGState, node: Any, parts: Mapping[str, Sequence[str]]) -> None:
-    """A library node is split when one node per part does its work, or when it is a product."""
+    """A library node splits when one node per part does its work, or when it is a product."""
     kind = type(node).__name__
     if kind in PRODUCT_NODES:
         product_of(state, node, {name: (pair[0], pair[-1]) for name, pair in parts.items()})
@@ -297,7 +299,7 @@ def check_library(state: SDFGState, node: Any, parts: Mapping[str, Sequence[str]
 
 
 def runs_per_part(node: nodes.Node) -> bool:
-    """Whether one node per part does the work of ``node`` on a complex array, up to :func:`check_part_wise`."""
+    """Whether one node per part does the work of ``node``, up to :func:`check_part_wise`."""
     return moves_data(node) or type(node).__name__ in PART_WISE_NODES or issubclass(type(node), SumReduce)
 
 
@@ -345,9 +347,7 @@ def split_state(
     compute: ComplexCompute,
     nested: Mapping[nodes.Node, Mapping[str, tuple[str, str]]],
 ) -> None:
-    """Every access node of a split array of ``state`` replaced by one per part, every memlet path through
-    it rebuilt once per part, and the tasklets, library nodes and nested SDFG connectors at its ends
-    rewritten."""
+    """Replace every split access node of ``state`` by one per part and rebuild its memlet paths."""
     old = [n for n in state.data_nodes() if n.data in parts]
     if not old:
         return
@@ -423,8 +423,10 @@ def split_state(
 
 
 def wait_for_both(state: SDFGState, pair: tuple[nodes.Node, nodes.Node]) -> None:
-    """Run what reads one part of a value after both parts are written, as it ran after the whole value, where it
-    overwrites an array that the other part is still computed from."""
+    """Run readers of one part after both parts are written.
+
+    This applies where a reader overwrites an array that still feeds the other part.
+    """
     if not all(state.in_degree(part) for part in pair):
         return
     for part, other in (pair, pair[::-1]):
@@ -438,7 +440,7 @@ def wait_for_both(state: SDFGState, pair: tuple[nodes.Node, nodes.Node]) -> None
 
 
 def part_properties(node: Any, k: int) -> None:
-    """The properties of a library node that hold complex values, for its twin of part ``k``."""
+    """The complex-valued properties of a library node, for its twin of part ``k``."""
     if type(node).__name__ == "Transpose" and node.dtype in COMPONENT:
         node.dtype = COMPONENT[node.dtype]
     if isinstance(node, SumReduce) and node.identity is not None:  # a real identity starts the imaginary part at 0
@@ -454,9 +456,10 @@ def rebuild(
     reads: dict[nodes.Tasklet, dict[str, str]],
     writes: dict[nodes.Tasklet, dict[str, str]],
 ) -> None:
-    """The memlet path of ``leaf`` once per part: split arrays named by their part, access and library
-    ends by their twin of that part, a nested SDFG end by the connector of that part, a tasklet end too
-    (recorded in ``reads`` or ``writes`` with its complex type)."""
+    """Build the memlet path of ``leaf`` once per part.
+
+    Tasklet ends go into ``reads`` or ``writes`` with their complex type.
+    """
     path = state.memlet_path(leaf)
     whole = state.sdfg.arrays[data_name(leaf.data)].dtype.to_string()
     src, dst = path[0].src, path[-1].dst
@@ -493,8 +496,7 @@ def rebuild(
 def split_tasklet(
     tasklet: nodes.Tasklet, reads: Mapping[str, str], writes: Mapping[str, str], compute: ComplexCompute
 ) -> None:
-    """The complex connectors of ``tasklet`` (``reads`` and ``writes``, each with its complex type) replaced
-    by one per part, the code computing as ``compute`` says (see the module)."""
+    """Replace each complex connector of ``tasklet`` by one per part."""
     for conn in reads:  # the part connectors were added with their memlets
         tasklet.remove_in_connector(conn)
     for conn in writes:
@@ -511,7 +513,7 @@ def split_tasklet(
 
 
 def convert(state: SDFGState, name: str, pair: tuple[str, ...], desc: data.Data, inward: bool) -> None:
-    """A map over ``name``'s shape moving its parts into it (``inward``) or it into its parts."""
+    """A map that joins the parts into ``name`` (``inward``) or splits ``name`` into them."""
     index = [f"__s{k}" for k in range(len(desc.shape))]
     ranges = {i: f"0:{extent}" for i, extent in zip(index, desc.shape, strict=True)}
     point = ", ".join(index)

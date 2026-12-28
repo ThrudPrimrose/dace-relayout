@@ -1,16 +1,14 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""One layout per array per kernel of the line, chosen globally and applied.
+"""Choose one layout per array per kernel, globally, and apply it.
 
-A trajectory gives an array a layout at every kernel. It costs the kernels' times in their layouts, a
-relayout at every change, a conversion in before the first kernel when the program's value is needed
-there, and one back after the last write (:func:`trajectory_cost`). :func:`per_array_dp` finds each
-array's cheapest trajectory exactly (Viterbi), and :func:`greedy_assignment` is the per-kernel baseline.
-The costs come from the LogGP model (:func:`model_costs`) or from measurement (:func:`eval_costs`).
+A trajectory gives an array a layout at every kernel. Its cost holds the kernel times, each relayout, a conversion
+in and one back (:func:`trajectory_cost`). :func:`per_array_dp` finds the cheapest trajectory of each array
+(Viterbi). :func:`greedy_assignment` is the per-kernel baseline. Costs come from the LogGP model
+(:func:`model_costs`) or from measurement (:func:`eval_costs`).
 
-:func:`apply_assignment` carries a choice out: each run of kernels in one layout works on a buffer in
-that layout, converted from the previous one at the boundary (before a loop, never inside it), and the
-program's own buffer is restored after the last write.
+:func:`apply_assignment` carries a choice out. Each run of kernels in one layout works on a buffer in that layout.
+Conversions happen at run boundaries and outside loops. The program buffer is restored after the last write.
 """
 
 import itertools
@@ -50,9 +48,11 @@ type EdgeKey = tuple[str, str, str]  # array, from tag, to tag
 
 @dataclass(slots=True)
 class AssignmentCosts:
-    """Each array's candidate layouts (the identity first), the time of every kernel in every layout of
-    every array, the relayout times, whether the first kernel needs the program's value
-    (``entry_needed``), and the kernel of the last write."""
+    """The inputs of the choice.
+
+    It holds the candidate layouts of each array (identity first), the kernel times, the relayout times,
+    ``entry_needed`` and the kernel of the last write.
+    """
 
     layouts: dict[str, list[Layout]]
     node_cost: dict[NodeKey, float]
@@ -85,9 +85,11 @@ class ArrayTrajectory:
 
 
 def trajectory_cost(costs: AssignmentCosts, array: str, tags: list[str]) -> float:
-    """The kernels' times in the layouts ``tags``, a relayout at every change, a conversion in when the first
-    kernel reads the input, and one back after the last write, charged once when a later change to the identity
-    restores the array anyway."""
+    """The cost of the layouts ``tags``.
+
+    It sums kernel times, a relayout at each change and the conversions in and back. A later change to identity
+    restores the array, so the way back counts once.
+    """
     identity = costs.layouts[array][0].tag
     last = costs.last_write.get(array)
     total = sum(costs.node_cost[(array, k, tag)] for k, tag in enumerate(tags))
@@ -104,8 +106,7 @@ def trajectory_cost(costs: AssignmentCosts, array: str, tags: list[str]) -> floa
 
 
 def node_cost(costs: AssignmentCosts, array: str, tags: list[str], k: int, j: int) -> float:
-    """Kernel ``k`` in layout ``tags[j]``, with the conversion in (at the first kernel) and back (at the
-    last write) a layout other than the identity pays there."""
+    """Kernel ``k`` in layout ``tags[j]``, with its conversion in or back."""
     cost = costs.node_cost[(array, k, tags[j])]
     if k == 0 and costs.entry_needed.get(array, False) and j != 0:
         cost += costs.relayout_cost[(array, tags[0], tags[j])]
@@ -117,8 +118,11 @@ def node_cost(costs: AssignmentCosts, array: str, tags: list[str], k: int, j: in
 def per_array_dp(
     costs: AssignmentCosts, kernels: int, allow_changes: bool = True, locked: set[int] | None = None
 ) -> dict[str, ArrayTrajectory]:
-    """Each array's cheapest trajectory. A tie goes to the layout enumerated first. Without ``allow_changes`` an
-    array keeps one layout, and a kernel in ``locked`` keeps the one of the kernel before it."""
+    """The cheapest trajectory of each array.
+
+    A tie goes to the first layout. Without ``allow_changes`` an array keeps one layout. A ``locked`` kernel keeps
+    the layout of the one before.
+    """
     locked = locked or set()
     costs.check(kernels)
     solution = {}
@@ -126,8 +130,8 @@ def per_array_dp(
         tags = [layout.tag for layout in layouts]
         last = costs.last_write.get(array)
 
-        # best[(j, restored)]: the cheapest (cost, path) ending in layout j, restored = the identity was
-        # reached at or after the last write. The future depends on (j, restored) alone
+        # best[(j, restored)]: cheapest (cost, path) ending in layout j. restored = identity reached after the last
+        # write.
         best: dict[tuple[int, bool], tuple[float, tuple[int, ...]]] = {
             (j, last == 0 and j == 0): (node_cost(costs, array, tags, 0, j), (j,)) for j in range(len(tags))
         }
@@ -152,22 +156,22 @@ def per_array_dp(
 def greedy_assignment(
     costs: AssignmentCosts, kernels: int, locked: set[int] | None = None
 ) -> dict[str, ArrayTrajectory]:
-    """Each kernel, or ``locked`` run of kernels, in its own cheapest layout."""
+    """Each kernel takes its own cheapest layout. A ``locked`` kernel joins the group before it."""
     locked = locked or set()
     costs.check(kernels)
-    runs: list[list[int]] = []
+    groups: list[list[int]] = []
     for k in range(kernels):
-        if k in locked and runs:
-            runs[-1].append(k)
+        if k in locked and groups:
+            groups[-1].append(k)
         else:
-            runs.append([k])
+            groups.append([k])
     solution = {}
     for array, layouts in costs.layouts.items():
         tags = [layout.tag for layout in layouts]
         trajectory = []
-        for run in runs:
-            pick = min(tags, key=lambda t: (sum(costs.node_cost[(array, k, t)] for k in run), tags.index(t)))
-            trajectory += [pick] * len(run)
+        for group in groups:
+            pick = min(tags, key=lambda t: (sum(costs.node_cost[(array, k, t)] for k in group), tags.index(t)))
+            trajectory += [pick] * len(group)
         solution[array] = ArrayTrajectory(array, trajectory, trajectory_cost(costs, array, trajectory))
     return solution
 
@@ -306,8 +310,11 @@ def segments(trajectory: list[Layout]) -> list[tuple[int, int, Layout]]:
 
 
 def apply_assignment(sdfg: dace.SDFG, kernels: list[Kernel], assignment: dict[str, list[Layout]]) -> AppliedAssignment:
-    """Carry ``assignment`` (one layout per kernel for each array) out on ``sdfg``, in place. Refused: a layout
-    change inside a loop body, and a layout of an array that an interstate edge or a condition reads."""
+    """Apply ``assignment`` to ``sdfg`` in place.
+
+    Refused: a layout change inside a loop body, and a layout of an array that an interstate edge or condition
+    reads.
+    """
     control_flow = control_flow_reads(sdfg)
     for array, trajectory in assignment.items():
         if len(trajectory) != len(kernels):
@@ -374,11 +381,12 @@ class Plan:
 
 
 def plan(sdfg: dace.SDFG, kernels: list[Kernel], array: str, trajectory: list[Layout]) -> Plan:
-    """The buffers, rewrites and conversions of one array's trajectory, read before anything changes.
-    Some buffers hold the current value: a segment whose layout one of them has works on it unconverted.
-    Another gets a buffer of its own layout, converted from the latest one unless its first kernel
-    provably overwrites the array before reading it. A write leaves its buffer the only one current. At
-    the end the program's buffer must be current."""
+    """The buffers, rewrites and conversions of one trajectory, read before any change.
+
+    A segment reuses a buffer that holds the current value in its layout. Otherwise it converts from the latest one,
+    unless its first kernel overwrites the array before reading it. A write leaves only its buffer current. At the
+    end the program buffer must be current.
+    """
     desc = array_desc(sdfg, array)
     shape = [str(extent) for extent in desc.shape]
     identity_map = IndexMap.identity(shape)

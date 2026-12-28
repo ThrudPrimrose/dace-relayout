@@ -1,16 +1,14 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""What a map nest costs in a layout, by the LogGP model of one memory level.
+"""The LogGP cost of a map nest in a layout, at one memory level.
 
-A nest moves ``B`` bytes in ``M`` messages (cache lines, GPU 128 B lines): its time is
-``max(B * G, M * L / C) + o * M`` (:func:`nest_memory_time`), bandwidth-bound or latency-bound by the
-``C`` requests it keeps in flight. A layout changes ``B`` and ``M`` only: :func:`count_nest` counts the
-blocks each array's accesses touch (:mod:`relayout.search.traffic`). A message is a request
-(``line_bytes``), a transfer is a sector (``sector_bytes``, smaller on a GPU), and a written block moves
-twice (fetched, written back).
+A nest moves ``B`` bytes in ``M`` messages (cache lines, 128 B on a GPU). Its time is ``max(B * G, M * L / C) + o *
+M`` (:func:`nest_memory_time`), bound by bandwidth or by latency with ``C`` requests in flight. A layout changes
+only ``B`` and ``M``. :func:`count_nest` counts the touched blocks (:mod:`relayout.search.traffic`). A message is a
+request (``line_bytes``) and a transfer is a sector (``sector_bytes``). A written block moves twice.
 
-The parameters come from a microbenchmark: :func:`fit_message_size` fits ``T(n) = alpha + beta * n``
-over message sizes and :func:`validate` cross-checks the fit against the measured parameters.
+:func:`fit_message_size` fits ``T(n) = alpha + beta * n`` from a microbenchmark. :func:`validate` checks the fit
+against measured parameters.
 """
 
 import math
@@ -81,7 +79,7 @@ def relayout_time(desc: data.Array, p: LogGP) -> sympy.Expr:
 
 @dataclass(frozen=True, slots=True)
 class Fit:
-    """``T(n) = alpha + beta * n`` over a message-size sweep, with its relative RMS residual."""
+    """``T(n) = alpha + beta * n`` with its relative RMS residual."""
 
     alpha: float  # s. Identifies with L
     beta: float  # s/byte. Identifies with 1 / bw_core
@@ -89,8 +87,10 @@ class Fit:
 
 
 def fit_message_size(sizes: Sequence[int], times: Sequence[float]) -> Fit:
-    """``T(n) = alpha + beta * n`` over ``sizes`` in bytes and ``times`` in seconds, by least squares of the relative
-    errors, so small messages count as much as large ones."""
+    """Fit ``T(n) = alpha + beta * n`` over ``sizes`` (bytes) and ``times`` (seconds).
+
+    It minimizes relative errors, so small messages count like large ones.
+    """
     if len(sizes) != len(times) or len(sizes) < 2:
         raise ValueError("fit_message_size needs at least two (size, time) points of equal length")
     x, y = numpy.asarray(sizes, dtype=float), numpy.asarray(times, dtype=float)
@@ -114,8 +114,7 @@ def relative_gap(a: float, b: float) -> float:
 
 
 def validate(p: LogGP, fit: Fit, peak_bytes_per_s: float, knee: float, tolerance: float = 0.2) -> list[str]:
-    """Why the calibrated ``p`` disagrees with the independent measurements (bytes/s, misses in flight) by more
-    than the relative ``tolerance``. Empty when it does not."""
+    """Why ``p`` disagrees with the measurements by more than ``tolerance``. Empty when it agrees."""
     if min(p.L, p.G, p.g) <= 0:
         return ["L, G and g must be positive"]
     reasons = []
@@ -137,8 +136,11 @@ def count_nest(
     sector_bytes: int,
     replayed: Mapping[str, tuple[float, float]] | None = None,
 ) -> Traffic:
-    """The traffic of the nest under ``entry``. An array with a data-dependent or non-affine access needs its
-    ``(messages, sectors)`` per iteration in ``replayed`` (:func:`replayed_blocks`), or the count is refused."""
+    """The traffic of the nest under ``entry``.
+
+    An array with a data-dependent or non-affine access needs counts per iteration in ``replayed``
+    (:func:`replayed_blocks`), else the count is refused.
+    """
     traffic = Traffic(line_bytes, sector_bytes, replayed or {})
     traffic.nest(state, entry, Frame(), state.scope_children())
     refused = traffic.refused + [f"{node} is a library node: expand it first" for _, node, _ in traffic.libraries]

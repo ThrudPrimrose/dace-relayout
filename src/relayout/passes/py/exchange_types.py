@@ -1,12 +1,11 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The element type an mpi4py call moves when an array of it is cast. The two sides of an exchange have one type in the
-program, so a cast of one side alone would send bytes the other side reads as another type.
+"""The element type that an mpi4py call moves when its array is cast.
 
-:func:`keep_exchange_types` decides per exchange: a collective call, or all point-to-point calls of the function
-together, as the pass cannot pair them. Where the call names every buffer itself and all are cast alike, the exchange
-moves the cast type. Else each buffer goes through a copy of its original type: the array's own, or for one computed
-from a cast array what numpy makes of the two.
+Both sides of an exchange have one type in the program. A cast on one side would send bytes that the other side
+reads wrongly. :func:`keep_exchange_types` decides per exchange. An exchange is one collective, or all
+point-to-point calls of the function together. It moves the cast type when the call names every buffer and all get
+the same cast. Otherwise each buffer goes through a copy in its original type.
 """
 
 import ast
@@ -40,7 +39,7 @@ __all__ = ["keep_exchange_types"]
 
 
 def takes_type(node: ast.AST, names: Collection[str]) -> bool:
-    """Whether the element type of what ``node`` computes may come from an array of ``names``."""
+    """Whether the result type of ``node`` may come from an array of ``names``."""
     if isinstance(node, ast.Name):
         return node.id in names
     if isinstance(node, ast.Compare) or (isinstance(node, ast.Attribute) and node.attr in METADATA - {"dtype"}):
@@ -62,8 +61,10 @@ def takes_type(node: ast.AST, names: Collection[str]) -> bool:
 
 
 def typed_like(func: ast.FunctionDef, cast: Collection[str]) -> tuple[set[str], set[str]]:
-    """The names of ``func`` whose element type may come from an array of ``cast``, and those of them whose original
-    type numpy's promotion does not give: another function made them, or the pass cannot pair them with a value."""
+    """The names whose element type may come from an array of ``cast``.
+
+    The second result holds those whose original type numpy promotion does not give.
+    """
     bound: list[tuple[ast.expr, ast.expr]] = []
     added: list[tuple[ast.Name, ast.expr]] = []
     own: set[str] = set()
@@ -124,8 +125,11 @@ class CastBuffers(Rewriter):
 
 
 def keep_exchange_types(func: ast.FunctionDef, name: str, spec: Array, alike: Collection[str]) -> None:
-    """Move every buffer of ``name`` (``spec``: its shape and original element type), about to be cast, in its
-    original type unless all buffers of the exchange are arrays of the same cast (``alike``) the call names."""
+    """Keep the original type on the wire for ``name`` before the cast.
+
+    ``spec`` gives its shape and original element type. The buffers move as cast only when all buffers of the
+    exchange are named arrays of ``alike``.
+    """
     cast = {name, *alike}
     computed, unsure = typed_like(func, cast)
     exchanges: dict[ast.AST, list[tuple[ast.Call, ast.expr]]] = {}

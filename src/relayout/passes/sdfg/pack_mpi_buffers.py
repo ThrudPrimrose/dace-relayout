@@ -1,8 +1,9 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""MPI buffers of laid-out arrays: :func:`pack_mpi_buffers` moves each buffer whose cells are no contiguous
-run in logical order through a packed transient in logical order (pack before a send, unpack after a
-receive), or keeps it in place where both ends provably share one layout.
+"""Pack the MPI buffers of laid-out arrays.
+
+:func:`pack_mpi_buffers` sends every non-contiguous buffer through a transient in logical order. It keeps the buffer
+in place when both ends provably share one layout.
 """
 
 import copy
@@ -34,8 +35,10 @@ def mpi_buffer(edge: MultiConnectorEdge[dace.Memlet]) -> bool:
 
 @dataclass(frozen=True, slots=True)
 class MpiBuffer:
-    """An MPI node's buffer edge on a laid-out array whose cells are no contiguous run in logical order,
-    rewritten to the laid-out buffer and waiting for :func:`pack_mpi_buffers`: the logical box it moves."""
+    """An MPI buffer edge on a laid-out array that is not one contiguous run.
+
+    It waits for :func:`pack_mpi_buffers` and holds the logical box it moves.
+    """
 
     sdfg: dace.SDFG
     state: SDFGState
@@ -59,11 +62,12 @@ def run_subset(logical: subsets.Subset, layout: IndexMap) -> subsets.Range:
 
 
 def pack_mpi_buffers(buffers: Sequence[MpiBuffer]) -> None:
-    """Pack each recorded MPI buffer (:func:`packed_transfer`), except where the MPI node both sends and
-    receives, every buffer of it is one array layout that keeps whole logical rows outermost
-    (:func:`rows_outermost`), and each moves one contiguous run of its buffer (:func:`trailing_axes`): every
-    rank runs the program, so the wire carries one layout's cells end to end, rank chunk by rank chunk. A
-    send or a receive alone cannot see its partner's layout and is always packed."""
+    """Pack each recorded MPI buffer (:func:`packed_transfer`).
+
+    One case needs no packing. The node sends and receives. All its buffers share one layout with logical rows
+    outermost (:func:`rows_outermost`). Each moves one contiguous run (:func:`trailing_axes`). Every rank runs the
+    same program, so the layouts match. A send or receive alone is always packed.
+    """
     by_node: dict[int, list[MpiBuffer]] = {}
     for buffer in buffers:
         by_node.setdefault(id(buffer.node()), []).append(buffer)
@@ -101,8 +105,10 @@ def completes(waited: subsets.Subset | None, request: subsets.Subset | None) -> 
 
 
 def wait_state(sdfg: dace.SDFG, node: nodes.LibraryNode, request: dace.Memlet) -> SDFGState:
-    """The state of the one ``Wait`` that completes ``node``, whose request is ``request``. A wait on another
-    element of the request array completes another transfer, and two that may both be the one are refused."""
+    """The state of the one ``Wait`` that completes ``node``.
+
+    A wait on another element of the request array completes another transfer. Two possible waits are refused.
+    """
     waits = [
         (state, edge.data.subset, done)
         for state in sdfg.states()
@@ -127,13 +133,13 @@ def packed_transfer(
     logical: subsets.Subset,
     shared: str | None = None,
 ) -> str | None:
-    """An MPI buffer of a laid-out array (the logical box ``logical``) moved through a contiguous transient in
-    logical order: packed from the laid-out cells before a send, unpacked into them after a receive (after the
-    wait of a nonblocking one). A receive that may leave cells (on the root alone, or from no one) is packed
-    before it too, so the unpack writes back what they held. The wire order is the logical one, as the program had it before the layout. Where
-    the box's cells are a strided box of the buffer in logical order (:func:`copyable`) a copy node moves
-    them, else a map over the box. A ``Bcast`` works in place, so both its buffers are one transient: the returned
-    name, which the call for its other buffer passes as ``shared``."""
+    """Move the logical box ``logical`` through a contiguous transient in logical order.
+
+    It packs before a send and unpacks after a receive or its wait. A receive that may leave cells also packs
+    before, so the unpack writes them back. A copy node moves a strided box (:func:`copyable`), else a map. A
+    ``Bcast`` works in place, so both buffers are one transient. The returned name goes into the other call as
+    ``shared``.
+    """
     box = as_range(logical)
     sizes, first = box.size(), box.min_element()
     desc = sdfg.arrays[laid]
@@ -217,8 +223,7 @@ def packed_transfer(
 
 
 def copyable(logical: subsets.Subset, placement: Placement) -> bool:
-    """Whether the laid-out cells of the logical box ``logical`` are a strided box of the buffer in logical
-    order (a permuted or padded layout whose varying axes keep their order), so a copy node packs them."""
+    """Whether the box is a strided box of the buffer in logical order, so a copy node can pack it."""
     if not isinstance(placement, Laid) or placement.layout.view() is None:
         return False
     ranges = as_range(logical).ranges

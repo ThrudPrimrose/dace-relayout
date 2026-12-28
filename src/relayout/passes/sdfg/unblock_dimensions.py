@@ -46,7 +46,11 @@ class UnblockDimensions(ppl.Pass):
         return len(masks) + sum(1 for m in masks[:d] if m)
 
     def recover_extent(self, blocked_dim: SymbolicLike, factor: int) -> sympy.Basic:
-        """Invert Block's per-dimension division to recover the original extent: unwraps ``int_ceil``/``int_floor(E, factor)`` to ``E`` exactly, falling back to ``count * factor`` for a folded integer count."""
+        """Recover the original extent from the blocked one.
+
+        It unwraps ``int_ceil`` or ``int_floor(E, factor)`` to ``E``. A folded integer count gives ``count *
+        factor``.
+        """
         expr = dace.symbolic.pystr_to_symbolic(blocked_dim)
         if (
             type(expr).__name__ in ("int_ceil", "int_floor")

@@ -1,11 +1,9 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Measured layouts: every candidate compiled, run, checked against the program's own result, and the
-correct ones timed (the cost model's ground truth, and the search when no model is trusted).
+"""Measured layouts.
 
-A candidate's conversions are no part of its time: :func:`compute_timer` times the states that compute,
-not the ``relayout_in`` / ``relayout_out`` conversions around them. Times whose spread exceeds
-:data:`CONTENDED` are kept but marked contended.
+Each candidate is compiled, run and checked against the result of the program. The correct ones are timed. The time
+excludes conversions (:func:`compute_timer`). A spread above :data:`CONTENDED` marks a time as contended.
 """
 
 import contextlib
@@ -106,8 +104,10 @@ def on_gpu(state: dace.SDFGState) -> bool:
 
 
 def compute_timer(sdfg: dace.SDFG, run: Run, reps: int, warmup: int) -> Timing:
-    """The time of the states that compute, over all their runs, by DaCe timers or GPU events set on ``sdfg`` in place. Raises when a run
-    writes no fresh report."""
+    """Time the computing states over all runs, with DaCe timers or GPU events set on ``sdfg``.
+
+    Raises when a run writes no new report.
+    """
     for state in sdfg.states():
         if not is_conversion(state) and any(isinstance(n, nodes.CodeNode) for n in state.nodes()):
             state.instrument = dace.InstrumentationType.GPU_Events if on_gpu(state) else dace.InstrumentationType.Timer
@@ -189,7 +189,7 @@ def sweep(
 
 
 def best(results: list[SweepResult], noise: float = CONTENDED) -> SweepResult | None:
-    """The first enumerated of the correct candidates within ``noise`` of the fastest, None when none is correct."""
+    """The first correct candidate within ``noise`` of the fastest, or None."""
     timed = [r for r in results if r.correct and r.seconds is not None and r.seconds > 0]
     if not timed:
         return min((r for r in results if r.correct), key=lambda r: r.order, default=None)
@@ -226,8 +226,10 @@ def evaluate_nest(
     name: str | None = None,
     location: Location = Location.HOST,
 ) -> NestEvaluation:
-    """``kernel`` cut out and swept over ``layouts``, one array at a time, against its own result in the identity
-    layout. Arguments missing from ``provided`` are drawn from ``seed``."""
+    """Sweep ``kernel`` alone over ``layouts``, one array at a time.
+
+    Each run is checked against the identity layout. ``seed`` fills arguments missing from ``provided``.
+    """
     nest = extract_nest(kernel, name or f"{kernel.state.sdfg.name}_k{kernel.index}")
     outputs = sorted(written_arrays(nest))
     if not outputs:

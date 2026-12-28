@@ -57,8 +57,7 @@ def permutations(array: str, ndim: int) -> list[Layout]:
 
 
 def blockings(array: str, ndim: int, factors: Sequence[int] = (8, 16, 32)) -> list[Layout]:
-    """The identity, then ``array`` with one dimension (not the last) cut into blocks of each factor,
-    each block stored contiguous (its offset the innermost digit)."""
+    """The identity, then ``array`` with one dimension (not the last) cut into blocks of each factor."""
     out = [Layout(IDENTITY)]
     for d in range(ndim - 1):
         for factor in factors:

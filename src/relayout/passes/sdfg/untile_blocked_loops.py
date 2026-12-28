@@ -1,14 +1,12 @@
 # Copyright 2019-2026 ETH Zurich and the DaCe authors. All rights reserved.
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-r"""Untile a tiled loop nest whose body reads an array blocked to match the tile, unblocking the array.
+r"""Untile a loop nest that reads an array blocked to match the tile, and unblock the array.
 
-:class:`UntileBlockedLoops` is dace's :class:`~dace.transformation.passes.canonicalize.untile_loops.UntileLoops`
-that also admits a body reading ``A[..., py_floor(i, K), ii]`` (last extent ``K``): before the
-substitution it flattens that array with :class:`UnblockDimensions`, the inverse of blocking, which merges each
-blocked (outer, inner) dimension pair back into one, ``outer*factor + inner``. It assumes a packed blocked
-array and single-tile outer accesses. Multi-tile outer accesses raise. :func:`relayout.passes.sdfg.prepare.prepare`
-runs it so a hand-blocked program reaches the layout search flat.
+:class:`UntileBlockedLoops` extends dace's ``UntileLoops``. The body may read ``A[..., py_floor(i, K), ii]`` with
+last extent ``K``. :class:`UnblockDimensions` flattens such an array before the substitution. It needs a packed
+array and single-tile outer accesses. Multi-tile ones raise. :func:`relayout.passes.sdfg.prepare.prepare` runs
+it, so the layout search sees flat loops.
 """
 
 import copy
@@ -54,8 +52,11 @@ def is_unit_point(rng: tuple[SymbolicLike, SymbolicLike, SymbolicLike], target: 
 def match_block_memlet(
     sdfg: SDFG, memlet: dace.Memlet, outer_var: str, inner_var: str, K_expr: symbolic.SymbolicType, K_const: int
 ) -> tuple[list[bool], list[int]] | None:
-    """``(masks, factors)`` unblocking ``memlet``'s array if it reads ``A[..., py_floor(i, K), ii]`` with the last
-    extent ``K`` and no leading axis naming ``i`` or ``ii``. Else ``None``."""
+    """``(masks, factors)`` that unblock the array of ``memlet``, else None.
+
+    The memlet must read ``A[..., py_floor(i, K), ii]`` with last extent ``K``, and no leading axis may name ``i``
+    or ``ii``.
+    """
     arr = sdfg.arrays.get(data_name(memlet))
     ranges = as_range(memlet.subset).ranges
     rank = len(ranges)
@@ -78,8 +79,10 @@ def match_block_memlet(
 
 
 def folded_origin(text: str, outer_var: str, K_expr: symbolic.SymbolicType) -> str:
-    """``text`` with ``py_floor(i, K)`` as ``i / K``: exact for a tile origin ``i`` that is a multiple of ``K``, so
-    ``K*py_floor(i, K)`` reads as ``i`` and a lone block index stays fractional (and is refused)."""
+    """``text`` with ``py_floor(i, K)`` written as ``i / K``.
+
+    That is exact for a tile origin. A lone block index stays fractional and is refused.
+    """
     block_index = symbolic.pystr_to_symbolic(f"py_floor({outer_var}, {symbolic.symstr(K_expr)})")
     origin = symbolic.pystr_to_symbolic(outer_var)
     expression = as_basic(symbolic.pystr_to_symbolic(text))
@@ -88,7 +91,7 @@ def folded_origin(text: str, outer_var: str, K_expr: symbolic.SymbolicType) -> s
 
 @dataclass(frozen=True)
 class BlockedTile:
-    """A loop over the points of one tile whose body reads arrays blocked to the tile."""
+    """A loop over one tile whose body reads arrays blocked to the tile."""
 
     points: LoopRegion
     outer_var: str
@@ -106,8 +109,7 @@ def tile_memlets(points: LoopRegion) -> list[dace.Memlet]:
 def blocked_reads(
     points: LoopRegion, outer_var: str, K_expr: symbolic.SymbolicType, K_const: int | None, sdfg: SDFG
 ) -> BlockedArrays | None:
-    """The arrays to unblock before every memlet of ``points`` reads the tile variables through their sum alone (none
-    for arrays unblocked already, read at ``K*py_floor(i, K) + ii``). ``None`` when some memlet never does."""
+    """The arrays to unblock so memlets read the tile variables as their sum, or None."""
     blocked: BlockedArrays = {}
     for memlet in tile_memlets(points):
         # Naming both tile variables is not enough: ``2*i + ii`` collapses to ``k`` as well.
@@ -124,8 +126,10 @@ def blocked_reads(
 
 
 def blocked_tile(outer: LoopRegion, sdfg: SDFG) -> BlockedTile | None:
-    """The tile of ``outer`` to flatten, or ``None``. Every tile origin must be a multiple of ``K``, else each element
-    would shift by ``start mod K``."""
+    """The tile of ``outer`` to flatten, or None.
+
+    Every tile origin must be a multiple of ``K``, else elements shift.
+    """
     start, stride = loop_analysis.get_init_assignment(outer), loop_analysis.get_loop_stride(outer)
     tile = _tile_size(stride) if stride is not None else None
     if start is None or tile is None or symbolic.simplify(sympy.Mod(start, tile[0])) != 0:
@@ -139,7 +143,7 @@ def blocked_tile(outer: LoopRegion, sdfg: SDFG) -> BlockedTile | None:
 
 
 def flatten_tile(sdfg: SDFG, tile: BlockedTile) -> None:
-    """Unblock ``tile``'s arrays and write each block origin ``K*py_floor(i, K)`` of its body as ``i``."""
+    """Unblock the arrays of ``tile`` and write ``K*py_floor(i, K)`` as ``i``."""
     UnblockDimensions(unblock_map=tile.arrays).apply_pass(sdfg, {})
     for memlet in tile_memlets(tile.points):
         for subset in (memlet.subset, memlet.other_subset):
@@ -152,8 +156,10 @@ def flatten_tile(sdfg: SDFG, tile: BlockedTile) -> None:
 
 
 def unblock_is_safe(sdfg: SDFG, blocked_arrays: BlockedArrays) -> bool:
-    """``True`` iff every access to every array in ``blocked_arrays`` is one ``UnblockDimensions`` can rewrite: none
-    crosses a NestedSDFG boundary, reaches it through the other side of a copy, or has another rank."""
+    """Whether ``UnblockDimensions`` can rewrite every access to ``blocked_arrays``.
+
+    It cannot cross a NestedSDFG, reach the other side of a copy or change rank.
+    """
     for arr_name, spec in blocked_arrays.items():
         masks = spec[0]
         arr = sdfg.arrays.get(arr_name)
@@ -183,14 +189,15 @@ def unblock_is_safe(sdfg: SDFG, blocked_arrays: BlockedArrays) -> bool:
 
 
 def loop_position(sdfg: SDFG, loop: LoopRegion) -> int:
-    """``loop``'s position among the control-flow regions of ``sdfg``, the same in a copy of it."""
+    """The position of ``loop`` among the regions of ``sdfg``. A copy keeps it."""
     return next(k for k, region in enumerate(sdfg.all_control_flow_regions()) if region is loop)
 
 
 class UntileBlockedLoops(UntileLoops):
-    """:class:`UntileLoops` that also untiles a nest whose body reads an array blocked to match the tile
-    (``A[..., py_floor(i, K), ii]`` with extent ``K``), unblocking that array in the same rewrite. The array is
-    unblocked only where :class:`UntileLoops` then collapses the nest, which a copy of the SDFG decides."""
+    """``UntileLoops`` that also unblocks an array blocked to match the tile.
+
+    It unblocks only where the nest then collapses. A trial on a copy of the SDFG decides that.
+    """
 
     def modifies(self) -> ppl.Modifies:
         # Descriptors: an unblocked array changes rank.

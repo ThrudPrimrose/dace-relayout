@@ -1,13 +1,12 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A cost ledger read from the SDFG itself: local traffic per state and communication traffic per call.
+"""A cost ledger read from the SDFG: local traffic per state and communication traffic per call.
 
-The local half is the walk of :mod:`relayout.search.traffic`, the one :func:`relayout.search.cost.count_nest` uses,
-over every state, with the layout already lowered into the SDFG. The communication half prices every MPI library node
-(collective or point-to-point) from its buffer and the critical-path message formula of ``docs/mpi_cost_models.rst``.
+The local half uses the walk of :mod:`relayout.search.traffic`, like :func:`relayout.search.cost.count_nest`. The
+communication half prices every MPI library node from its buffer and the formula in ``docs/mpi_cost_models.rst``.
 
-What has no static count raises in strict mode and is listed as unmodeled otherwise. Replay an indirect access with
-``cost.replayed_blocks`` and pass the per-iteration counts as ``replay``.
+Strict mode raises on anything without a static count. Otherwise it is listed as unmodeled. For an indirect access,
+pass the counts from ``cost.replayed_blocks`` as ``replay``.
 """
 
 import enum
@@ -75,8 +74,7 @@ FREE = (CommF2c, CommRank, CommSize, Wait, Waitall)
 
 @dataclass(frozen=True, slots=True)
 class CommTraffic:
-    """One communication call: operation, critical-path messages and wire bytes over all its runs, and the bytes of
-    its buffer."""
+    """One communication call: operation, messages, wire bytes and buffer bytes."""
 
     operation: str
     messages: float
@@ -135,8 +133,10 @@ class Ledger:
         concurrency: float = float("inf"),
         overhead: float = 0.0,
     ) -> float:
-        """Serialized communication time in seconds: each call takes the longer of its byte time and its latency over
-        ``concurrency``, so latency is not charged twice. Raises if unmodeled."""
+        """Serialized communication time in seconds.
+
+        Each call takes the longer of its byte time and its latency over ``concurrency``. Raises if unmodeled.
+        """
         self.modeled()
         total = 0.0
         for kernel in self.kernels:
@@ -154,11 +154,10 @@ def collective_kind(operation: str) -> CollectiveKind | None:
 
 
 def node_kind(node: nodes.Node) -> CollectiveKind | None:
-    """The collective family of a communication library node, or ``None`` for any other node.
+    """The collective family of a communication node, or None.
 
-    The class name alone is ambiguous: the standard library's local ``Reduce`` shares its name with the
-    MPI one. Communication nodes are the library nodes with a buffer connector (``_inbuffer``,
-    ``_outbuffer``, ``_buffer``, ``_inp_buffer``) and the barrier, which moves no data.
+    The class name is ambiguous, as the local ``Reduce`` shares its name. A communication node has a buffer
+    connector. The barrier has none and moves no data.
     """
     if not isinstance(node, nodes.LibraryNode):
         return None
@@ -187,12 +186,11 @@ def comm_messages(operation: str, ranks: int) -> float:
 
 
 def wire_bytes(operation: str, buffer_bytes: float, ranks: int) -> float:
-    """Bytes this rank puts on the wire for one call with the given buffer size.
+    """The bytes this rank sends for one call.
 
-    ``buffer_bytes`` is the whole communication buffer the node holds (which for ``Alltoall`` includes the
-    chunk the rank keeps). With ``h = ceil(log2 P)`` tree steps the factors are ``(P-1)/P`` for all-to-all
-    and reduce-scatter, ``(P-1)`` for all-gather, ``h`` for all-reduce, reduce and broadcast (the buffer
-    once per step on the critical path), one buffer for point-to-point, and zero for the barrier.
+    ``buffer_bytes`` is the whole communication buffer of the node. With ``h = ceil(log2 P)`` tree steps the factors
+    are ``(P-1)/P`` for all-to-all and reduce-scatter, ``P-1`` for all-gather, ``h`` for all-reduce, reduce and
+    broadcast, 1 for point-to-point and 0 for the barrier.
     """
     kind = collective_kind(operation)
     if kind is None:
@@ -275,9 +273,11 @@ def sdfg_ledger(
     replay: Mapping[str, tuple[float, float]] | None = None,
     strict: bool = True,
 ) -> Ledger:
-    """The :class:`Ledger` of ``sdfg`` at ``symbols``, one entry per state. Raises when the program communicates and
-    neither ``ranks`` nor :func:`ranks_of` tells the rank count, when ``replay`` names no array it accesses, and under
-    ``strict`` when anything is unmodeled."""
+    """The :class:`Ledger` of ``sdfg`` at ``symbols``.
+
+    Raises when the program communicates and no rank count is known. Raises when ``replay`` names an array it does
+    not access. ``strict`` raises on anything unmodeled.
+    """
     like = Traffic(line_bytes, sector_bytes, replay or {})
     blocks = list(region_traffic(sdfg, Frame(), like))
     unused = set(like.replayed) - {array for _, traffic in blocks for array in traffic.arrays}

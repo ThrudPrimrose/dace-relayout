@@ -1,12 +1,12 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""What a whole-array use sees beyond the cells: their order in memory, and which other arrays share them.
+"""Keep what a whole-array use sees: the memory order and the shared cells.
 
-The logical view of a permuted array is Fortran-ordered and that of a padded or zipped one has gaps, so ``A * 2`` gets
-another memory order (which mpi4py sends) and ``A.reshape(-1)`` copies where the program shared the cells.
-:func:`keep_order` leaves the view to the uses that are blind to both: elements and slices, stores to them, names bound
-to them, reductions to a scalar, results stored into an array, packed mpi4py buffers. Every other use gets a row-major
-copy, stored back after the statement unless the use only reads.
+The logical view of a permuted array is Fortran-ordered. The view of a padded or zipped array has gaps. So ``A * 2``
+changes its memory order, which mpi4py sends. ``A.reshape(-1)`` copies where the program shared cells.
+:func:`keep_order` keeps the view for uses that see neither. Those are elements, slices, stores, names bound to
+them, scalar reductions, results stored into arrays and packed MPI buffers. Every other use gets a row-major copy.
+The copy is stored back unless the use only reads.
 """
 
 import ast
@@ -62,9 +62,7 @@ def is_names(target: ast.expr) -> bool:
 
 
 class Kind(IntEnum):
-    """What an expression made of the array is (a slice of it, another view or a container of views, what a call that
-    copies gapped cells returned, or a call that may return a view, an array of its own), or what the program does with
-    it: read it, read or write only the cells, or run anything."""
+    """What an expression of the array is, or what the program does with it."""
 
     SLICE, VIEW, FLAT, CALL, OWN, READ, BLIND, WRITE, RUN = range(9)
 
@@ -80,7 +78,7 @@ class Use:
 
 
 def kept_rank(node: ast.Subscript, rank: int) -> int | None:
-    """The dimensions of a subscript of an array of ``rank`` dimensions, an index array counted as a scalar."""
+    """The dimensions left by a subscript. An index array counts as a scalar."""
     elements = index_elements(node)
     dots = [ast.unparse(element) for element in elements].count("...")
     added = sum(shifts_axes(element) for element in elements) > dots
@@ -88,7 +86,7 @@ def kept_rank(node: ast.Subscript, rank: int) -> int | None:
 
 
 class Scan:
-    """The uses of the array ``name`` and of every name the function binds to a view of it."""
+    """The uses of ``name`` and of every name bound to a view of it."""
 
     def __init__(self, func: ast.FunctionDef, name: str, target: str, order: Sequence[int], done: set[ast.AST]) -> None:
         self.func, self.name, self.done, self.rank = func, name, done, len(order)
@@ -124,7 +122,7 @@ class Scan:
                 )
 
     def index(self, node: ast.AST, stmt: ast.stmt, loop: ast.stmt | None, hidden: frozenset[str]) -> None:
-        """Note the parents and the array names under ``node``, but the parameters ``hidden`` of nested functions."""
+        """Note parents and array names under ``node``. Skip the parameters ``hidden`` of nested functions."""
         self.parents.setdefault(node, self.func)
         if isinstance(node, ast.stmt):
             stmt, loop = node, loop or (node if isinstance(node, (ast.For, ast.While)) else None)
@@ -138,7 +136,7 @@ class Scan:
             self.index(child, stmt, loop, hidden)
 
     def stored(self, target: ast.expr) -> bool:
-        """Whether an assignment to ``target`` copies cells into an array, and binds no name or entry of a dict."""
+        """Whether the assignment to ``target`` copies cells and binds no name or dict entry."""
         if not isinstance(target, ast.Subscript):
             return False
         base: ast.expr = target
@@ -149,7 +147,7 @@ class Scan:
         return (known or ":" in key) and key[0] not in "'\""
 
     def climb(self, out: Use) -> Kind:
-        """What the program does with the array ``out.node`` names, from there up to the statement."""
+        """What the program does with ``out.node``, up to the statement."""
         node: ast.expr = out.node
         rank = self.ranks[out.node.id]
         kind = Kind.VIEW if rank is None else Kind.SLICE
@@ -226,7 +224,7 @@ class Scan:
         return Kind.BLIND
 
     def paired(self, values: ast.Tuple) -> list[list[ast.expr]]:
-        """The names each target of ``a, b = values`` gives the values, if ``values`` is so assigned."""
+        """The value each target gets in ``a, b = values``."""
         stmt = self.parents[values]
         targets = stmt.targets if isinstance(stmt, ast.Assign) else []
         found = [t.elts for t in targets if isinstance(t, ast.Tuple) and len(t.elts) == len(values.elts)]
@@ -234,7 +232,7 @@ class Scan:
         return found if len(found) == len(targets) and not starred else []
 
     def bind(self, out: Use, targets: Sequence[ast.expr], kind: Kind, rank: int | None) -> Kind:
-        """An expression of the array assigned to ``targets``, each of ``rank`` dimensions if it is a slice."""
+        """Bind an expression of the array to ``targets``. A slice has ``rank`` dimensions."""
         kept = [target for target in targets if not self.stored(target)]
         if not kept or (kind is Kind.SLICE and rank == 0):
             return Kind.BLIND
@@ -298,7 +296,7 @@ class Scan:
         return max(kind, Kind.OWN if name in FRESH or isinstance(function, np.ufunc) else Kind.CALL)
 
     def later(self, use: Use) -> bool:
-        """Whether the array may be written, also through the names ``use`` binds, while these are in use."""
+        """Whether the array may be written while the names that ``use`` binds are alive."""
         first, at = self.at[use.round], self.at[use.stmt]
         if not any(first <= self.at[u.stmt] <= at for u in self.uses if u.node.id in use.names):
             first = at + (use.kind is Kind.RUN)  # else the next round of the loop reads what this one bound
@@ -306,8 +304,10 @@ class Scan:
 
 
 def keep_order(func: ast.FunctionDef, name: str, target: str, order: Sequence[int]) -> None:
-    """Give every use of ``name`` in ``func`` what it saw in the program (see the module docstring), before its accesses
-    move to ``target``. Dimension ``d`` of the array is axis ``order[d]`` of its buffer."""
+    """Give every use of ``name`` what it saw before the accesses move to ``target``.
+
+    Dimension ``d`` of the array is axis ``order[d]`` of the buffer.
+    """
     augment_in_place(func, {name})
     done: set[ast.AST] = set()
     while True:

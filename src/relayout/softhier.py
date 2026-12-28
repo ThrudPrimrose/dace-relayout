@@ -2,14 +2,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Map a laid-out array onto SoftHier HBM nodes with ``dace.placement.Placement``.
 
-SoftHier places an array's shares on its HBM nodes by a per-dimension block-cyclic map,
-``node = (i // block) % nodes``, and keeps an element at its local row-major offset within the
-share. This module turns a relayout ``IndexMap`` (the physical layout the passes produced) into
-that placement, so the same layout can be run on the Alloy SoftHier backend with its HBM
-channels chosen explicitly.
+SoftHier places the shares of an array block-cyclically per dimension, ``node = (i // block) % nodes``. An element
+keeps its local row-major offset. This module turns an ``IndexMap`` into such a placement. So the Alloy SoftHier
+backend runs the layout with chosen HBM channels.
 
-Only constant physical extents are mapped. A symbolic extent raises rather than guessing a
-block boundary. The placement is a pure description: it does not move data or require Alloy.
+It maps constant extents only, and a symbolic extent raises. The placement moves no data and needs no Alloy.
 """
 
 from collections.abc import Callable, Sequence
@@ -29,8 +26,7 @@ DEFAULT_BLOCK = 1024
 
 
 def block_cyclic(extents: Sequence[int], axis: int, block: int, nodes: int) -> placement.Placement:
-    """``axis`` of the physical buffer spread over ``nodes`` HBM nodes in blocks of ``block`` elements, every other
-    axis local."""
+    """Spread ``axis`` of the buffer over ``nodes`` HBM nodes in blocks of ``block`` elements."""
     if not 0 <= axis < len(extents):
         raise ValueError(f"axis {axis} is outside the {len(extents)} physical dimensions")
     if block < 1 or nodes < 1:

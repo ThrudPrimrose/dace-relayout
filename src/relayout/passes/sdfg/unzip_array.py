@@ -1,7 +1,8 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""``unzip``: an array split along a dimension of constant extent into one array per index. The maps and
-loops over that dimension are unrolled, and a data-dependent index selects its part in a tasklet.
+"""``unzip`` splits an array along a dimension of constant extent into one array per index.
+
+Maps and loops over that dimension are unrolled. A data-dependent index picks its part in a tasklet.
 """
 
 import ast
@@ -83,7 +84,7 @@ def trip_count(loop: LoopRegion) -> int | None:
 
 
 def index_names(name: str, dim: int, edges: Iterable[Edge[dace.Memlet]], texts: Iterable[str] = ()) -> set[str]:
-    """The names that index dimension ``dim`` of ``name`` in the memlets of ``edges`` and the expressions ``texts``."""
+    """The names that index dimension ``dim`` of ``name`` in ``edges`` and ``texts``."""
     found: set[str] = set()
     for edge in edges:
         ends = [n.data for n in (edge.src, edge.dst) if isinstance(n, nodes.AccessNode)]
@@ -110,9 +111,11 @@ def loop_texts(loop: LoopRegion) -> list[str]:
 
 
 def unroll_over(sdfg: dace.SDFG, name: str, dim: int, extent: int) -> None:
-    """Unroll every map and loop of exactly ``extent`` iterations that indexes dimension ``dim`` of ``name``, one at a
-    time: an unroll replaces the nodes the search walked. One that cannot unroll (a loop with a ``break``) stays, and
-    its index is data-dependent."""
+    """Unroll every map and loop of ``extent`` iterations that indexes dimension ``dim``.
+
+    It unrolls one at a time, as each unroll replaces nodes. A loop with a ``break`` stays, so its index is
+    data-dependent.
+    """
 
     def unroll(node: object, state: object) -> bool:
         if isinstance(node, nodes.MapEntry) and all(constant(r) == extent for r in node.map.range.size()):
@@ -138,13 +141,13 @@ def unroll_over(sdfg: dace.SDFG, name: str, dim: int, extent: int) -> None:
 
 
 def unzip_array(sdfg: dace.SDFG, name: str, into: Sequence[str], dim: int | None = None) -> list[str]:
-    """Split ``sdfg``'s array ``name`` along dimension ``dim`` (constant extent ``len(into)``) into one array
-    per index, ``into[c]`` holding ``name[..., c, ...]``: the maps and loops that index the dimension are
-    unrolled so every index on it is a constant, and a Python tasklet indexing it by a data-dependent value
-    selects among the parts (:func:`select_part`). An argument keeps its descriptor, converted into the
-    parts and back. A range along the dimension (or a nested SDFG receiving the array) is refused.
-    A block record (:func:`~relayout.passes.sdfg.zip_arrays.zip_arrays`'s ``outer_rank``) splits into one array per
-    member instead (:func:`unzip_record`), whatever ``dim`` says."""
+    """Split array ``name`` along dimension ``dim`` into one array per index.
+
+    ``into[c]`` holds ``name[..., c, ...]``. Loops over the dimension are unrolled. A Python tasklet with a
+    data-dependent index selects a part (:func:`select_part`). An argument converts into the parts and back. A range
+    along the dimension is refused, as is a nested SDFG that receives the array. A block record splits into one
+    array per member (:func:`unzip_record`) and ignores ``dim``.
+    """
     desc = array_desc(sdfg, name)
     if isinstance(desc, data.ContainerArray):
         return unzip_record(sdfg, name, desc, into)
@@ -203,8 +206,7 @@ def reroute(
     memlet: dace.Memlet,
     conn: str | None = None,
 ) -> None:
-    """A path carrying ``memlet`` between ``new`` and the code node of ``leaf``, through the scopes of ``leaf``'s
-    path from (or to) ``old``, at connector ``conn`` (None: the one ``leaf`` has)."""
+    """Route ``memlet`` from ``new`` to the code node of ``leaf`` through the scopes of the path."""
     path = state.memlet_path(leaf)
     if path[0].src is old:
         scopes = [e.dst for e in path[:-1]]
@@ -223,8 +225,10 @@ def remove_replaced(state: SDFGState, node: nodes.AccessNode) -> None:
 
 
 def store_where_assigned(code: str, name: str, store: str) -> str:
-    """Python ``code`` with the statements ``store`` in each block that assigns ``name``: a name assigned in a
-    branch is a C++ local of that branch, and a conditional write has to stay conditional."""
+    """Add ``store`` to each block of ``code`` that assigns ``name``.
+
+    A name assigned in a branch is local to that branch, and a conditional write must stay conditional.
+    """
 
     def assigns(statement: ast.stmt) -> bool:
         return any(
@@ -251,8 +255,10 @@ def store_where_assigned(code: str, name: str, store: str) -> str:
 
 
 def split_access(state: SDFGState, node: nodes.AccessNode, into: Sequence[str], dim: int) -> None:
-    """``node`` replaced by one access node per part its leaves (the point accesses inside the scopes) name on
-    ``dim``. A leaf whose index there is data-dependent goes to every part (:func:`select_part`), as does an ordering edge."""
+    """Replace ``node`` by one access node per part that its leaves name on ``dim``.
+
+    A data-dependent leaf goes to every part (:func:`select_part`), as does an ordering edge.
+    """
     accesses: dict[str, nodes.AccessNode] = {}
     ordering = [edge for edge in state.all_edges(node) if edge.data.is_empty()]
     for edge in [edge for edge in state.all_edges(node) if not edge.data.is_empty()]:
@@ -291,7 +297,7 @@ def split_access(state: SDFGState, node: nodes.AccessNode, into: Sequence[str], 
 def check_pointer_strides(
     state: SDFGState, leaf: MultiConnectorEdge[dace.Memlet], name: str, part: str, dim: int
 ) -> None:
-    """Refuse a C++ tasklet that takes a range of ``name`` which has other strides in ``part``: its code applies them."""
+    """Refuse a C++ tasklet that takes a range whose strides change in ``part``."""
     tasklet = next((n for n in (leaf.src, leaf.dst) if isinstance(n, nodes.Tasklet)), None)
     if tasklet is None or tasklet.language is dace.Language.Python:
         return
@@ -312,9 +318,10 @@ def select_part(
     rest: subsets.Range,
     index: object,
 ) -> None:
-    """A point access of a Python tasklet through the data-dependent ``index``: a read takes every part on a
-    connector of its own and picks the one ``index`` names, a write stores into that one through dynamic
-    memlets to every part."""
+    """A point access with a data-dependent ``index`` in a Python tasklet.
+
+    A read takes all parts and picks one. A write stores into one through dynamic memlets to all parts.
+    """
     reads = isinstance(leaf.dst, nodes.Tasklet)
     tasklet = leaf.dst if reads else leaf.src
     conn = leaf.dst_conn if reads else leaf.src_conn
@@ -367,9 +374,10 @@ def split_subscripts(text: str, name: str, into: Sequence[str], dim: int) -> str
 
 
 def unzip_record(sdfg: dace.SDFG, name: str, desc: data.ContainerArray, into: Sequence[str]) -> list[str]:
-    """Split the record ``name`` into one array per member, in the order the structure declares them: the outer
-    shape followed by the member's own. Refused: a record argument (its conversion belongs to the array form) and an
-    access of a whole element."""
+    """Split record ``name`` into one array per member, in declaration order.
+
+    Each gets the outer shape plus the member shape. Refused: a record argument and a whole-element access.
+    """
     if not desc.transient:
         raise LayoutError(f"unzip of non-transient record {name!r} would lose its native interface")
     structure = desc.stype
@@ -411,7 +419,7 @@ def unzip_record(sdfg: dace.SDFG, name: str, desc: data.ContainerArray, into: Se
 
 
 def check_record_split(sdfg: dace.SDFG, name: str, structure: data.Structure) -> None:
-    """Refuse every access of the record that is no exact point access of one member by a tasklet."""
+    """Refuse every record access that is not a tasklet point access of one member."""
     if name in control_flow_reads(sdfg):
         raise LayoutError(
             f"unzip of {name!r}: an interstate edge or a condition reads it; it would read a record member"
@@ -474,7 +482,7 @@ def split_points(text: str) -> list[str]:
 
 
 def bracket_points(code: str, open_at: int) -> tuple[str, int]:
-    """The subscript that opens at ``open_at``, with any bracket nested in it, and the offset past its close."""
+    """The subscript that opens at ``open_at`` and the offset past its close."""
     depth = 0
     for at in range(open_at, len(code)):
         if code[at] == "[":
@@ -489,8 +497,7 @@ def bracket_points(code: str, open_at: int) -> tuple[str, int]:
 def record_member(
     tasklet: nodes.Tasklet, conn: str, structure: data.Structure
 ) -> tuple[str, list[str], tuple[int, int]]:
-    """The one member the code of ``tasklet`` accesses through the record connector ``conn``: its name, its index
-    expressions and the span of the whole access in the code."""
+    """The one member that ``tasklet`` accesses through ``conn``: name, indices and code span."""
     code = tasklet.code.as_string
     pattern = re.compile(rf"(?<![\w]){re.escape(conn)}\.(\w+)")
     matches = list(pattern.finditer(code))
@@ -527,8 +534,7 @@ def record_inner(structure: data.Structure, member: str, inner: Sequence[str]) -
 def split_record_access(
     state: SDFGState, node: nodes.AccessNode, structure: data.Structure, outputs: dict[str, str]
 ) -> None:
-    """``node`` replaced by one access node per member its tasklets name, each member's index folded from the code
-    into the memlet."""
+    """Replace ``node`` by one access node per member. Each member index moves into the memlet."""
     accesses: dict[str, nodes.AccessNode] = {}
     for edge in state.all_edges(node):
         for leaf in list(state.memlet_tree(edge).leaves()):

@@ -1,12 +1,10 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""What every Python layout pass shares: the refusal, the program's function and its arrays, where an array
-is defined, read and written, and the statements a pass adds at the function's entry and exit.
+"""Shared parts of the Python layout passes.
 
-A pass rewrites one function of a parsed module (:func:`kernel`) in place. As on an SDFG, an argument keeps
-its contract with the caller: the function works on a local of its own, converted in at the entry and out at
-the exit (:func:`add_exit` wraps the body so every return and raise passes the conversion out). A local array
-is rewritten in place at its one definition (:func:`definition`).
+A pass rewrites one function of a parsed module (:func:`kernel`) in place. An argument keeps its contract with the
+caller. The function works on a local, converted at entry and exit. :func:`add_exit` wraps the body, so every return
+and raise converts out. A local array is rewritten at its one definition (:func:`definition`).
 """
 
 import ast
@@ -64,8 +62,8 @@ __all__ = [
     "where",
 ]
 
-#: mpi4py communicator method -> (positions of its send buffers, positions of its receive buffers),
-#: the receive buffers also by keyword (``recvbuf``) and the send ones too (``sendbuf``, ``buf``).
+#: mpi4py method -> (send buffer positions, receive buffer positions). ``recvbuf``, ``sendbuf`` and ``buf`` work by
+#: keyword too.
 MPI_BUFFERS: dict[str, tuple[tuple[int, ...], tuple[int, ...]]] = {
     "Send": ((0,), ()),
     "Ssend": ((0,), ()),
@@ -123,15 +121,17 @@ def called(call: ast.Call) -> tuple[str, bool]:
 
 
 def foreign(node: ast.AST) -> bool:
-    """Whether ``node`` calls a function that is neither numpy's, an array method nor an mpi4py call."""
+    """Whether ``node`` calls something other than numpy, an array method or mpi4py."""
     calls = [called(n) for n in ast.walk(node) if isinstance(n, ast.Call)]
     known = np.ndarray.__dict__.keys() | MPI_BUFFERS.keys() | MPI_UNPACKED
     return any(not numpy and name not in known for name, numpy in calls)
 
 
 def buffer_role(call: ast.Call, node: ast.expr) -> tuple[bool, bool]:
-    """Whether the argument ``node`` of the mpi4py call ``call`` is a send buffer and whether a receive buffer (both
-    for a method that is not packed). ``buf`` is the first argument by name, so it plays that argument's role."""
+    """Whether argument ``node`` of the mpi4py ``call`` sends and whether it receives.
+
+    A method that is not packed gives both. ``buf`` is the first argument by name, so it takes that role.
+    """
     assert isinstance(call.func, ast.Attribute)
     if call.func.attr not in MPI_BUFFERS:
         return True, True
@@ -157,9 +157,11 @@ class LayoutError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class Array:
-    """A kernel array as the Python passes need it: its logical (row-major) ``shape``, one expression per
-    dimension over names in scope in the function, and its element type's numpy name (None for a struct a
-    ``zip`` made)."""
+    """An array as the Python passes see it.
+
+    ``shape`` holds one expression per dimension, row-major, over names in scope. The element type is a numpy name,
+    or None for a zipped struct.
+    """
 
     shape: tuple[str, ...]
     element: str | None
@@ -237,7 +239,7 @@ def arguments(func: ast.FunctionDef) -> list[str]:
 
 
 def body_start(func: ast.FunctionDef) -> int:
-    """The index of the first statement after the docstring and the kept sizes, which every entry statement reads."""
+    """The index of the first statement after the docstring and the kept sizes."""
     first = func.body[0] if func.body else None
     docstring = (
         isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str)
@@ -294,7 +296,7 @@ def replace_node(func: ast.FunctionDef, old: ast.expr, new: ast.expr) -> None:
 
 
 def augment_in_place(func: ast.FunctionDef, names: Collection[str]) -> None:
-    """``A += x`` of an array of ``names`` as the store it is, ``A[...] += x``."""
+    """Write ``A += x`` on an array of ``names`` as the store ``A[...] += x``."""
     for node in ast.walk(func):
         if isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name) and node.target.id in names:
             node.target = ast.Subscript(ast.Name(node.target.id, ast.Load()), ast.Constant(...), ast.Store())
@@ -312,9 +314,11 @@ def run_on_copy(
     unshared: bool = False,
     dtype: str = "",
 ) -> None:
-    """``stmt`` run on a row-major copy (of type ``dtype``) of the array its ``nodes`` name, stored back after it.
-    With ``unshared``, the function raises when anything still refers to the copy then: the program would share the
-    array there."""
+    """Run ``stmt`` on a row-major copy of its array and store the copy back.
+
+    The copy has type ``dtype``. With ``unshared``, the function raises when something still refers to the copy, as
+    the program would share the array there.
+    """
     name = nodes[0].id
     body, at = locate(func, stmt)
     if isinstance(stmt, ast.While) and not stmt.orelse:  # the test runs once a round, first in the body
@@ -352,8 +356,10 @@ def run_on_copy(
 
 
 def leaks(func: ast.FunctionDef, loop: ast.For, names: set[str]) -> bool:
-    """Whether ``func`` reads one of ``names`` outside ``loop`` where no other loop or comprehension binds it: a
-    Python loop variable keeps its last value after the loop, which a tiled or merged loop changes."""
+    """Whether ``func`` reads one of ``names`` after ``loop``.
+
+    A Python loop variable keeps its last value, and a tiled or merged loop changes that value.
+    """
     inside = {id(n) for n in ast.walk(loop)}
     parents = {id(child): node for node in ast.walk(func) for child in ast.iter_child_nodes(node)}
     for node in ast.walk(func):
@@ -375,8 +381,7 @@ def leaks(func: ast.FunctionDef, loop: ast.For, names: set[str]) -> bool:
 
 
 def breaks(body: Sequence[ast.stmt]) -> bool:
-    """Whether ``body``, a loop's body, leaves its loop by a ``break`` (one not inside a loop nested in it): merged
-    with an enclosing loop, it would leave that loop too."""
+    """Whether a ``break`` leaves this loop. A ``break`` of a nested loop does not count."""
     stack: list[ast.AST] = list(body)
     while stack:
         node = stack.pop()
@@ -404,9 +409,10 @@ def element_loops(shape: Sequence[str], params: Sequence[str], body: Sequence[as
 
 @dataclass(frozen=True, slots=True)
 class Allocation:
-    """An array allocation ``np.<kind>(shape, ...)``: ``shape`` is the shape expression (positional or keyword),
-    ``fill`` the value of a ``full`` (None otherwise) and ``dtype`` the element type expression (None = numpy's
-    default)."""
+    """An allocation ``np.<kind>(shape, ...)``.
+
+    ``fill`` is the value of ``full``, else None. ``dtype`` None means the numpy default.
+    """
 
     kind: str
     shape: ast.expr
@@ -464,7 +470,7 @@ def shifts_axes(element: ast.expr) -> bool:
 
 
 def scalar_indices(node: ast.Subscript) -> list[ast.expr] | None:
-    """The index expressions of an element access, or None when an index is a slice, an ellipsis or a new axis."""
+    """The indices of an element access. None for a slice, an ellipsis or a new axis."""
     elements = index_elements(node)
     return None if any(isinstance(e, ast.Slice) or shifts_axes(e) for e in elements) else elements
 
@@ -479,8 +485,10 @@ def assignments_to(func: ast.FunctionDef, name: str) -> Iterator[ast.AST]:
 
 
 def definition(func: ast.FunctionDef, name: str) -> tuple[list[ast.stmt], int]:
-    """The statement list and index of ``name = <value>``, the only binding of local ``name``: a statement of the
-    function's body, or of the body of a ``try`` there (the exit conversions of an argument wrap the body in one)."""
+    """The statement list and index of the only binding ``name = <value>``.
+
+    The statement is in the function body or in the body of a ``try`` there.
+    """
     bindings = list(assignments_to(func, name))
     body = func.body
     while True:
@@ -503,9 +511,10 @@ def definition(func: ast.FunctionDef, name: str) -> tuple[list[ast.stmt], int]:
 
 
 def keep_sizes(func: ast.FunctionDef, name: str, shape: Sequence[str]) -> tuple[str, ...]:
-    """``shape`` of array ``name`` with each size the function assigns later replaced by a copy taken where the array
-    starts (the function's entry for an argument, its definition for a local): the rewritten accesses and the
-    conversion out read the sizes again."""
+    """``shape`` with copies of the sizes that the function assigns later.
+
+    The copy is taken where the array starts, so the rewritten accesses and the exit conversion can read it.
+    """
     if name in arguments(func):
         body, at = func.body, body_start(func)
     else:
@@ -521,7 +530,7 @@ def keep_sizes(func: ast.FunctionDef, name: str, shape: Sequence[str]) -> tuple[
 
 
 class OuterScope(ast.NodeTransformer):
-    """A rewrite of the array ``name`` that leaves the body of a nested function with a parameter of that name."""
+    """A rewrite of ``name`` that skips nested functions with a parameter of that name."""
 
     name: str
 
@@ -539,11 +548,12 @@ METADATA = frozenset({"shape", "dtype", "size", "ndim", "nbytes", "itemsize"})
 
 
 class Uses(ast.NodeVisitor):
-    """Whether a function reads and whether it may write an array: a write is a store through a subscript,
-    an augmented assignment, a method call on it, any call it is passed to (which may write through it) but
-    an mpi4py call it is sent by, and any binding of a view of it to another name (``X = A``, ``row = A[i]``,
-    ``for row in A``), which the function may write through. With ``rank``, an element access ``A[i, j]`` (one
-    scalar index per dimension) is a value, no view."""
+    """Whether a function reads an array and whether it may write it.
+
+    A write is a store through a subscript, an augmented assignment or a method call. Passing it to a call also
+    counts, except to an mpi4py send. So does binding a view to another name (``X = A``, ``row = A[i]``, ``for row
+    in A``). With ``rank``, ``A[i, j]`` is a value and no view.
+    """
 
     def __init__(self, name: str, rank: int | None = None) -> None:
         self.name = name
@@ -622,7 +632,7 @@ class Uses(ast.NodeVisitor):
             self.written = True
 
     def aliases(self, value: ast.expr) -> bool:
-        """Whether ``value`` may be a view of the array (bound to a name, the function may write through it)."""
+        """Whether ``value`` may be a view of the array."""
         if isinstance(value, ast.Name):
             return value.id == self.name
         if isinstance(value, ast.Subscript):
@@ -662,8 +672,7 @@ def is_read(func: ast.FunctionDef, name: str, rank: int | None = None) -> bool:
 
 
 def is_written(func: ast.FunctionDef, name: str, rank: int | None = None) -> bool:
-    """Whether ``func`` may write array ``name`` (of ``rank`` dimensions, if known), directly or through a view
-    it binds (:class:`Uses`)."""
+    """Whether ``func`` may write array ``name``, directly or through a view (:class:`Uses`)."""
     uses = Uses(name, rank)
     uses.visit(func)
     return uses.written
@@ -680,8 +689,10 @@ VIEW_MAKERS = frozenset(
 
 
 def refuse_view(stmt: ast.Assign, name: str) -> None:
-    """Refuse to rewrite the local ``name`` when its definition ``stmt`` may share the cells of another array: the
-    rewritten local has cells of its own, so a later write to one would miss the other."""
+    """Refuse to rewrite local ``name`` when ``stmt`` may share cells with another array.
+
+    The rewritten local has its own cells. So a later write would miss the other array.
+    """
     value = stmt.value
     if isinstance(value, ast.Call):
         shares = isinstance(value.func, ast.Attribute) and value.func.attr in VIEW_MAKERS
@@ -697,8 +708,7 @@ def refuse_view(stmt: ast.Assign, name: str) -> None:
 
 
 def top_level(func: ast.FunctionDef) -> list[list[ast.stmt]]:
-    """The statement lists that run whenever the function runs to its end: its body, and the body of each ``try``
-    without handlers there (the exit conversions of an argument wrap the body in one)."""
+    """The statement lists that run whenever the function finishes: its body and ``try`` bodies without handlers."""
     out, body = [], func.body
     while True:
         out.append(body)
@@ -709,9 +719,11 @@ def top_level(func: ast.FunctionDef) -> list[list[ast.stmt]]:
 
 
 def covering_store(nest: ast.For, name: str, shape: Sequence[str]) -> bool:
-    """Whether ``nest`` (loops only, down to its statements) stores every element of ``name``: an assignment whose
-    every index is a distinct variable of an enclosing loop over ``range(extent)`` of its dimension, and every other
-    loop of the nest runs at least once. An empty index loop is over an empty array, which has nothing to store."""
+    """Whether the loop ``nest`` stores every element of ``name``.
+
+    Every index must be a distinct variable of a loop over ``range(extent)`` of its dimension. Every other loop must
+    run at least once. An empty index loop has nothing to store.
+    """
     ranges: dict[str, str] = {}
     stored = [n.id for n in ast.walk(nest) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)]
     body: list[ast.stmt] = [nest]
@@ -748,9 +760,11 @@ def covering_store(nest: ast.For, name: str, shape: Sequence[str]) -> bool:
 
 
 def fully_written(func: ast.FunctionDef, name: str, shape: Sequence[str]) -> bool:
-    """Whether a run of ``func`` provably writes every element of ``name``: a loop nest that runs whenever the
-    function does (no return before it) and stores every element (:func:`covering_store`). False whenever
-    unprovable."""
+    """Whether ``func`` provably writes every element of ``name``.
+
+    A nest that runs whenever the function does must store every element (:func:`covering_store`). Unprovable gives
+    False.
+    """
     for body in top_level(func):
         for stmt in body:
             if isinstance(stmt, ast.For) and covering_store(stmt, name, shape):

@@ -1,15 +1,9 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""One array of a Python function laid out by an index map: one rewrite for every layout (permute, block, split,
-pad, shuffle), the counterpart of :mod:`relayout.passes.sdfg.relayout_array`.
+"""Lay out one array of a Python function by an index map.
 
-:func:`relayout_array` lays one array out by an :class:`~relayout.layout.IndexMap`: the function works on the
-packed row-major buffer of the layout's extents, and every access follows the layout
-(:mod:`relayout.passes.py.rewrite_accesses`). A local is laid out in place at its definition. An argument keeps
-its array for the caller: the function works on a local ``laid_<name>``, converted in at the entry and out at
-the exit by loops over the logical index space, unless the caller passes it laid out (``convert=False``): then
-the argument itself holds the layout and its accesses are rewritten in place. Dead cells (a pad, a ragged block)
-hold zeros.
+One rewrite serves permute, block, split, pad and shuffle. :mod:`relayout.passes.sdfg.relayout_array` is the SDFG
+counterpart.
 """
 
 import ast
@@ -40,12 +34,12 @@ def relayout_array(
     pending: list[MpiBuffer] | None = None,
     convert: bool = True,
 ) -> str:
-    """Lay array ``name`` of ``tree``'s function (the one named ``function``, or the only one) out by ``layout``
-    (see the module docstring). Returns the name the function now works on (``name`` for a local,
-    ``laid_<name>`` for an argument, ``name`` for an argument the caller passes laid out when ``convert`` is
-    False). Its MPI buffers are packed at once
-    (:func:`~relayout.passes.py.pack_mpi_buffers.pack_mpi_buffers`), or recorded in ``pending`` for the caller to
-    pack once every array is laid out."""
+    """Lay array ``name`` out by ``layout``. Returns the name the function now uses.
+
+    ``function`` None means the only function. A local keeps ``name``. An argument gets ``laid_<name>`` with loops
+    at entry and exit. With ``convert`` False the caller passes it laid out, and it keeps ``name``. Dead cells hold
+    zeros. Without ``pending``, the MPI buffers are packed at once.
+    """
     if layout.is_identity():
         return name
     func = kernel(tree, function)

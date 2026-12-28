@@ -1,10 +1,10 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Every access to an array moved to a target buffer through a :class:`~relayout.passes.sdfg.placement.Placement`:
-memlets, interstate subscripts, views, copies, nested SDFGs and library nodes. :func:`move_array` adds the
-conversion maps an argument needs, as it keeps its descriptor for the caller. A nested SDFG or library node in
-``keep_layout`` keeps the original layout: :func:`isolate` gives it a transient of the original descriptor and
-:func:`bridge` converts into it before the node and out of it after.
+"""Move every access to an array to a target buffer through a :class:`~relayout.passes.sdfg.placement.Placement`.
+
+This covers memlets, interstate subscripts, views, copies, nested SDFGs and library nodes. :func:`move_array` adds
+the conversion maps for arguments. A ``keep_layout`` node keeps the original layout. :func:`isolate` gives it a
+transient and :func:`bridge` converts around it.
 """
 
 import ast
@@ -65,9 +65,10 @@ __all__ = [
 
 
 def rewrite_subscripts(text: str, name: str, new_name: str, indices: Callable[[list[str]], Sequence[str]]) -> str:
-    """``text`` (an interstate expression) with every ``name[...]`` subscript renamed ``new_name`` and its
-    indices replaced by ``indices`` of them, located structurally (a text match would run past the
-    access's bracket and swallow the rest of the expression)."""
+    """Rename every ``name[...]`` in ``text`` to ``new_name`` with rewritten ``indices``.
+
+    It parses the structure, so a match cannot run past the closing bracket.
+    """
 
     class Replace(ast.NodeTransformer):
         def visit_Subscript(self, node: ast.Subscript) -> ast.AST:
@@ -87,8 +88,7 @@ def rewrite_subscripts(text: str, name: str, new_name: str, indices: Callable[[l
 def nested_uses(
     sdfg: dace.SDFG, name: str, states: Sequence[SDFGState] | None = None
 ) -> Iterator[tuple[dace.SDFG, str]]:
-    """Each nested SDFG ``name`` flows into (in ``states``, default all), with its inner connector, once (a
-    read-write array's two connectors are one inner array)."""
+    """Each nested SDFG that ``name`` flows into, once, with its inner connector."""
     seen: set[tuple[int, str]] = set()
     for state in sdfg.states() if states is None else states:
         for node in state.nodes():
@@ -111,14 +111,13 @@ def rewrite_accesses(
     rank: int | None = None,
     keep: Collection[str] = (),
 ) -> None:
-    """Every access to ``name`` in ``sdfg`` moved to ``target`` (already described in ``sdfg``) through
-    ``placement``. With ``states``, only the accesses in those states (interstate edges untouched). A
-    nested SDFG ``name`` flows into receives the whole target: its array keeps its name, takes the target's
-    descriptor and is rewritten the same way. ``rank`` is ``name``'s logical rank, by default its descriptor's
-    (an array laid out in place already has the target's). With ``pending``, an MPI buffer whose cells are no contiguous run
-    in logical order is rewritten like any access and recorded there for :func:`pack_mpi_buffers`. Without
-    it, it is packed at once. A nested SDFG or library node in ``keep`` that ``name`` flows into is not rewritten
-    (the caller :func:`isolate`d it). Inside a nested SDFG, ``keep`` nodes are isolated and bridged the same way."""
+    """Move every access to ``name`` to ``target`` through ``placement``.
+
+    ``target`` must already exist in ``sdfg``. ``states`` limits the rewrite to those states. A nested SDFG that
+    receives ``name`` receives the whole target and is rewritten too. ``rank`` is the logical rank of ``name``, by
+    default that of its descriptor. ``pending`` records non-contiguous MPI buffers for :func:`pack_mpi_buffers`,
+    else they are packed at once. ``keep`` nodes are not rewritten.
+    """
     target_desc = array_desc(sdfg, target)
     rank = len(sdfg.arrays[name].shape) if rank is None else rank
     for inner_sdfg, inner in list(nested_uses(sdfg, name, states)):
@@ -225,9 +224,11 @@ def check_tasklet_range(
     target: data.Array,
     placement: Placement,
 ) -> None:
-    """Refuse a tasklet that indexes the range ``edge`` gives it when the placement in ``target`` changes what its
-    indices name. Python code indexes the dimensions the range spans in order, and DaCe strides them. C++ code strides
-    them itself, so they also need their strides in ``old`` (None: unknown) or one contiguous run before and after."""
+    """Refuse a tasklet whose range indices change meaning in ``target``.
+
+    Python code indexes the spanned dimensions in order. C++ code applies strides itself, so they must match ``old``
+    or be contiguous.
+    """
     tasklet = next((n for n in (edge.src, edge.dst) if isinstance(n, nodes.Tasklet)), None)
     ranges = as_range(edge.data.subset).ranges
     varying = [d for d, (begin, end, _) in enumerate(ranges) if not symbolic.equal_valued(begin, end)]
@@ -249,7 +250,7 @@ def check_tasklet_range(
 
 
 def subset_of(memlet: dace.Memlet, name: str) -> subsets.Subset:
-    """The box of ``name`` that the edge binding a view to it takes, whichever end ``memlet`` names."""
+    """The box of ``name`` that the view-binding edge takes."""
     subset = memlet.subset if memlet.data == name else memlet.other_subset
     if subset is None:
         raise LayoutError(f"the view edge {memlet} names no subset of {name!r}")
@@ -278,8 +279,7 @@ def restride_view(
 
 
 def restride_users(sdfg: dace.SDFG, view: str) -> None:
-    """What reads a restrided container ``view`` through its strides follows them: the views of it, which are boxes
-    of it, and the nested SDFG arrays it is passed as."""
+    """Restride what reads ``view`` through its strides: views of it and nested SDFG arrays."""
     for inner_sdfg, inner in nested_uses(sdfg, view):
         inner_desc, outer = inner_sdfg.arrays[inner], sdfg.arrays[view]
         if isinstance(inner_desc, data.Array) and isinstance(outer, data.Array):
@@ -307,10 +307,11 @@ def access_name(node: nodes.Node) -> str | None:
 
 
 def expand_direct_copies(state: SDFGState, name: str, other_ok: Callable[[str], bool] = bool) -> None:
-    """Each copy between ``name`` and a container ``other_ok`` accepts, a memlet between two access nodes (through
-    scopes or not), as a map of point
-    copies (:func:`expand_copy`): such a memlet places its side without a subset positionally, so neither side could
-    follow a layout of its own. The edge that binds a view to its data is no copy."""
+    """Turn each direct copy between ``name`` and an ``other_ok`` container into a map of point copies.
+
+    Such a memlet places the side without a subset by position, so it cannot follow a layout. View edges are no
+    copies.
+    """
     for edge in list(state.edges()):
         into_scope = isinstance(edge.src, nodes.EntryNode) and isinstance(edge.dst, nodes.AccessNode)
         from_access = isinstance(edge.src, nodes.AccessNode) and isinstance(edge.dst, nodes.AccessNode | nodes.ExitNode)
@@ -353,8 +354,10 @@ def expand_direct_copies(state: SDFGState, name: str, other_ok: Callable[[str], 
 
 
 def expand_copy(state: SDFGState, node: CopyLibraryNode) -> None:
-    """A copy as a map of point copies over its box, so each side follows its own layout. The box's
-    varying dimensions pair up in order, and a reduction (``wcr``) on the target stays."""
+    """Turn a copy into a map of point copies, so each side follows its own layout.
+
+    The varying dimensions pair in order. A ``wcr`` on the target stays.
+    """
     source = next(e for e in state.in_edges(node) if e.dst_conn == CopyLibraryNode.INPUT_CONNECTOR_NAME)
     target = next(e for e in state.out_edges(node) if e.src_conn == CopyLibraryNode.OUTPUT_CONNECTOR_NAME)
     boxes = [as_range(e.data.subset) for e in (source, target)]
@@ -399,8 +402,7 @@ def transfer(
     target_at: Placement,
     shape: Sequence[str],
 ) -> None:
-    """A map over the logical index space of ``shape`` copying every cell of ``source`` (placed by
-    ``source_at``) to the same logical cell of ``target`` (placed by ``target_at``)."""
+    """A map that copies every logical cell of ``shape`` from ``source`` to ``target``."""
     params = [f"__r{d}" for d in range(len(shape))]
     ranges = {p: f"0:{extent}" for p, extent in zip(params, shape, strict=True)} or {"__r": "0:1"}
 
@@ -420,7 +422,7 @@ def transfer(
 def conversion(
     state: SDFGState, logical: str, laid: str, shape: Sequence[str], placement: Placement, inward: bool
 ) -> None:
-    """A map over the logical index space of ``shape`` moving ``logical`` into ``laid`` (or back)."""
+    """A map that moves ``logical`` into ``laid``, or back."""
     logical_at = Laid(IndexMap.identity(shape))
     if inward:
         transfer(state, f"{CONVERSION}in_{logical}", logical, logical_at, laid, placement, shape)
@@ -438,9 +440,7 @@ def convert_beside(
     inward: bool,
     before: bool,
 ) -> None:
-    """A state of its own right ``before`` (or after) ``block`` in its region, running :func:`conversion`: the
-    one place the program boundaries (an argument into its layout at the start and back at the end) and the
-    boundaries of a ``keep_layout`` node convert."""
+    """A new state before or after ``block`` that runs :func:`conversion`."""
     region = block.parent_graph
     if before:
         state = region.add_state_before(block, label, block is region.start_block)
@@ -450,7 +450,7 @@ def convert_beside(
 
 
 def keeps_layout(node: nodes.Node, keep: Collection[str]) -> bool:
-    """Whether ``node`` is a nested SDFG or a library node named in ``keep`` (SDFG name, node label)."""
+    """Whether ``node`` is a nested SDFG or library node named in ``keep``."""
     if isinstance(node, nodes.NestedSDFG):
         return node.sdfg.name in keep
     return isinstance(node, nodes.LibraryNode) and node.label in keep
@@ -458,7 +458,7 @@ def keeps_layout(node: nodes.Node, keep: Collection[str]) -> bool:
 
 @dataclass
 class Kept:
-    """One ``keep_layout`` node of ``state`` and the transient (of the original layout) it now works on."""
+    """One ``keep_layout`` node, its state and its transient in the original layout."""
 
     state: SDFGState
     node: nodes.Node
@@ -486,10 +486,11 @@ def kept_uses(sdfg: dace.SDFG, names: Collection[str], keep: Collection[str]) ->
 
 
 def isolate(sdfg: dace.SDFG, name: str, original: data.Array, keep: Collection[str]) -> list[Kept]:
-    """Rewire every edge between ``name`` (described by ``original``) and a ``keep`` node of ``sdfg`` to a
-    transient of the ``original`` descriptor, one per node. The node must touch ``name`` straight through
-    an access node of its state that nothing else in the state feeds or reads, as the conversions run
-    in states before and after it."""
+    """Give each ``keep`` node that touches ``name`` a transient of the ``original`` descriptor.
+
+    The node must connect through an access node that nothing else in the state uses, because the conversions run in
+    states around it.
+    """
     out: list[Kept] = []
     whole = subsets.Range.from_array(original)
     for state in sdfg.states():
@@ -531,8 +532,7 @@ def isolate(sdfg: dace.SDFG, name: str, original: data.Array, keep: Collection[s
 
 
 def bridge(kept: Sequence[Kept], target: str, shape: Sequence[str], placement: Placement) -> None:
-    """Convert ``target`` (laid out by ``placement``) into each kept node's transient before its state, and the
-    transient back into ``target`` after it when the node writes."""
+    """Convert ``target`` into each kept transient before its state, and back after it on a write."""
     for item in kept:
         label = f"relayout_keep_{item.transient}"
         if item.reads:
@@ -552,14 +552,13 @@ def move_array(
     keep: Collection[str] = (),
     original: data.Array | None = None,
 ) -> None:
-    """Move ``name``'s accesses to ``target`` (described in ``sdfg``) through ``placement``. An argument
-    keeps its descriptor for the caller and is converted into the target at the start (when read, or
-    written only in part: the conversion back must not overwrite the cells the program leaves) and back
-    at the end (when written). A transient is removed. Without ``convert`` an argument moved onto itself
-    (``target == name``) is passed laid out by the caller and gets no conversion. The nested SDFGs and
-    library nodes in ``keep`` keep ``name``'s ``original`` descriptor (default: the one ``name`` has now, so
-    pass it when ``name`` was already replaced by the target), converted around them (:func:`bridge`).
-    ``rank``: as :func:`rewrite_accesses` takes it."""
+    """Move the accesses of ``name`` to ``target`` through ``placement``.
+
+    An argument converts in at the start when it is read or partly written, so untouched cells survive. It converts
+    out at the end when written. A transient is removed. With ``convert`` False and ``target == name``, the caller
+    passes it laid out. ``keep`` nodes keep the ``original`` descriptor, so pass it when ``name`` already holds the
+    target. ``rank`` is as in :func:`rewrite_accesses`.
+    """
     desc = sdfg.arrays[name]
     shape = [str(extent) for extent in desc.shape]
     read, written = is_read(sdfg, name), is_written(sdfg, name)

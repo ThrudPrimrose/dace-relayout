@@ -1,7 +1,9 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The SDFG in the form the layout passes read best: tiled loops over blocked arrays untiled, canonicalized,
-nested SDFGs receiving whole arrays, no views but those a library node reads, implicit copies explicit.
+"""Bring an SDFG into the form the layout passes read.
+
+Tiled loops over blocked arrays are untiled and the SDFG is canonicalized. Nested SDFGs get whole arrays. Views stay
+only where a library node reads them. Implicit copies become explicit.
 """
 
 from relayout.flavour import extended_only
@@ -22,11 +24,11 @@ __all__ = ["prepare"]
 
 
 def prepare(sdfg: dace.SDFG, target: str = "cpu") -> dace.SDFG:
-    """``sdfg`` in the form the rewrite reads best, in place: tiled loops and blocked arrays untiled,
-    canonicalized (loops become maps), nested SDFGs receiving whole arrays, no views but those a
-    library node reads, implicit copies explicit. A non-packed array is refused. A top-level argument's
-    strides are the caller's, so a non-packed one is refused before anything changes. Every other array is
-    checked after the passes, which may re-lay it out."""
+    """Prepare ``sdfg`` in place for the rewrite.
+
+    A non-packed array is refused. An argument with non-packed strides is refused before anything changes, because
+    the caller owns them. Other arrays are checked after the passes.
+    """
     arguments = [(name, desc) for name, desc in sdfg.arrays.items() if not desc.transient]
     refuse_unpacked(arguments)
     UntileBlockedLoops().apply_pass(sdfg, {})
@@ -40,7 +42,7 @@ def prepare(sdfg: dace.SDFG, target: str = "cpu") -> dace.SDFG:
 
 
 def refuse_unpacked(arrays: list[tuple[str, data.Data]]) -> None:
-    """Raise for the first array of ``arrays`` whose strides are neither packed C nor packed Fortran order."""
+    """Raise for the first array that is neither packed C nor packed Fortran order."""
     for name, desc in arrays:
         if not isinstance(desc, data.Array) or isinstance(desc, (data.View, data.ContainerArray)):
             continue

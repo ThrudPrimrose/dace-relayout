@@ -1,21 +1,21 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Relayout requests: how a caller asks for the data of a kernel's arrays to be changed.
+"""Relayout requests describe how to change the data of a kernel's arrays.
 
-A request has two parts. ``startup`` settles the run before any array is touched: the libraries to
-``load`` and the processor ``grid``, its extents as expressions over the rank count ``P``. ``operations``
-is a program run top to bottom over the kernel's arrays, each operation seeing what the previous ones
-left: ``cast`` changes an array's precision, ``format`` a sparse array's storage, ``zip`` / ``unzip``
-regroup arrays without changing their precisions, the digit operations (``block``, ``split``,
-``permute``, ...) reorder an array's storage, ``distribute`` / ``replicate`` hand it to the ranks and
-``place`` puts it in host or device memory.
+A request has two parts. ``startup`` names the libraries to ``load`` and the processor ``grid``. The grid extents
+are expressions over the rank count ``P``. ``operations`` is a program over the arrays. It runs top to bottom. Each
+operation sees the result of the earlier ones.
 
-An array starts as one digit per dimension, named ``i0, i1, ...``, over its row-major (numpy) index
-space. A Fortran kernel sees the same buffer with reversed extents, a codegen step after the
-operations. Every operation is one class registered under its :class:`Action` with typed fields, so
-its checks and its effect live in one place, and :mod:`relayout.requests` maps it one to one to JSON.
-:func:`lower` turns a run program into one :class:`AxisSplit` per distributed dimension. What it does
-not cover yet is refused by name, never approximated. See ``docs/layout.rst``.
+``cast`` changes the precision of an array. ``format`` changes the storage of a sparse array. ``zip`` and ``unzip``
+regroup arrays. Digit operations (``block``, ``split``, ``permute``, ...) reorder storage. ``distribute`` and
+``replicate`` hand an array to the ranks. ``place`` puts it in host or device memory.
+
+An array starts with one digit per dimension, named ``i0, i1, ...``. The index space is row-major, like numpy. A
+Fortran kernel sees the same buffer with reversed extents.
+
+Each operation is one class with typed fields, registered under its :class:`Action`. The class holds its checks and
+its effect. :mod:`relayout.requests` maps it one to one to JSON. :func:`lower` turns a run program into one
+:class:`AxisSplit` per distributed dimension. It refuses by name what it does not cover. See ``docs/layout.rst``.
 """
 
 import ast
@@ -212,8 +212,11 @@ def grid_names(grid: Sequence[int]) -> dict[str, int]:
 
 
 def grid_extents(grid: Sequence[str], ranks: int, where: str) -> tuple[int, ...] | None:
-    """The grid ``grid`` spans at ``ranks`` ranks, or None when it does not span exactly that many (a
-    square grid at an odd rank count). An extent below 1 is a request fault."""
+    """The extents of ``grid`` at ``ranks`` ranks, or None.
+
+    None means the grid does not span exactly ``ranks``, such as a square grid at an odd count. An extent below 1 is
+    a request fault.
+    """
     for g, extent in enumerate(grid):
         unknown = sorted(node_names(ast.parse(extent, mode="eval").body) - {RANKS_SYMBOL})
         if unknown:
@@ -454,8 +457,10 @@ class LoweredArray(NamedTuple):
 
 
 class DigitTuple:
-    """One array's digit tuple while the operations apply. ``grid`` None = names and shapes
-    only (an expression is not evaluated, its digit's extent stays unknown)."""
+    """The digit tuple of one array while the operations apply.
+
+    Without ``grid``, only names and shapes exist. Expressions stay unevaluated and their extents stay unknown.
+    """
 
     __slots__ = ("digits", "distributed", "grid", "initial", "names", "ndim", "pads", "renumbers", "where")
 
@@ -524,7 +529,7 @@ class DigitTuple:
             del self.pads[name]
 
     def renumber(self, names: Sequence[str], f: Sequence[str], f_inv: Sequence[str]) -> None:
-        """Map the values of digits ``names`` through ``f`` (back by ``f_inv``), with ``P0, P1, ...`` bound."""
+        """Map the digits ``names`` through ``f``. ``f_inv`` maps them back. ``P0, P1, ...`` are bound."""
         for name in names:
             self.find(name)
         grid = {name: str(value) for name, value in self.names.items()}
@@ -558,10 +563,11 @@ class DigitTuple:
         self.digits[position : position + 1] = list(new)
 
     def outermost(self, old: Digit, *others: str) -> bool:
-        """Whether no digit but ``old`` and ``others`` (local or distributed) is coarser than ``old`` in its
-        dimension. A digit of extent 1 (a block by 1, or by a digit's whole extent) shares its stride with the
-        digit above it, so a stride alone does not order them: a digit is coarser when it starts at or past
-        ``old``'s top, ``old.stride * old.extent``."""
+        """Whether ``old`` is the outermost digit of its dimension, apart from ``others``.
+
+        A digit of extent 1 shares its stride with the digit above it. So the stride alone does not order digits. A
+        digit is coarser when its stride reaches ``old.stride * old.extent``.
+        """
         return not any(
             d.dim == old.dim
             and d.name != old.name
@@ -571,7 +577,7 @@ class DigitTuple:
         )
 
     def block(self, name: str, factor: int | None, into: Sequence[str]) -> None:
-        """Cut digit ``name`` ``(d, s, e)`` into coarse ``(d, s*b, ceil(e/b))`` and fine ``(d, s, b)``, in place."""
+        """Cut digit ``name`` ``(d, s, e)`` in place into ``(d, s*b, ceil(e/b))`` and ``(d, s, b)``."""
         old = self.cut(name)
         position = self.find(name)
         if not self.outermost(old) and old.extent is not None and factor is not None and old.extent % factor:
@@ -584,8 +590,10 @@ class DigitTuple:
         self.replace(position, [coarse, Digit(into[1], old.dim, old.stride, factor)])
 
     def split(self, name: str, parts: int | None, into: Sequence[str]) -> None:
-        """Cut the whole dimension's digit ``name`` into the band index (extent ``parts``) and the index
-        within the band, in place."""
+        """Cut the digit ``name`` of a whole dimension in place.
+
+        The results are the band index (extent ``parts``) and the index within the band.
+        """
         old = self.cut(name)
         position = self.find(name)
         if old.extent is not None or old.stride != 1 or old.band:
@@ -594,7 +602,7 @@ class DigitTuple:
         self.replace(position, [bands, Digit(into[1], old.dim, 1, None)])
 
     def merge(self, pair: Sequence[str], into: str, *, band: bool) -> None:
-        """Merge the coarse and fine digits ``pair`` of one dimension back into one digit ``into``."""
+        """Merge the digits ``pair`` of one dimension into the digit ``into``."""
         coarse, fine = (self.cut(name) for name in pair)
         adjacent = (
             fine.stride == 1 and fine.extent is None and not fine.band
@@ -657,8 +665,10 @@ class DigitTuple:
         return AxisSplit(grid_dim, Scheme.CYCLIC if width == 1 else Scheme.BLOCK_CYCLIC, width)
 
     def index_map(self, shape: Sequence[str], where: str) -> IndexMap:
-        """The rank-local layout of an array whose rank-local logical extents are ``shape``: the remaining
-        digits, each distributed digit's stride divided out of the coarser digits of its dimension."""
+        """The rank-local layout for the rank-local logical ``shape``.
+
+        It keeps the local digits. It divides each distributed stride out of the coarser digits.
+        """
         if self.grid is None:
             raise ValueError(f"{where}: a layout needs the factors evaluated; run the operations on a grid")
         if len(shape) != self.ndim:
@@ -698,10 +708,12 @@ class DigitTuple:
 
 @dataclass(frozen=True, slots=True)
 class ArraySpec:
-    """A kernel array as a request's program starts from it: whole, on the host, row-major, at the
-    problem precision. ``members`` names a struct array's fields. ``native`` marks a struct the kernel
-    also takes as one element type (a complex array is ``("re", "im")``, native): it is laid out and cast
-    like any array, and ``unzip`` still splits it into its members."""
+    """A kernel array before the program runs.
+
+    It is whole, on the host, row-major and at the problem precision. ``members`` names the fields of a struct
+    array. ``native`` marks a struct that the kernel also takes as one element type, such as complex ``("re",
+    "im")``. Such an array takes layouts and casts. ``unzip`` still splits it into members.
+    """
 
     name: str
     ndim: int
@@ -762,8 +774,11 @@ class ArrayState:
 
     @property
     def element_type(self) -> str | None:
-        """The element type's numpy name as the casts so far leave it. None when unknown. A cast names the type of a
-        complex array's parts (one no complex type holds, fp16, stands for itself)."""
+        """The numpy name of the element type after the casts, or None.
+
+        For a complex array, a cast names the type of the parts. A type without a complex form (fp16) stands for
+        itself.
+        """
         if self.precision is None:
             return self.element
         part = self.precision.element
@@ -771,7 +786,7 @@ class ArrayState:
 
 
 class State:
-    """The arrays a program has made so far, over ``grid`` (None = names and shapes only)."""
+    """The arrays of a program so far, over ``grid``. Without a grid, only names and shapes exist."""
 
     __slots__ = ("applied", "arrays", "grid", "where")
 
@@ -822,8 +837,11 @@ class State:
 
 
 def run(operations: Sequence[Operation], arrays: Sequence[ArraySpec], grid: Sequence[int] | None, where: str) -> State:
-    """Run ``operations`` top to bottom over ``arrays``: each sees what the previous ones left, and the
-    first that cannot apply is a request fault naming its entry."""
+    """Run ``operations`` top to bottom over ``arrays``.
+
+    Each operation sees the result of the earlier ones. The first one that cannot apply is a request fault. The
+    fault names its entry.
+    """
     state = State(arrays, grid, where)
     for index, op in enumerate(operations):
         state.where = f"{where}[{index}] ({op.action.value})"
@@ -853,10 +871,10 @@ def lower(state: State) -> dict[str, list[AxisSplit | None] | None]:
 
 
 def lower_with_layout(state: State, shapes: Mapping[str, Sequence[str]]) -> dict[str, LoweredArray]:
-    """Lower ``state`` to both per-dimension ownership and rank-local :class:`~relayout.layout.IndexMap`.
+    """Lower ``state`` to ownership and rank-local :class:`~relayout.layout.IndexMap`.
 
-    Unlike :func:`lower`, local permutations, padding, and ragged cuts are supported without requiring row-major
-    local storage. Shuffling and zip/unzip composition with ownership are refused by name.
+    Unlike :func:`lower`, it supports local permutations, padding and ragged cuts. It refuses shuffles and zips
+    combined with ownership.
 
     :param state: Resulting :class:`State` from :func:`run`.
     :param shapes: Mapping from array name to its rank-local logical shape expressions.
@@ -947,12 +965,11 @@ class Format(Operation):
 @operation
 @pydantic_dataclass(frozen=True, slots=True, config=OPERATION_CONFIG)
 class Zip(Operation):
-    """Fuse whole arrays ``arrays`` of one shape into one array ``into``, the inverse of :class:`Unzip`.
-    Arrays of one element type (:attr:`ArrayState.element_type`) are stacked along a new dimension, the field,
-    at position ``dim`` (None: last, so ``into[..., k]`` is ``arrays[k]``), which the digit operations then place
-    like any other (field-outer is SoA, field-inner AoS, blocked between AoSoA). Arrays of different element
-    types become one array of structs, one member per array in order, each keeping its precision (and take
-    no ``dim``)."""
+    """Fuse whole ``arrays`` of one shape into the array ``into``. :class:`Unzip` is the inverse. Arrays of one element
+    type stack along a new field dimension at ``dim``. None means last, so ``into[..., k]`` is ``arrays[k]``. Digit
+    operations then place the field like any other dimension. Field-outer is SoA and field-inner is AoS. Arrays of
+    different element types become one array of structs. Each member keeps its precision, and ``dim`` must be None.
+    """
 
     action: ClassVar[Action] = Action.ZIP
     lowers: ClassVar[bool] = False
@@ -998,11 +1015,11 @@ class Zip(Operation):
 @operation
 @pydantic_dataclass(frozen=True, slots=True, config=OPERATION_CONFIG)
 class Unzip(Operation):
-    """Split the whole array ``array`` into the arrays ``into``, the inverse of :class:`Zip`: a struct into
-    one array per member (a complex array is the struct ``(re, im)``), a zipped array along its field, or,
-    with ``dim``, any array along dimension ``dim``, one array per index (its extent must be
-    ``len(into)``: ``A[N, M, 4]`` into four ``[N, M]`` arrays). Each keeps the precision and placement it
-    had."""
+    """Split the whole ``array`` into the arrays ``into``. :class:`Zip` is the inverse. A struct gives one array per
+    member. A complex array is the struct ``(re, im)``. A zipped array splits along its field. With ``dim``, any
+    array splits along that dimension, whose extent must be ``len(into)``. Each result keeps precision and
+    placement.
+    """
 
     action: ClassVar[Action] = Action.UNZIP
     lowers: ClassVar[bool] = False
@@ -1048,10 +1065,9 @@ class Unzip(Operation):
 @operation
 @pydantic_dataclass(frozen=True, slots=True, config=OPERATION_CONFIG)
 class UnzipComplex(Operation):
-    """Store each complex array of ``arrays`` (default: every complex array) as two real arrays of its
-    component precision, ``<name>_re`` and ``<name>_im`` (:func:`complex_parts`): an :class:`Unzip` of the
-    native struct ``(re, im)``, under which the tasklets compute as ``compute`` says. On an SDFG every
-    complex transient a copy, a library node or a tasklet in real arithmetic connects to them splits with them."""
+    """Store complex ``arrays`` (default: all) as two real arrays, ``<name>_re`` and ``<name>_im``. ``compute`` sets
+    how tasklets compute on them. On an SDFG, connected complex transients split too.
+    """
 
     action: ClassVar[Action] = Action.UNZIP_COMPLEX
     lowers: ClassVar[bool] = False
@@ -1076,10 +1092,10 @@ class UnzipComplex(Operation):
 @operation
 @pydantic_dataclass(frozen=True, slots=True, config=OPERATION_CONFIG)
 class ZipComplex(Operation):
-    """The inverse of :class:`UnzipComplex`: the real arrays ``<name>_re`` and ``<name>_im`` back into the
-    complex array ``name`` for each ``name`` of ``arrays`` (default: every such pair a complex type can hold).
-    Both parts must be float64 or both float32 (no complex type holds narrower parts). On an SDFG the
-    tasklets compute on complex values again, and real arithmetic forming a complex operation becomes it."""
+    """Join ``<name>_re`` and ``<name>_im`` back into the complex array ``name``. :class:`UnzipComplex` is the inverse.
+    ``arrays`` defaults to every pair a complex type can hold. Both parts must be float64 or both float32. On an
+    SDFG, tasklets compute on complex values again.
+    """
 
     action: ClassVar[Action] = Action.ZIP_COMPLEX
     lowers: ClassVar[bool] = False
@@ -1094,7 +1110,7 @@ class ZipComplex(Operation):
 
     @staticmethod
     def element(state: "State", name: str) -> str | None:
-        """The part type of the pair of ``name``, None when a part is missing or no complex type holds the two."""
+        """The part type of the pair of ``name``. None when a part is missing or no complex type holds both."""
         parts = [state.arrays.get(part) for part in complex_parts(name)]
         elements = {None if part is None else part.element_type for part in parts}
         element = elements.pop()
@@ -1150,7 +1166,7 @@ class Block(DigitOperation):
 @operation
 @pydantic_dataclass(frozen=True, slots=True, config=OPERATION_CONFIG)
 class Unblock(DigitOperation):
-    """Merge the coarse and fine digits ``digits`` of a ``block`` by ``factor`` back into one digit ``into``."""
+    """Merge the ``digits`` of a ``block`` by ``factor`` into the digit ``into``."""
 
     action: ClassVar[Action] = Action.UNBLOCK
     array: ArrayName
@@ -1181,8 +1197,9 @@ class Unblock(DigitOperation):
 @operation
 @pydantic_dataclass(frozen=True, slots=True, config=OPERATION_CONFIG)
 class Split(DigitOperation):
-    """Cut a whole dimension's digit ``digit`` into ``parts`` contiguous load-balanced bands (sizes differ
-    by at most one): ``into`` names the band index (extent ``parts``) and the index within the band."""
+    """Cut the whole dimension digit ``digit`` into ``parts`` contiguous bands. Band sizes differ by at most one.
+    ``into`` names the band index and the index within the band.
+    """
 
     action: ClassVar[Action] = Action.SPLIT
     array: ArrayName
@@ -1201,7 +1218,7 @@ class Split(DigitOperation):
 @operation
 @pydantic_dataclass(frozen=True, slots=True, config=OPERATION_CONFIG)
 class Unsplit(DigitOperation):
-    """Merge the band index and the index within the band ``digits`` of a ``split`` back into one digit."""
+    """Merge the ``digits`` of a ``split`` into one digit."""
 
     action: ClassVar[Action] = Action.UNSPLIT
     array: ArrayName
@@ -1287,9 +1304,10 @@ class Unpad(DigitOperation):
 @operation
 @pydantic_dataclass(frozen=True, slots=True, config=OPERATION_CONFIG)
 class Shuffle(DigitOperation):
-    """Renumber the digits ``digits`` by the bijection ``f`` (one expression per digit, over their names).
-    The caller supplies its inverse ``f_inv``, checked exhaustively where the digits' extents are known
-    (otherwise the kernels bound every value ``f_inv`` gives back, so a wrong one cannot leave the buffer)."""
+    """Renumber ``digits`` by the bijection ``f``, one expression per digit. The caller gives the inverse ``f_inv``.
+    Known extents get an exhaustive check. Otherwise the kernels bound every value from ``f_inv``, so it cannot
+    leave the buffer.
+    """
 
     action: ClassVar[Action] = Action.SHUFFLE
     lowers: ClassVar[bool] = False
@@ -1312,9 +1330,10 @@ class Shuffle(DigitOperation):
 @operation
 @pydantic_dataclass(frozen=True, slots=True, config=OPERATION_CONFIG)
 class LinearShuffle(DigitOperation):
-    """Renumber the digits ``digits`` (extents ``2**bits``) by an invertible linear map over GF(2) on their
-    bits (Linear Layouts, arXiv:2505.23819): the input bit vector is each digit's bits, least significant
-    first, in ``digits`` order. XOR swizzles are this form. The inverse is the inverse matrix."""
+    """Renumber ``digits`` by an invertible linear map over GF(2) on their bits. XOR swizzles have this form. Each
+    extent is ``2**bits``. The input vector holds the bits of each digit in ``digits`` order, least significant
+    first. See Linear Layouts, arXiv:2505.23819.
+    """
 
     action: ClassVar[Action] = Action.LINEAR_SHUFFLE
     lowers: ClassVar[bool] = False
@@ -1364,11 +1383,11 @@ class LinearShuffle(DigitOperation):
 @operation
 @pydantic_dataclass(frozen=True, slots=True, config=OPERATION_CONFIG)
 class Distribute(DigitOperation):
-    """Hand a digit of extent ``P_g`` to grid dimension ``grid_dim``: it becomes the rank coordinate and
-    leaves the local tuple. Name the ``digit``, or use the short form ``dim`` + ``scheme`` (+ ``block_size``
-    for ``block_cyclic``), which cuts dimension ``dim``'s whole digit and distributes the rank digit
-    ``r<dim>``: ``block`` = contiguous balanced bands, ``cyclic`` = round robin, ``block_cyclic`` = round robin
-    of blocks of ``block_size``."""
+    """Hand a digit of extent ``P_g`` to grid dimension ``grid_dim``. The digit becomes the rank coordinate and leaves
+    the local tuple. Name the ``digit``, or give ``dim`` and ``scheme``. The short form cuts dimension ``dim`` and
+    distributes the rank digit ``r<dim>``. ``block`` gives contiguous bands. ``cyclic`` gives round robin.
+    ``block_cyclic`` gives round robin of blocks of ``block_size``.
+    """
 
     action: ClassVar[Action] = Action.DISTRIBUTE
     array: ArrayName
@@ -1457,7 +1476,7 @@ class Place(Operation):
 
 
 def gf2_inverse(matrix: Sequence[Sequence[int]]) -> BitMatrix | None:
-    """The inverse of a square 0/1 matrix over GF(2) by Gauss-Jordan elimination, or None when singular."""
+    """The inverse of a square 0/1 matrix over GF(2), or None when it is singular."""
     n = len(matrix)
     rows = [[*row, *(int(k == r) for k in range(n))] for r, row in enumerate(matrix)]
     for col in range(n):
@@ -1472,8 +1491,10 @@ def gf2_inverse(matrix: Sequence[Sequence[int]]) -> BitMatrix | None:
 
 
 def xor_exprs(names: Sequence[str], bits: Sequence[int], matrix: Sequence[Sequence[int]]) -> tuple[str, ...]:
-    """The values of digits ``names`` (``bits`` wide) after the GF(2) map ``matrix`` on their bits, least
-    significant first in ``names`` order: one expression per digit."""
+    """One expression per digit after the GF(2) ``matrix`` on the bits.
+
+    Each digit of ``names`` has ``bits`` bits, least significant first.
+    """
     inputs = [f"(({name} >> {b}) & 1)" for name, width in zip(names, bits, strict=True) for b in range(width)]
     outputs = []
     for row in matrix:
@@ -1494,7 +1515,7 @@ BIJECTION_CHECK_LIMIT = 1 << 20
 def check_bijection(
     names: Sequence[str], extents: Sequence[int], f: Sequence[str], f_inv: Sequence[str], where: str
 ) -> None:
-    """Refuse ``f`` unless it maps the digit space of ``extents`` into itself and ``f_inv`` undoes it."""
+    """Refuse ``f`` unless it maps ``extents`` into itself and ``f_inv`` undoes it."""
     forward = [index_function(expr, where) for expr in f]
     backward = [index_function(expr, where) for expr in f_inv]
     for values in itertools.product(*(range(extent) for extent in extents)):
@@ -1518,8 +1539,11 @@ def normal_split(axis: AxisSplit) -> AxisSplit:
 
 
 def operations_for_axes(array: str, axes: Sequence[AxisSplit | None]) -> tuple[Operation, ...]:
-    """The operations whose lowering is ``axes`` for ``array`` (None = not split, all None = replicated):
-    one short-form ``distribute`` per split dimension, lowered back on a grid of 2s as a self-check."""
+    """The operations that lower to ``axes`` for ``array``.
+
+    None means not split. All None means replicated. Each split dimension gets one short-form ``distribute``. A grid
+    of 2s checks the result.
+    """
     normal = [None if axis is None else normal_split(axis) for axis in axes]
     if all(axis is None for axis in normal):
         return (Replicate(array),)
@@ -1547,8 +1571,9 @@ Grid = Annotated[tuple[Expr, ...], Field(min_length=1)]
 
 @pydantic_dataclass(frozen=True, slots=True, config=OPERATION_CONFIG)
 class Startup:
-    """What a request settles before any array is touched: the libraries to ``load`` and the processor
-    ``grid``'s extents over the rank count ``P`` (None = not a distributed run)."""
+    """The settings a request fixes first. ``load`` names the libraries. ``grid`` holds the processor grid extents over
+    the rank count ``P``. None means no distributed run.
+    """
 
     load: tuple[ArrayName, ...] = ()
     grid: Grid | None = None
@@ -1558,11 +1583,10 @@ class Startup:
 class Requests:
     """A request: its :class:`Startup` and its ``operations``, run top to bottom (:func:`run`).
 
-    ``resident`` names the laid-out arguments the caller already holds laid out (no conversion, the signature
-    changes), and ``keep_layout`` the nested SDFGs and library nodes (on a Python function: the called
-    functions) whose inside keeps the original layout (:mod:`relayout.passes.sdfg.apply_requests`,
-    :mod:`relayout.passes.py.apply_requests`). ``schedule_cleanup`` asks for the loops and maps to be re-tiled to
-    the layout's blocks and ordered by stride once every array is laid out."""
+    ``resident`` names arguments the caller already holds laid out. Those get no conversion, so the signature
+    changes. ``keep_layout`` names nested SDFGs, library nodes or called functions that keep the original layout.
+    ``schedule_cleanup`` re-tiles and orders the loops after the layout.
+    """
 
     startup: Startup = field(default_factory=Startup)
     operations: tuple[Operation, ...] = ()
@@ -1581,8 +1605,10 @@ class Requests:
         return None if grid is None else grid_extents(grid, ranks, "startup.grid")
 
     def run(self, arrays: Sequence[ArraySpec], ranks: int | None = None) -> State:
-        """The operations run over ``arrays``: on the grid at ``ranks`` ranks. Without ``ranks``, names and
-        shapes only for a distributed request (its factors read the grid) and evaluated for a single-node one."""
+        """Run the operations over ``arrays`` on the grid at ``ranks`` ranks.
+
+        Without ``ranks``, a distributed request gets only names and shapes. A single-node request evaluates fully.
+        """
         grid: tuple[int, ...] | None = None if self.distributed else ()
         if ranks is not None:
             if self.startup.grid is None:

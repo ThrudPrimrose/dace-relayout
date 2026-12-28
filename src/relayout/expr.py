@@ -1,8 +1,10 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Index expressions: the integer arithmetic a request's factors, grid extents and shuffles are written
-in, and every layout's index maps (:mod:`relayout.layout`) are generated in. Python syntax over
-non-negative integers, so ``//`` and ``%`` are also C's ``/`` and ``%``."""
+"""Index expressions.
+
+Requests use them for factors, grid extents and shuffles. :mod:`relayout.layout` uses them for index maps. They use
+Python syntax over non-negative integers. So ``//`` and ``%`` match C's ``/`` and ``%``.
+"""
 
 import ast
 import operator
@@ -40,8 +42,11 @@ BINOP_FUNCTIONS: dict[type[ast.operator], Callable[[int, int], int]] = {
 
 
 def int_root(value: int, degree: int) -> int:
-    """The floor of the ``degree``-th root of ``value`` (``root(P, 2)`` is a square grid's edge), in exact
-    integer arithmetic: no float rounding or overflow, and a huge ``degree`` costs nothing."""
+    """The floor of the ``degree``-th root of ``value``.
+
+    ``root(P, 2)`` is the edge of a square grid. The arithmetic is exact, so no rounding or overflow happens. A huge
+    ``degree`` costs nothing.
+    """
     if value < 0 or degree < 1:
         raise ValueError(f"root({value}, {degree}) needs a non-negative value and a degree >= 1")
     if value < 2 or degree == 1:
@@ -66,13 +71,12 @@ INDEX_CALLS: dict[str, tuple[int, Callable[..., int]]] = {
 }
 
 
-#: The widest left shift an index expression may take: beyond it the value is no index or extent any
-#: machine holds, and ``1 << (1 << 40)`` would allocate the whole memory.
+#: The widest left shift allowed. A wider one, like ``1 << (1 << 40)``, would fill the memory.
 MAX_SHIFT = 1024
 
 
 def binop(op: type[ast.operator], left: Any, right: Any, text: str, where: str) -> Any:
-    """``left op right``. A division by zero or an oversized shift is a request fault, not a crash."""
+    """``left op right``. A division by zero or a too large shift is a request fault."""
     if op in (ast.LShift, ast.RShift) and isinstance(right, int) and right < 0:
         raise ValueError(f"{where}: {text!r} shifts by {right}; a shift count must be >= 0")
     if op is ast.LShift and isinstance(right, int) and right > MAX_SHIFT:
@@ -95,7 +99,7 @@ def node_names(node: ast.AST) -> set[str]:
 
 
 def check_index_expr(text: str, where: str) -> str:
-    """``text`` when it is an integer expression of the allowed form, else a request fault."""
+    """``text`` when it is a valid integer expression. Otherwise a request fault."""
     try:
         tree = ast.parse(text, mode="eval")
     except SyntaxError:
@@ -122,8 +126,11 @@ def check_index_expr(text: str, where: str) -> str:
 
 
 def evaluate(text: str, names: Mapping[str, Any], calls: Mapping[str, Callable[..., Any]], where: str) -> Any:
-    """``text`` over ``names``, each an int or a numpy array (evaluated elementwise), with ``calls`` for
-    ``min`` / ``max`` / ``root``. A ``<`` comparison (a layout's live condition) is allowed too."""
+    """Evaluate ``text`` over ``names``.
+
+    Each name is an int or a numpy array. Arrays evaluate elementwise. ``calls`` serves ``min``, ``max`` and
+    ``root``. A layout's live condition can use ``<``.
+    """
     return evaluate_tree(ast.parse(text, mode="eval").body, text, names, calls, where)
 
 

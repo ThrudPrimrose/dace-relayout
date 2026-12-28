@@ -1,12 +1,11 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Unblock arrays of a Python function: each blocked (outer, inner) dimension pair merged back into one,
-``outer*factor + inner``, the inverse of blocking. The counterpart of :mod:`relayout.passes.sdfg.unblock_dimensions`.
+"""Merge blocked dimension pairs of a Python function back into one dimension, ``outer*factor + inner``.
 
-An array is described as the Block transform made it: ``masks`` and ``factors`` over its original (unblocked)
-rank, the inner dimension of each masked one appended after the outer ones. Every use must be an element access
-of the blocked rank (:func:`unblock_is_safe`). A local's allocation takes the unblocked shape, an argument is
-passed unblocked by the caller.
+``masks`` and ``factors`` describe each array over its unblocked rank. The inner dimensions follow the outer ones.
+Every use must be an element access of the blocked rank (:func:`unblock_is_safe`). A local allocation takes the
+unblocked shape. The caller passes arguments unblocked. :mod:`relayout.passes.sdfg.unblock_dimensions` is the SDFG
+counterpart.
 """
 
 import ast
@@ -42,8 +41,7 @@ def blocked_rank(masks: Sequence[bool]) -> int:
 
 
 def recover_extent(blocked: ast.expr, factor: int) -> str:
-    """The original extent of a blocked dimension: ``E`` of ``E // factor`` or ``(E + factor - 1) // factor``,
-    else ``blocked * factor``."""
+    """The original extent of a blocked dimension, read from ``E // factor`` or its ceiling form."""
     if isinstance(blocked, ast.BinOp) and isinstance(blocked.op, ast.FloorDiv):
         right = blocked.right
         if isinstance(right, ast.Constant) and right.value == factor:
@@ -52,8 +50,7 @@ def recover_extent(blocked: ast.expr, factor: int) -> str:
 
 
 def ceiling_operand(left: ast.expr, factor: int) -> ast.expr | None:
-    """``E`` when ``left`` is ``E + (factor - 1)`` or ``E + factor - 1`` (the numerator of a ceiling division),
-    else None."""
+    """``E`` when ``left`` is the numerator of a ceiling division by ``factor``, else None."""
     if not isinstance(left, ast.BinOp):
         return None
     if isinstance(left.op, ast.Add) and isinstance(left.right, ast.Constant) and left.right.value == factor - 1:
@@ -73,7 +70,7 @@ def ceiling_operand(left: ast.expr, factor: int) -> ast.expr | None:
 
 
 def uses(func: ast.FunctionDef, name: str) -> list[ast.AST]:
-    """Every use of ``name`` in ``func``, a subscript for an element access, else the name itself."""
+    """Every use of ``name``: the subscript for an element access, else the name."""
     subscripts = named_subscripts(ast.walk(func))
     accessed = {id(n.value) for n, base in subscripts if base == name}
     out: list[ast.AST] = [n for n, base in subscripts if base == name]
@@ -82,8 +79,10 @@ def uses(func: ast.FunctionDef, name: str) -> list[ast.AST]:
 
 
 def unblock_is_safe(func: ast.FunctionDef, blocked: BlockedArrays) -> bool:
-    """Whether every use of every array in ``blocked`` is one :func:`unblock_dimensions` rewrites: an element
-    access of the blocked rank, or the definition of a local by an allocation of the blocked rank."""
+    """Whether :func:`unblock_dimensions` can rewrite every use of every array in ``blocked``.
+
+    A use is an element access of the blocked rank or a local allocation of that rank.
+    """
     for name, (masks, _) in blocked.items():
         expected = blocked_rank(masks)
         local = name not in arguments(func)

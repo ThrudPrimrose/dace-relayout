@@ -1,8 +1,9 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Where each cell of an array's logical index space lives in a target buffer: :class:`Laid` (a layout of
-its own) or :class:`Field` (one index of a zipped or split array's dimension), and which logical boxes
-stay one contiguous run there.
+"""Where each logical cell of an array lives in a target buffer.
+
+:class:`Laid` is a layout of its own. :class:`Field` is one index of a zipped or split dimension. The module also
+tells which logical boxes stay one contiguous run.
 """
 
 from collections.abc import Sequence
@@ -26,9 +27,11 @@ def feeding_dims(layout: IndexMap, axis: int) -> set[int]:
 
 
 def physical_subset(subset: subsets.Subset | None, layout: IndexMap) -> subsets.Range:
-    """``subset`` (one range per logical dimension) as a range of the laid-out buffer: exact for a point
-    and for any range of a permuted or padded array, else the whole extent of every axis a ranged
-    dimension spreads over."""
+    """``subset`` (one range per logical dimension) as a range of the laid-out buffer.
+
+    It is exact for points and for permuted or padded ranges. Otherwise each axis that a ranged dimension feeds is
+    taken whole.
+    """
     ranges = list(as_range(subset).ranges)
     if len(ranges) != len(layout.shape):
         raise LayoutError(f"a subset of rank {len(ranges)} on a rank-{len(layout.shape)} array: {subset}")
@@ -46,8 +49,7 @@ def physical_subset(subset: subsets.Subset | None, layout: IndexMap) -> subsets.
 
 
 class Placement(Protocol):
-    """Where each cell of an array's logical index space lives in a target buffer: a layout of its own
-    (:class:`Laid`) or one index of a zipped array's field dimension (:class:`Field`)."""
+    """Where each logical cell lives: :class:`Laid` or :class:`Field`."""
 
     def point(self, index: Sequence[str]) -> list[str]:
         """The target position of the logical index ``index``."""
@@ -58,16 +60,15 @@ class Placement(Protocol):
         ...
 
     def view_strides(self, varying: Sequence[int], target: data.Array) -> list[object] | None:
-        """The strides a view of a box (its ``varying`` dimensions, in order) takes in ``target``, or None
-        when the box is no strided slice of it."""
+        """The strides of a view of the box in ``target``, or None when it is no strided slice."""
         ...
 
     def in_order(self, subset: subsets.Subset | None, target: data.Array) -> bool:
-        """Whether the target cells of the box are one contiguous run in the box's own order."""
+        """Whether the target cells of the box are one contiguous run in box order."""
         ...
 
     def permutation(self) -> tuple[int, ...] | None:
-        """The axis permutation the target stores the array in (a library rule's input), else None."""
+        """The axis permutation of the target, else None."""
         ...
 
     def nested(self, shape: Sequence[str]) -> "Placement":
@@ -105,8 +106,7 @@ class Laid:
 
 @dataclass(frozen=True, slots=True)
 class Field:
-    """An array stored at ``index`` of a larger array's dimension ``dim`` (None = after the last): a field
-    of a zipped array, or one part of an array split along a dimension."""
+    """An array stored at ``index`` of dimension ``dim`` of a larger array. None means after the last."""
 
     index: int
     dim: int | None = None
@@ -138,9 +138,11 @@ class Field:
 
 
 def in_order(subset: subsets.Subset | None, layout: IndexMap) -> bool:
-    """Whether the laid-out cells of the logical box ``subset`` are one contiguous run in the box's own
-    (row-major) order, so a transfer can use them as they are: a permuted or padded layout whose
-    varying axes keep their order and are whole after the first. A cut never (unless a point)."""
+    """Whether the box is one contiguous run in row-major box order.
+
+    A transfer can then use the cells as they are. That holds when the varying axes keep their order and are whole
+    after the first. A cut qualifies only for a point.
+    """
     ranges = list(as_range(subset).ranges)
     view = layout.view()
     if view is None:
@@ -168,9 +170,10 @@ def in_order(subset: subsets.Subset | None, layout: IndexMap) -> bool:
 
 
 def trailing_axes(subset: subsets.Subset | None, layout: IndexMap) -> list[int] | None:
-    """The physical axes the logical box ``subset`` spans, when its cells are one contiguous run of the
-    laid-out buffer (dead or renumbered cells included): every ranged dimension whole, and the axes it
-    feeds the trailing ones, fed by ranged dimensions only. None when the run is not contiguous. [] for a point."""
+    """The physical axes of the box when its cells are one contiguous run, else None.
+
+    Every ranged dimension must be whole. Its axes must be the trailing ones. A point gives ``[]``.
+    """
     ranges = list(as_range(subset).ranges)
     ranged = {d for d, (begin, end, _) in enumerate(ranges) if not symbolic.equal_valued(begin, end)}
     whole = all(

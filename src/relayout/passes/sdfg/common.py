@@ -59,8 +59,7 @@ __all__ = [
 ]
 
 
-#: The label prefix of every map converting between layouts (an argument into its layout and back, or one
-#: layout into another), which no program's own map has (dace labels those after the program's module).
+#: Label prefix of conversion maps. No map of a program has it.
 CONVERSION = "relayout_conversion_"
 
 
@@ -68,8 +67,7 @@ CONVERSION = "relayout_conversion_"
 type Symbolic = sympy.Expr | int
 
 
-#: Anything a subset bound, loop bound or parsed expression can be (``sympy.Basic`` also covers sympy's own stubs,
-#: which declare ``Basic`` where an ``Expr`` is returned).
+#: ``sympy.Basic`` also covers sympy stubs, which declare ``Basic`` where they return ``Expr``.
 type SymbolicLike = sympy.Basic | symbolic.SymExpr | int | float | str
 
 
@@ -179,8 +177,7 @@ def covers_dimension(begin: object, end: object, step: object, extent: object) -
     )
 
 
-#: Library nodes that write their whole output on every rank. Any other node is taken to leave cells: ``Gather`` and
-#: ``Reduce`` write on the root alone, a ``Recv`` from ``MPI_PROC_NULL`` writes nothing, ``Potrf`` one triangle.
+#: These nodes write their whole output on every rank. Others may leave cells, such as ``Gather`` on non-roots.
 FULL_WRITERS = (Allgather, Allreduce, Alltoall, Bcast, CopyLibraryNode, FillLibraryNode, Scatter, TensorDot, Transpose)
 
 

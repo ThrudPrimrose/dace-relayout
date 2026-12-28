@@ -1,8 +1,10 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Which DaCe is installed. relayout runs on spcl's ``dace`` (extra ``dace``) or on ``dace-extended`` (extra
-``dace-extended``), never both and never neither. The features built on a module only DaCe extended has call
-:func:`extended_only` first, so spcl's ``dace`` gets one error that names the extra.
+"""Which DaCe is installed.
+
+relayout runs on ``dace`` (extra ``dace``) or on ``dace-extended`` (extra ``dace-extended``). Install exactly one of
+them. Some features need DaCe extended. They call :func:`extended_only` first. So ``dace`` users get one error that
+names the extra.
 """
 
 from importlib import metadata

@@ -1,10 +1,10 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""``cast``: an array of a Python function in another element type, the Python counterpart of the SDFG cast a
-caller injects into :mod:`relayout.passes.sdfg.apply_requests`. A local is cast in place at its definition. An
-argument keeps its array for the caller, and the function works on a local ``<name>_<element>`` converted in at
-the entry and out at the exit (numpy casts on each assignment), unless the caller passes it cast
-(``convert=False``).
+"""``cast`` changes the element type of an array of a Python function.
+
+A local is cast at its definition. An argument keeps its array for the caller. The function then works on a local
+``<name>_<element>``, converted at entry and exit. With ``convert=False`` the caller passes it already cast. The
+SDFG passes take the same cast through :mod:`relayout.passes.sdfg.apply_requests`.
 """
 
 import ast
@@ -37,9 +37,10 @@ NUMPY_PRECISIONS = (Precision.FP64, Precision.FP32, Precision.FP16)
 
 
 def cast_element(element: str | None, precision: Precision) -> str | None:
-    """The numpy element type an array of ``element`` takes under a cast to ``precision``: a real type, or for a
-    complex array (the native struct ``(re, im)``) the complex type of that precision. None when numpy has
-    none."""
+    """The numpy element type after a cast to ``precision``, or None when numpy has none.
+
+    A complex array, the native struct ``(re, im)``, gives the complex type of that precision.
+    """
     real = precision.element if precision in NUMPY_PRECISIONS else None
     if real is None or element is None or not element.startswith("complex"):
         return real
@@ -55,10 +56,12 @@ def cast_array(
     convert: bool = True,
     alike: Collection[str] = (),
 ) -> str:
-    """Array ``name`` of ``tree``'s function (shape and element type in ``arrays``) in the element type of
-    ``precision``. Returns the name the function now works on. An argument with ``convert`` False arrives cast
-    from the caller and stays as it is. ``alike`` names the other arrays that take the same cast: an MPI exchange among
-    them moves the cast type (:func:`~relayout.passes.py.exchange_types.keep_exchange_types`)."""
+    """Cast array ``name`` to the element type of ``precision``. Returns the name the function now uses.
+
+    ``arrays`` holds shape and element type. With ``convert`` False, the caller passes the argument already cast.
+    ``alike`` names the other arrays with the same cast. An MPI exchange among them moves the cast type
+    (:func:`~relayout.passes.py.exchange_types.keep_exchange_types`).
+    """
     spec = arrays.get(name)
     target = None if spec is None else cast_element(spec.element, precision)
     if target is None or spec is None:

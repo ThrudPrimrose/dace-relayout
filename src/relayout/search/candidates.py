@@ -1,8 +1,9 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Layout candidates for a corpus program (:mod:`relayout.corpus`): name a way to lay an array out
-(:func:`layouts_of`, :func:`shuffled`, :func:`zip_fields`) and turn a program plus its candidates into the
-sweep candidates :func:`relayout.search.measure.sweep` verifies and ranks (:func:`build`).
+"""Layout candidates for a corpus program (:mod:`relayout.corpus`).
+
+Name layouts with :func:`layouts_of`, :func:`shuffled` and :func:`zip_fields`. :func:`build` turns them into
+candidates for :func:`relayout.search.measure.sweep`.
 """
 
 import functools
@@ -26,7 +27,7 @@ def apply_layout(sdfg: dace.SDFG, array: str, layout: Layout) -> None:
 
 
 def layouts_of(array: str, layouts: Sequence[Layout]) -> dict[str, Apply]:
-    """One candidate per layout of ``array``, named as the search names it (``identity`` or ``array:tag``)."""
+    """One candidate per layout of ``array``, named ``identity`` or ``array:tag``."""
     return {
         candidate_name(array, layout): functools.partial(apply_layout, array=array, layout=layout) for layout in layouts
     }
@@ -46,8 +47,11 @@ def zip_fields(sdfg: dace.SDFG, fields: Sequence[str], into: str, width: int | N
 
 
 def build(program: dace.frontend.python.parser.DaceProgram, candidates: Mapping[str, Apply]) -> list[Candidate]:
-    """The sweep's candidates: each a fresh simplified SDFG of ``program`` laid out by its apply, its SDFGs named
-    after it (dace keeps one library per build folder in a process)."""
+    """The candidates of a sweep.
+
+    Each is a fresh simplified SDFG of ``program``, laid out. Each SDFG takes the candidate name, as DaCe keeps one
+    library per build folder.
+    """
 
     def make(name: str, apply: Apply) -> dace.SDFG:
         sdfg = program.to_sdfg(simplify=True)
