@@ -2,15 +2,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """A request's operations carried out on a Python function: ``cast``, ``zip`` and ``unzip`` in program order, then
 every array a digit operation touched laid out
-(:func:`~relayout.passes.py.relayout_array.relayout_array`) and the MPI buffers packed once all are; the
+(:func:`~relayout.passes.py.relayout_array.relayout_array`) and the MPI buffers packed once all are. The
 counterpart of :mod:`relayout.passes.sdfg.apply_requests`.
 
 The request's boundary fields read as on an SDFG, with a called function in place of a nested SDFG or library node:
 
 - ``resident`` names the arguments the caller passes laid out (and cast): the function works on them in place, with
-  no conversion in or out;
+  no conversion in or out.
 - ``keep_layout`` names the functions whose calls keep the original layout and element type: each requested array
-  a call takes goes in as a row-major copy of its original element type, copied back after the call;
+  a call takes goes in as a row-major copy of its original element type, copied back after the call.
 - ``schedule_cleanup`` runs :func:`~relayout.passes.py.canonicalize_schedule.canonicalize_schedule` at the end.
 """
 

@@ -7,7 +7,7 @@ r"""Untile a tiled loop nest whose body reads an array blocked to match the tile
 that also admits a body reading ``A[..., py_floor(i, K), ii]`` (last extent ``K``): before the
 substitution it flattens that array with :class:`UnblockDimensions`, the inverse of blocking, which merges each
 blocked (outer, inner) dimension pair back into one, ``outer*factor + inner``. It assumes a packed blocked
-array and single-tile outer accesses; multi-tile outer accesses raise. :func:`relayout.passes.sdfg.prepare.prepare`
+array and single-tile outer accesses. Multi-tile outer accesses raise. :func:`relayout.passes.sdfg.prepare.prepare`
 runs it so a hand-blocked program reaches the layout search flat.
 """
 
@@ -55,7 +55,7 @@ def match_block_memlet(
     sdfg: SDFG, memlet: dace.Memlet, outer_var: str, inner_var: str, K_expr: symbolic.SymbolicType, K_const: int
 ) -> tuple[list[bool], list[int]] | None:
     """``(masks, factors)`` unblocking ``memlet``'s array if it reads ``A[..., py_floor(i, K), ii]`` with the last
-    extent ``K`` and no leading axis naming ``i`` or ``ii``; else ``None``."""
+    extent ``K`` and no leading axis naming ``i`` or ``ii``. Else ``None``."""
     arr = sdfg.arrays.get(data_name(memlet))
     ranges = as_range(memlet.subset).ranges
     rank = len(ranges)
@@ -107,7 +107,7 @@ def blocked_reads(
     points: LoopRegion, outer_var: str, K_expr: symbolic.SymbolicType, K_const: int | None, sdfg: SDFG
 ) -> BlockedArrays | None:
     """The arrays to unblock before every memlet of ``points`` reads the tile variables through their sum alone (none
-    for arrays unblocked already, read at ``K*py_floor(i, K) + ii``); ``None`` when some memlet never does."""
+    for arrays unblocked already, read at ``K*py_floor(i, K) + ii``). ``None`` when some memlet never does."""
     blocked: BlockedArrays = {}
     for memlet in tile_memlets(points):
         # Naming both tile variables is not enough: ``2*i + ii`` collapses to ``k`` as well.

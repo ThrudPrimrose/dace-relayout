@@ -556,7 +556,7 @@ class Uses(ast.NodeVisitor):
         for target in node.targets:
             self.mark_store(target)
         if any(not isinstance(target, ast.Subscript) for target in node.targets):
-            self.mark_alias(node.value)  # a subscript target copies the value; any other binds it
+            self.mark_alias(node.value)  # a subscript target copies the value. Any other binds it
         self.generic_visit(node)
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:

@@ -1,9 +1,9 @@
 Relayout Requests & Algebra
 ===========================
 
-A relayout request declares how a kernel's arrays are laid out, zipped/unzipped, cast, formatted, and
-distributed. It has a 1-to-1 Python API (:mod:`relayout.ops`) and JSON representation (:mod:`relayout.requests`),
-both validated by Pydantic models and described by :func:`~relayout.requests.requests_schema`.
+A request says how to lay out, zip, cast, format and distribute a program's arrays. You write it in Python
+(:mod:`relayout.ops`) or as JSON (:mod:`relayout.requests`). Pydantic validates both forms.
+:func:`~relayout.requests.requests_schema` returns the JSON Schema.
 
 .. code-block:: json
 
@@ -26,15 +26,15 @@ both validated by Pydantic models and described by :func:`~relayout.requests.req
 Startup
 -------
 
-* ``load``: external library names to link.
-* ``grid``: processor grid extents as integer expressions over rank count ``P`` whose product equals ``P``
-  (e.g., ``["P"]``, ``["root(P, 2)", "root(P, 2)"]``, ``["P // 2", 2]``).
+* ``load``: names of external libraries to link.
+* ``grid``: the processor grid. Each extent is an integer expression over the rank count ``P``. The product of
+  the extents equals ``P``. Examples are ``["P"]``, ``["root(P, 2)", "root(P, 2)"]`` and ``["P // 2", 2]``.
 
 Operations
 ----------
 
-Operations execute sequentially over :class:`~relayout.ops.ArraySpec` descriptors starting from whole, host-resident,
-row-major arrays. Any invalid step raises ``ValueError`` naming its operation index.
+Operations run in order. Every array starts whole, on the host and row-major. An invalid step raises
+``ValueError`` with the index of the operation.
 
 .. list-table::
    :header-rows: 1
@@ -48,71 +48,97 @@ row-major arrays. Any invalid step raises ``ValueError`` naming its operation in
      - Change element type (``fp64``, ``fp32``, ``fp16``, ``bf16``, ``fp8_e4m3``, ``fp8_e5m2``)
    * - ``format``
      - ``array``, ``to``
-     - Select sparse storage format (``csr``, ``csc``, ``coo``, ``bsr``, ``dia``, ``ell``)
+     - Pick a sparse format: ``csr``, ``csc``, ``coo``, ``bsr:N``, ``dia`` or ``ell``
    * - ``zip``
      - ``arrays``, ``into``, ``dim``
-     - Fuse same-shape arrays along a new dimension (same dtype) or into a struct array (mixed dtypes)
+     - Stack same-shape arrays along a new dimension. Mixed element types give a struct array.
    * - ``unzip``
      - ``array``, ``into``, ``dim``
-     - Split a struct, complex array, or constant-extent dimension into separate arrays
+     - Split a struct, a zipped array or one dimension into separate arrays
    * - ``block`` / ``unblock``
      - ``array``, ``digit(s)``, ``factor``, ``into``
-     - Split a digit into coarse/fine digits of factor ``b`` (or merge back)
+     - Cut a digit into a coarse and a fine digit of size ``factor``. ``unblock`` merges them.
    * - ``split`` / ``unsplit``
      - ``array``, ``digit(s)``, ``parts``, ``into``
-     - Partition a whole dimension into ``parts`` balanced contiguous bands (or merge back)
+     - Cut a dimension into ``parts`` bands of nearly equal size. ``unsplit`` merges them.
    * - ``permute``
      - ``array``, ``order``
-     - Reorder storage digits (left to right = outermost to innermost)
+     - Reorder the digits, outermost first
    * - ``pad`` / ``unpad``
      - ``array``, ``digit``, ``amount``
-     - Add or drop dead padding cells (zero-filled on input, ignored on output)
+     - Add or drop dead cells. They hold zero on input.
    * - ``shuffle``
      - ``array``, ``digits``, ``f``, ``f_inv``
-     - Bijective digit renumbering (e.g., XOR bank-conflict swizzles), exhaustively verified
+     - Renumber digits by a bijection. Known extents get an exhaustive check.
    * - ``linear_shuffle``
      - ``array``, ``digits``, ``bits``, ``matrix``
-     - Invertible GF(2) bit-matrix permutation (Linear Layouts)
+     - Renumber digits by an invertible bit matrix over GF(2)
    * - ``distribute``
      - ``array``, ``grid_dim``, ``digit`` or ``dim`` + ``scheme``
-     - Assign a digit of extent :math:`P_g` to grid axis ``g`` (supports ``block``, ``cyclic``, ``block_cyclic``)
+     - Give a digit to grid axis ``grid_dim``. The schemes are ``block``, ``cyclic`` and ``block_cyclic``.
    * - ``replicate``
      - ``array``
-     - Hold the array whole on every rank
+     - Keep the whole array on every rank
+   * - ``unzip_complex`` / ``zip_complex``
+     - ``arrays``, ``compute``
+     - Store complex arrays as a real and an imaginary array, or join them. ``compute`` belongs to
+       ``unzip_complex`` only. SDFG only.
    * - ``place``
      - ``array``, ``on``
-     - Place array in ``host`` or ``device`` memory
+     - Keep the array in ``host`` or ``device`` memory
 
-Digit & Expression Semantics
-----------------------------
+Digits and Expressions
+----------------------
 
-Each array starts with row-major digits ``i0, i1, ...`` (Fortran callers reverse extents and store column-major).
-A digit ``(d, s, e)`` denotes ``(i[d] // s) % e``. Integer expressions in ``factor``, ``parts``, ``amount``, and
-``grid`` support arithmetic, bitwise/shift ops, ``min``, ``max``, and exact integer ``root(a, k)`` evaluated
-safely without ``eval``.
+Each dimension starts as one digit ``i0``, ``i1``, and so on, in row-major order. A Fortran caller reverses the
+extents. A digit ``(d, s, e)`` means ``(i[d] // s) % e``.
 
-:func:`~relayout.ops.inverse_sequence` inverts an array's digit operations; conversions fuse precision casts into
-one contiguous-write gather kernel (:mod:`relayout.convert`).
+``factor``, ``parts``, ``amount`` and ``grid`` take integer expressions. These allow arithmetic, bit operations,
+shifts, ``min``, ``max`` and ``root(a, k)``. ``relayout`` never calls ``eval`` on them.
 
-Lowering & Ownership
---------------------
+:func:`~relayout.ops.inverse_sequence` inverts the digit operations of an array.
 
-* :func:`relayout.ops.lower` extracts per-dimension :class:`~relayout.ops.AxisSplit` ownership descriptors for
-  row-major local storage.
-* :func:`relayout.ops.lower_with_layout` returns :class:`~relayout.ops.LoweredArray` pairs
-  ``(ownership, layout)`` combining ownership with the rank-local :class:`~relayout.layout.IndexMap` (supporting
-  non-row-major local order, padding, and ragged blocking).
-* Operations before ``distribute`` define rank ownership; operations after ``distribute`` define rank-local
-  storage. ``distribute`` + ``shuffle`` + ``pad`` covers dense ScaLAPACK descriptors (block-cyclic, non-zero
-  ``RSRC``, leading-dimension padding). Non-injective halo duplication stays outside ``AxisSplit``.
+Lowering and Ownership
+----------------------
 
-Residency & Layout Boundaries (SDFG)
-------------------------------------
+* :func:`relayout.ops.lower` returns the ownership of each dimension
+  (:class:`~relayout.ops.AxisSplit`) with row-major local storage.
+* :func:`relayout.ops.lower_with_layout` also returns the local :class:`~relayout.layout.IndexMap`.
+* Operations before ``distribute`` define which rank owns an element. Operations after it define local storage.
+* Halo copies are outside the model.
 
-:func:`~relayout.passes.sdfg.apply_requests.apply_requests` accepts three request-level boundary controls:
+Boundaries of an SDFG Request
+-----------------------------
 
-* ``resident``: laid-out arguments passed already laid out by the caller (no pack/unpack conversion generated).
-* ``keep_layout``: names of ``NestedSDFG`` or ``LibraryNode`` instances whose interiors retain original layouts
-  and element types via whole-array bridge conversions around the node.
-* ``schedule_cleanup``: optionally runs :mod:`relayout.passes.sdfg.canonicalize_schedule` after layout rewriting
-  to tile loops to blocked arrays and order nests by unit-stride access.
+Three request fields control :func:`~relayout.passes.sdfg.apply_requests.apply_requests`.
+
+* ``resident``: the caller passes these arguments already laid out. No conversion runs for them.
+* ``keep_layout``: these nested SDFGs and library nodes keep the original layout inside.
+* ``schedule_cleanup``: tile and reorder loops to match the new layout. This needs ``dace-extended``.
+
+A ``cast`` on an SDFG needs a ``cast=`` callback. Without it, ``apply_requests`` raises ``LayoutError``.
+
+Python Functions
+----------------
+
+.. code-block:: python
+
+   import ast
+   import inspect
+
+   from relayout.passes.py.apply_requests import apply_requests
+   from relayout.passes.py.common import Array
+   from relayout.requests import parse_requests
+
+   def scale(A, B, N, M):
+       for i in range(N):
+           for j in range(M):
+               B[i, j] = 2 * A[i, j]
+
+   tree = ast.parse(inspect.getsource(scale))
+   request = parse_requests({"operations": [{"action": "permute", "array": "A", "order": ["i1", "i0"]}]})
+   apply_requests(tree, request, {"A": Array(("N", "M"), "float64"), "B": Array(("N", "M"), "float64")})
+   print(ast.unparse(tree))
+
+The pass rewrites the tree in place. It raises ``LayoutError`` for code it cannot lay out. ``unzip_complex``
+and ``zip_complex`` work on SDFGs only.

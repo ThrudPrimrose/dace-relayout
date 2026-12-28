@@ -117,7 +117,7 @@ def node_cost(costs: AssignmentCosts, array: str, tags: list[str], k: int, j: in
 def per_array_dp(
     costs: AssignmentCosts, kernels: int, allow_changes: bool = True, locked: set[int] | None = None
 ) -> dict[str, ArrayTrajectory]:
-    """Each array's cheapest trajectory; a tie goes to the layout enumerated first. Without ``allow_changes`` an
+    """Each array's cheapest trajectory. A tie goes to the layout enumerated first. Without ``allow_changes`` an
     array keeps one layout, and a kernel in ``locked`` keeps the one of the kernel before it."""
     locked = locked or set()
     costs.check(kernels)
@@ -127,7 +127,7 @@ def per_array_dp(
         last = costs.last_write.get(array)
 
         # best[(j, restored)]: the cheapest (cost, path) ending in layout j, restored = the identity was
-        # reached at or after the last write; the future depends on (j, restored) alone
+        # reached at or after the last write. The future depends on (j, restored) alone
         best: dict[tuple[int, bool], tuple[float, tuple[int, ...]]] = {
             (j, last == 0 and j == 0): (node_cost(costs, array, tags, 0, j), (j,)) for j in range(len(tags))
         }
@@ -266,7 +266,7 @@ def eval_costs(
     seed: int = 0,
     location: Location = Location.HOST,
 ) -> AssignmentCosts:
-    """Each kernel measured in each layout; relayouts stay modelled by ``p``. Raises when a candidate
+    """Each kernel measured in each layout. Relayouts stay modelled by ``p``. Raises when a candidate
     fails to run or to compute the program's result."""
     node_cost: dict[NodeKey, float] = {}
     for kernel in kernels:
@@ -375,9 +375,9 @@ class Plan:
 
 def plan(sdfg: dace.SDFG, kernels: list[Kernel], array: str, trajectory: list[Layout]) -> Plan:
     """The buffers, rewrites and conversions of one array's trajectory, read before anything changes.
-    Some buffers hold the current value: a segment whose layout one of them has works on it unconverted;
-    another gets a buffer of its own layout, converted from the latest one unless its first kernel
-    provably overwrites the array before reading it. A write leaves its buffer the only one current; at
+    Some buffers hold the current value: a segment whose layout one of them has works on it unconverted.
+    Another gets a buffer of its own layout, converted from the latest one unless its first kernel
+    provably overwrites the array before reading it. A write leaves its buffer the only one current. At
     the end the program's buffer must be current."""
     desc = array_desc(sdfg, array)
     shape = [str(extent) for extent in desc.shape]

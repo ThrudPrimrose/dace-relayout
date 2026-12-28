@@ -1,6 +1,6 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""``unzip``: an array split along a dimension of constant extent into one array per index; the maps and
+"""``unzip``: an array split along a dimension of constant extent into one array per index. The maps and
 loops over that dimension are unrolled, and a data-dependent index selects its part in a tasklet.
 """
 
@@ -57,7 +57,7 @@ __all__ = ["unzip_array"]
 
 
 def split_indices(sdfg: dace.SDFG, name: str, dim: int) -> list[tuple[object, object]]:
-    """The ranges point accesses of ``name`` (a memlet inside every scope; the scopes' propagated ranges
+    """The ranges point accesses of ``name`` (a memlet inside every scope. The scopes' propagated ranges
     follow from them) take on dimension ``dim``: a range spans several parts, which no access can."""
     found: list[tuple[object, object]] = []
     for state in sdfg.states():
@@ -252,7 +252,7 @@ def store_where_assigned(code: str, name: str, store: str) -> str:
 
 def split_access(state: SDFGState, node: nodes.AccessNode, into: Sequence[str], dim: int) -> None:
     """``node`` replaced by one access node per part its leaves (the point accesses inside the scopes) name on
-    ``dim``; a leaf whose index there is data-dependent goes to every part (:func:`select_part`), as does an ordering edge."""
+    ``dim``. A leaf whose index there is data-dependent goes to every part (:func:`select_part`), as does an ordering edge."""
     accesses: dict[str, nodes.AccessNode] = {}
     ordering = [edge for edge in state.all_edges(node) if edge.data.is_empty()]
     for edge in [edge for edge in state.all_edges(node) if not edge.data.is_empty()]:

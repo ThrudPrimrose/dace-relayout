@@ -143,7 +143,7 @@ def product_of(state: SDFGState, node: ProductNode, parts: Mapping[str, tuple[st
 
 
 def number(coefficient: object) -> complex:
-    """A coefficient of a product, a DaCe property that may hold a symbolic value; NaN, equal to none, for a symbol."""
+    """A coefficient of a product, a DaCe property that may hold a symbolic value. NaN, equal to none, for a symbol."""
     try:
         return complex(coefficient)  # type: ignore[call-overload, no-any-return]
     except TypeError:
@@ -256,7 +256,7 @@ def split_gemm(
 
 
 def set_coefficients(node: ProductNode, alpha: float, beta: float) -> None:
-    """``alpha`` and ``beta`` of a real product; a ``Dot`` has neither, and the combining map applies them."""
+    """``alpha`` and ``beta`` of a real product. A ``Dot`` has neither, and the combining map applies them."""
     names = {p.attr_name for p, _ in node.properties()}
     if "alpha" in names:
         node.alpha, node.beta = alpha, beta
@@ -421,7 +421,7 @@ def mergeable_products(state: SDFGState, by_part: Mapping[str, tuple[str, int]])
         found: dict[tuple[int, int], ProductNode] = {}
         #: The operands, their transposition flags and the coefficient.
         operands: set[tuple[object, ...]] = set()
-        #: (side, part) -> the access nodes and subsets it is read through; then the subsets written.
+        #: (side, part) -> the access nodes and subsets it is read through. Then the subsets written.
         read: dict[tuple[str, int], set[tuple[nodes.Node, str]]] = {}
         written: set[str] = set()
         for node, (i, j, sign) in zip((first, second), TERMS[c], strict=True):

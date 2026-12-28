@@ -11,10 +11,10 @@ regroup arrays without changing their precisions, the digit operations (``block`
 ``place`` puts it in host or device memory.
 
 An array starts as one digit per dimension, named ``i0, i1, ...``, over its row-major (numpy) index
-space; a Fortran kernel sees the same buffer with reversed extents, a codegen step after the
+space. A Fortran kernel sees the same buffer with reversed extents, a codegen step after the
 operations. Every operation is one class registered under its :class:`Action` with typed fields, so
 its checks and its effect live in one place, and :mod:`relayout.requests` maps it one to one to JSON.
-:func:`lower` turns a run program into one :class:`AxisSplit` per distributed dimension; what it does
+:func:`lower` turns a run program into one :class:`AxisSplit` per distributed dimension. What it does
 not cover yet is refused by name, never approximated. See ``docs/layout.rst``.
 """
 
@@ -121,7 +121,7 @@ DIM_DIGIT = "i{}"
 
 
 class Action(enum.Enum):
-    """What an operation does; its JSON ``action``."""
+    """What an operation does. Its JSON ``action``."""
 
     CAST = "cast"
     FORMAT = "format"
@@ -213,7 +213,7 @@ def grid_names(grid: Sequence[int]) -> dict[str, int]:
 
 def grid_extents(grid: Sequence[str], ranks: int, where: str) -> tuple[int, ...] | None:
     """The grid ``grid`` spans at ``ranks`` ranks, or None when it does not span exactly that many (a
-    square grid at an odd rank count); an extent below 1 is a request fault."""
+    square grid at an odd rank count). An extent below 1 is a request fault."""
     for g, extent in enumerate(grid):
         unknown = sorted(node_names(ast.parse(extent, mode="eval").body) - {RANKS_SYMBOL})
         if unknown:
@@ -231,7 +231,7 @@ def grid_extents(grid: Sequence[str], ranks: int, where: str) -> tuple[int, ...]
 
 
 def checked(check: Callable[[Any, str], object]) -> AfterValidator:
-    """``check(value, field)`` as a pydantic validator; a refusal names the field."""
+    """``check(value, field)`` as a pydantic validator. A refusal names the field."""
 
     def run(value: Any, info: ValidationInfo) -> Any:
         check(value, info.field_name or "value")
@@ -349,7 +349,7 @@ Bits = Annotated[tuple[Annotated[int, Field(strict=True, ge=0)], ...], Field(min
 Bit = Literal[0, 1]
 #: A square 0/1 matrix over GF(2): row ``r`` is output bit ``r`` as the XOR of the input bits it marks.
 BitMatrix = Annotated[tuple[tuple[Bit, ...], ...], checked(check_bit_matrix)]
-#: A sparse format label (``csr``, ``bsr:4``, ...); the caller checks it against the formats it offers.
+#: A sparse format label (``csr``, ``bsr:4``, ...). The caller checks it against the formats it offers.
 FormatLabel = Annotated[str, checked(check_format_label)]
 
 
@@ -379,7 +379,7 @@ class Operation:
     """One operation of a request's program. A subclass is a frozen slotted dataclass registered with
     :func:`operation`: it names its :class:`Action`, checks itself against the :class:`State` and applies
     its effect there. ``lowers`` False = parsed and checked, refused by :func:`lower` as not implemented
-    yet; ``sparse`` True = it applies to a sparse array too."""
+    yet. ``sparse`` True = it applies to a sparse array too."""
 
     __slots__ = ()
     action: ClassVar[Action]
@@ -400,7 +400,7 @@ class Operation:
         raise ValueError(f"{self.action.value} has no inverse operation")
 
 
-#: Every operation validates its fields from Python and from JSON alike; an unknown field is a fault.
+#: Every operation validates its fields from Python and from JSON alike. An unknown field is a fault.
 OPERATION_CONFIG = ConfigDict(extra="forbid")
 
 #: Action -> its operation class.
@@ -408,7 +408,7 @@ OPERATIONS: Registry[Action, type[Operation]] = Registry("operation")
 
 
 def operation[C](cls: C) -> C:
-    """Register an operation class under its action; it must define its own ``apply``."""
+    """Register an operation class under its action. It must define its own ``apply``."""
     # pydantic types the decorated class as PydanticDataclass, so the Operation contract is asserted here
     registered = cast(type[Operation], cls)
     if "apply" not in vars(registered):
@@ -471,13 +471,13 @@ class DigitTuple:
         self.distributed: list[tuple[Digit, int]] = []
         #: Digit name -> its dead cells.
         self.pads: dict[str, int] = {}
-        #: Bijections applied to digit values, in order; renumbered digits cannot be cut or merged.
+        #: Bijections applied to digit values, in order. Renumbered digits cannot be cut or merged.
         self.renumbers: list[Renumber] = []
         #: The op being applied, for refusals.
         self.where = where
 
     def eval(self, expr: str, field: str) -> int | None:
-        """The value of the operation's ``field`` ``expr`` on the grid; None without a grid."""
+        """The value of the operation's ``field`` ``expr`` on the grid. None without a grid."""
         if self.grid is None:
             return None
         unknown = sorted(node_names(ast.parse(expr, mode="eval").body) - set(self.names))
@@ -550,7 +550,7 @@ class DigitTuple:
         self.renumbers.append(Renumber(tuple(names), f, f_inv, checked))
 
     def replace(self, position: int, new: Sequence[Digit]) -> None:
-        """Put ``new`` where the digit at ``position`` was; their names must not clash with the others'."""
+        """Put ``new`` where the digit at ``position`` was. Their names must not clash with the others'."""
         others = {digit.name for k, digit in enumerate(self.digits) if k != position}
         clash = sorted(others & {digit.name for digit in new})
         if clash:
@@ -679,7 +679,7 @@ class DigitTuple:
         return IndexMap(tuple(str(extent) for extent in shape), tuple(axes), tuple(self.renumbers))
 
     def lower(self, where: str, array: str) -> list[AxisSplit | None]:
-        """Per dimension its split (None = not split); the rank-local digits must end row-major."""
+        """Per dimension its split (None = not split). The rank-local digits must end row-major."""
         axes: list[AxisSplit | None] = [None] * self.ndim
         for digit, grid_dim in self.distributed:
             axes[digit.dim] = self.axis_split(digit, grid_dim, where)
@@ -699,7 +699,7 @@ class DigitTuple:
 @dataclass(frozen=True, slots=True)
 class ArraySpec:
     """A kernel array as a request's program starts from it: whole, on the host, row-major, at the
-    problem precision. ``members`` names a struct array's fields; ``native`` marks a struct the kernel
+    problem precision. ``members`` names a struct array's fields. ``native`` marks a struct the kernel
     also takes as one element type (a complex array is ``("re", "im")``, native): it is laid out and cast
     like any array, and ``unzip`` still splits it into its members."""
 
@@ -710,7 +710,7 @@ class ArraySpec:
     native: bool = False
     #: Each dimension's extent where it is known without the shape (a zipped array's field), else None.
     extents: tuple[int | None, ...] = ()
-    #: The problem element type's numpy name (:data:`relayout.convert.ELEMENTS`); None when unknown.
+    #: The problem element type's numpy name (:data:`relayout.convert.ELEMENTS`). None when unknown.
     element: str | None = None
 
 
@@ -762,7 +762,7 @@ class ArrayState:
 
     @property
     def element_type(self) -> str | None:
-        """The element type's numpy name as the casts so far leave it; None when unknown. A cast names the type of a
+        """The element type's numpy name as the casts so far leave it. None when unknown. A cast names the type of a
         complex array's parts (one no complex type holds, fp16, stands for itself)."""
         if self.precision is None:
             return self.element
@@ -912,7 +912,7 @@ def inverse_sequence(operations: Sequence[Operation], ndim: int) -> tuple[Operat
 @operation
 @pydantic_dataclass(frozen=True, slots=True, config=OPERATION_CONFIG)
 class Cast(Operation):
-    """Change array ``array``'s element type to ``to``; the judge converts it in before the call and out
+    """Change array ``array``'s element type to ``to``. A conversion runs before the call and
     after it."""
 
     action: ClassVar[Action] = Action.CAST
@@ -949,8 +949,8 @@ class Format(Operation):
 class Zip(Operation):
     """Fuse whole arrays ``arrays`` of one shape into one array ``into``, the inverse of :class:`Unzip`.
     Arrays of one element type (:attr:`ArrayState.element_type`) are stacked along a new dimension, the field,
-    at position ``dim`` (None: last; ``into[..., k]`` is ``arrays[k]``), which the digit operations then place
-    like any other (field-outer is SoA, field-inner AoS, blocked between AoSoA); arrays of different element
+    at position ``dim`` (None: last, so ``into[..., k]`` is ``arrays[k]``), which the digit operations then place
+    like any other (field-outer is SoA, field-inner AoS, blocked between AoSoA). Arrays of different element
     types become one array of structs, one member per array in order, each keeping its precision (and take
     no ``dim``)."""
 
@@ -1122,7 +1122,7 @@ class ZipComplex(Operation):
 
 
 class DigitOperation(Operation):
-    """An operation on one array's digits; the inverse of each is another digit operation."""
+    """An operation on one array's digits. The inverse of each is another digit operation."""
 
     __slots__ = ()
     array: ArrayName
@@ -1287,8 +1287,8 @@ class Unpad(DigitOperation):
 @operation
 @pydantic_dataclass(frozen=True, slots=True, config=OPERATION_CONFIG)
 class Shuffle(DigitOperation):
-    """Renumber the digits ``digits`` by the bijection ``f`` (one expression per digit, over their names);
-    the caller supplies its inverse ``f_inv``, checked exhaustively where the digits' extents are known
+    """Renumber the digits ``digits`` by the bijection ``f`` (one expression per digit, over their names).
+    The caller supplies its inverse ``f_inv``, checked exhaustively where the digits' extents are known
     (otherwise the kernels bound every value ``f_inv`` gives back, so a wrong one cannot leave the buffer)."""
 
     action: ClassVar[Action] = Action.SHUFFLE
@@ -1314,7 +1314,7 @@ class Shuffle(DigitOperation):
 class LinearShuffle(DigitOperation):
     """Renumber the digits ``digits`` (extents ``2**bits``) by an invertible linear map over GF(2) on their
     bits (Linear Layouts, arXiv:2505.23819): the input bit vector is each digit's bits, least significant
-    first, in ``digits`` order. XOR swizzles are this form; the inverse is the inverse matrix."""
+    first, in ``digits`` order. XOR swizzles are this form. The inverse is the inverse matrix."""
 
     action: ClassVar[Action] = Action.LINEAR_SHUFFLE
     lowers: ClassVar[bool] = False
@@ -1518,7 +1518,7 @@ def normal_split(axis: AxisSplit) -> AxisSplit:
 
 
 def operations_for_axes(array: str, axes: Sequence[AxisSplit | None]) -> tuple[Operation, ...]:
-    """The operations whose lowering is ``axes`` for ``array`` (None = not split; all None = replicated):
+    """The operations whose lowering is ``axes`` for ``array`` (None = not split, all None = replicated):
     one short-form ``distribute`` per split dimension, lowered back on a grid of 2s as a self-check."""
     normal = [None if axis is None else normal_split(axis) for axis in axes]
     if all(axis is None for axis in normal):
@@ -1576,12 +1576,12 @@ class Requests:
         return self.startup.grid is not None
 
     def grid_at(self, ranks: int) -> tuple[int, ...] | None:
-        """The grid's extents at ``ranks`` ranks; None when there is no grid or it does not span ``ranks``."""
+        """The grid's extents at ``ranks`` ranks. None when there is no grid or it does not span ``ranks``."""
         grid = self.startup.grid
         return None if grid is None else grid_extents(grid, ranks, "startup.grid")
 
     def run(self, arrays: Sequence[ArraySpec], ranks: int | None = None) -> State:
-        """The operations run over ``arrays``: on the grid at ``ranks`` ranks; without ``ranks``, names and
+        """The operations run over ``arrays``: on the grid at ``ranks`` ranks. Without ``ranks``, names and
         shapes only for a distributed request (its factors read the grid) and evaluated for a single-node one."""
         grid: tuple[int, ...] | None = None if self.distributed else ()
         if ranks is not None:

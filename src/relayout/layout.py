@@ -128,7 +128,7 @@ class Axis:
 class Renumber:
     """A bijection over the values of ``axes``: ``f`` (one expression per axis, over the axis names)
     gives the stored values, ``f_inv`` the live ones back. ``checked``: proven a bijection of the axes'
-    values; otherwise :meth:`IndexMap.live` bounds every value ``f_inv`` gives back."""
+    values. Otherwise :meth:`IndexMap.live` bounds every value ``f_inv`` gives back."""
 
     axes: tuple[str, ...]
     f: tuple[str, ...]

@@ -9,7 +9,7 @@ real arithmetic on the parts (:func:`~relayout.passes.sdfg.complex_arithmetic.lo
 pass types each real operation on its own. ``ComplexCompute.COMPLEX`` keeps the complex arithmetic: a read builds
 the complex value of the array's type from its parts, a write stores its parts, so a cast of the parts
 changes storage only. Every complex array a copy or an MPI exchange connects must be split in the same
-call, as both ends of a copy change type together; a copy runs once per part, as does an MPI exchange, a
+call, as both ends of a copy change type together. A copy runs once per part, as does an MPI exchange, a
 transpose, a sum reduction and a memory fill. A matrix, batched, matrix-vector or dot product becomes real
 ones (:mod:`~relayout.passes.sdfg.complex_gemm`). A nested SDFG is split with the arrays flowing into it.
 Every other library node on a split array refuses the split, before anything changes.
@@ -117,8 +117,8 @@ def split_complex(
     (see the module). An argument keeps its descriptor and converts into the parts at the start and back
     at the end, unless it is in ``passed``: then the caller passes the two parts in its place. Refused: a
     split array on an interstate edge or in a condition, or copied to or from a complex array not split
-    with it; a tasklet that is not Python, takes a range of it, computes on it and an unsplit complex
-    value (``ComplexCompute.REAL``) or has arithmetic with no real form; a reduction other than a sum; a library node
+    with it. A tasklet that is not Python, takes a range of it, computes on it and an unsplit complex
+    value (``ComplexCompute.REAL``) or has arithmetic with no real form. A reduction other than a sum. A library node
     with no split form."""
     parts = {name: (pair[0], pair[-1]) for name, pair in into.items()}
     check(sdfg, into, compute)
@@ -205,7 +205,7 @@ def check(sdfg: dace.SDFG, parts: Mapping[str, Sequence[str]], compute: ComplexC
             if split is None:
                 continue
             for end in ends:
-                # A product reads a real operand beside a complex one; a copy changes both its ends together
+                # A product reads a real operand beside a complex one. A copy changes both its ends together
                 copies = len(ends) == 2
                 if end not in parts and (copies or end == edge.data.data and sdfg.arrays[end].dtype in COMPONENT):
                     if sdfg.arrays[end].dtype in COMPONENT:
@@ -486,7 +486,7 @@ def rebuild(
             src_conn=src_conn,
             dst_conn=dst_conn,
             memlet=memlet,
-            propagate=False,  # the state is half rebuilt; split_complex propagates once at the end
+            propagate=False,  # the state is half rebuilt. `split_complex` propagates once at the end
         )
 
 

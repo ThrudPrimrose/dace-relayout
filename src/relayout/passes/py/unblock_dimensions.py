@@ -1,11 +1,11 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Unblock arrays of a Python function: each blocked (outer, inner) dimension pair merged back into one,
-``outer*factor + inner``, the inverse of blocking; the counterpart of :mod:`relayout.passes.sdfg.unblock_dimensions`.
+``outer*factor + inner``, the inverse of blocking. The counterpart of :mod:`relayout.passes.sdfg.unblock_dimensions`.
 
 An array is described as the Block transform made it: ``masks`` and ``factors`` over its original (unblocked)
 rank, the inner dimension of each masked one appended after the outer ones. Every use must be an element access
-of the blocked rank (:func:`unblock_is_safe`); a local's allocation takes the unblocked shape, an argument is
+of the blocked rank (:func:`unblock_is_safe`). A local's allocation takes the unblocked shape, an argument is
 passed unblocked by the caller.
 """
 
@@ -113,7 +113,7 @@ def unblock_is_safe(func: ast.FunctionDef, blocked: BlockedArrays) -> bool:
 
 
 def unblock_dimensions(tree: ast.Module, blocked: BlockedArrays, function: str | None = None) -> int:
-    """Unblock every array of ``blocked`` in ``tree``'s function (see the module docstring); returns the number
+    """Unblock every array of ``blocked`` in ``tree``'s function (see the module docstring). Returns the number
     of accesses rewritten."""
     func = kernel(tree, function)
     if not unblock_is_safe(func, blocked):

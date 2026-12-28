@@ -7,7 +7,7 @@ Every conversion is a gather over the laid-out cells: ``stored[p] = cast(logical
 in, ``logical[logical_index(p)] = cast(stored[p])`` out, a dead cell (pad, a ragged block) written as
 zero in and skipped out. A precision cast is the identity layout, a layout change the identity cast,
 and both together are still one pass over memory. :func:`host_source` emits it as C with OpenMP,
-:func:`device_source` as a CUDA / HIP kernel for NVRTC or hipRTC (``cupy.RawModule``); the element
+:func:`device_source` as a CUDA / HIP kernel for NVRTC or hipRTC (``cupy.RawModule``). The element
 conversions are ``runtime/relayout_fp.h``. A kernel takes the symbols of the logical shape as
 ``int64_t`` arguments after the two buffers, in :meth:`Conversion.symbols` order. Every other name in a kernel starts
 with ``relayout_``, so it cannot shadow a symbol (``t``, ``p0``, ``total``).
@@ -47,7 +47,7 @@ __all__ = [
 @dataclass(frozen=True, slots=True)
 class Element:
     """An element type by its numpy name: its C storage type, and for a format stored as bits its
-    ``(exponent bits, mantissa bits, finite-only)``; ``component`` names a complex type's part. Every
+    ``(exponent bits, mantissa bits, finite-only)``. ``component`` names a complex type's part. Every
     format rounds a double once, as numpy (float16) and ml_dtypes >= 0.7 (bfloat16, fp8) convert."""
 
     name: str
@@ -110,7 +110,7 @@ def cast(source: Element, target: Element, value: str) -> str:
         parts = (cast(source_part, target_part, f"({value}).{part}") for part in ("re", "im"))
         return f"relayout_make_{target.c_type.removeprefix('relayout_')}({', '.join(parts)})"
     if target.name == "bool":
-        # numpy's bool is "not zero" (NaN included), stored as the byte 0 or 1; a C cast would truncate 0.5 to
+        # numpy's bool is "not zero" (NaN included), stored as the byte 0 or 1. A C cast would truncate 0.5 to
         # 0 and keep 256's low byte
         return f"({target.c_type})({as_double(source, value) if source.bits else value} != 0)"
     if target.bits is not None:
@@ -248,7 +248,7 @@ def host_function(conversion: Conversion, inward: bool) -> str:
 
 
 def parallel_for(depth: int) -> str:
-    """The OpenMP pragma over a nest of ``depth`` loops; a 0-d array's single cell has no loop to share."""
+    """The OpenMP pragma over a nest of ``depth`` loops. A 0-d array's single cell has no loop to share."""
     if not depth:
         return ""
     collapse = f" collapse({depth})" if depth > 1 else ""
@@ -323,7 +323,7 @@ def device_source(
 @dataclass(frozen=True, slots=True)
 class Gather:
     """Values moved through a table (a sparse format's, :mod:`relayout.sparse`): in,
-    ``stored[k] = cast(logical[table[k]])`` (zero where ``table[k] < 0``); out, the scatter back."""
+    ``stored[k] = cast(logical[table[k]])`` (zero where ``table[k] < 0``). Out, the scatter back."""
 
     name: str
     logical: str
@@ -377,7 +377,7 @@ class Group:
     stacked along logical dimension ``dim`` of the whole (the parts' shape with their count inserted there),
     or, ``dim`` None, one struct of C type ``struct`` per element, part ``k`` its member ``parts[k].field``
     (a complex whole is the struct ``(re, im)``). ``relayout_zip_<name>`` fills the whole from the parts and
-    ``relayout_unzip_<name>`` the parts from the whole, each casting between the parts' element types; both
+    ``relayout_unzip_<name>`` the parts from the whole, each casting between the parts' element types. Both
     walk the parts' logical index space, so a laid-out buffer's dead cells keep what they held."""
 
     name: str
@@ -402,7 +402,7 @@ class Group:
 
     def cells(self, index: Sequence[str]) -> list[tuple[Member, str, str, str]]:
         """Per part at logical ``index``: the part, its buffer position, the whole's (with its member) and the C
-        condition that both lie in their buffers ("" = always; an unchecked renumbering may send a cell out)."""
+        condition that both lie in their buffers ("" = always. An unchecked renumbering may send a cell out)."""
         out = []
         for k, part in enumerate(self.parts):
             at = c_expr(linear(part.layout.physical(index), part.layout.extents()))
@@ -476,7 +476,7 @@ def compile_host(source: str, out: pathlib.Path, compiler: str = "cc", flags: Se
     return out
 
 
-#: The calls of a layout's expressions over numpy arrays; ``root`` takes grid constants only (a shuffle refuses a
+#: The calls of a layout's expressions over numpy arrays. ``root`` takes grid constants only (a shuffle refuses a
 #: digit value in it), so it stays an int.
 NUMPY_CALLS: dict[str, Callable[..., object]] = {"min": np.minimum, "max": np.maximum, "root": int_root}
 

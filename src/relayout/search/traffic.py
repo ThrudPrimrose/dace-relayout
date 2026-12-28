@@ -62,7 +62,7 @@ class Uncountable(ValueError):
 
 
 def bind(value: sympy.Expr, values: Mapping[str, sympy.Expr]) -> sympy.Expr:
-    """``value`` with its named symbols replaced at once; the parameters of :class:`Loop` are no named symbols."""
+    """``value`` with its named symbols replaced at once. The parameters of :class:`Loop` are no named symbols."""
     named = {s: values[str(s)] for s in value.free_symbols if not isinstance(s, sympy.Dummy) and str(s) in values}
     return as_expr(value.xreplace(named))
 
@@ -320,7 +320,7 @@ class Traffic:
         return sum(self.count(symbols, array)[1] for array in self.arrays if name in (None, array))
 
     def count(self, symbols: Mapping[str, int], array: str) -> tuple[float, float]:
-        """The requests and the bytes of ``array``; a written block moves twice, fetched and written back."""
+        """The requests and the bytes of ``array``. A written block moves twice, fetched and written back."""
         accesses = [access for access in self.accesses if access.array == array]
         if array in self.replayed:
             iterations = max((runs(a.loops, symbols)[0] or [1])[-1] for a in accesses)

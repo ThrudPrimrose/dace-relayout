@@ -18,7 +18,7 @@ __all__ = ["SYMMETRIC_RULES"]
 
 
 def syrk_rule(state: SDFGState, node: Syrk, connector: str, perm: tuple[int, ...], output: bool) -> None:
-    """``C = alpha op(A) op(A)^T + beta C``: ``A`` stored transposed toggles ``transA``; ``C`` stored transposed
+    """``C = alpha op(A) op(A)^T + beta C``: ``A`` stored transposed toggles ``transA``. ``C`` stored transposed
     keeps the same symmetric update in the other triangle (``uplo``), flipped once, on its output edge. A prior value
     from another array than ``C`` is refused."""
     if not flips_transpose(perm):
@@ -33,7 +33,7 @@ def syrk_rule(state: SDFGState, node: Syrk, connector: str, perm: tuple[int, ...
 
 def symm_rule(state: SDFGState, node: Symm, connector: str, perm: tuple[int, ...], output: bool) -> None:
     """``C = alpha A B + beta C`` with ``A`` symmetric: ``A`` stored transposed is the same matrix with its
-    other triangle referenced (``uplo``); ``B`` or ``C`` stored transposed has no flag and is refused."""
+    other triangle referenced (``uplo``). ``B`` or ``C`` stored transposed has no flag and is refused."""
     if not flips_transpose(perm):
         return
     if connector != "_A":

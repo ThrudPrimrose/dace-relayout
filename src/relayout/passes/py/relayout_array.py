@@ -41,7 +41,7 @@ def relayout_array(
     convert: bool = True,
 ) -> str:
     """Lay array ``name`` of ``tree``'s function (the one named ``function``, or the only one) out by ``layout``
-    (see the module docstring); returns the name the function now works on (``name`` for a local,
+    (see the module docstring). Returns the name the function now works on (``name`` for a local,
     ``laid_<name>`` for an argument, ``name`` for an argument the caller passes laid out when ``convert`` is
     False). Its MPI buffers are packed at once
     (:func:`~relayout.passes.py.pack_mpi_buffers.pack_mpi_buffers`), or recorded in ``pending`` for the caller to

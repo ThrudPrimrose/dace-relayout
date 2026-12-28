@@ -2,88 +2,87 @@
 
 # DaCe Relayout
 
-Composable data-layout, struct zip/unzip, sparse-format, and distributed-ownership transformations for NumPy and DaCe
-SDFGs, maintained outside DaCe core. A single validated request specifies how a kernel's arrays are laid out, cast,
-and distributed; `relayout` rewrites the SDFG or Python AST and generates fused CPU/GPU conversion kernels.
+`dace-relayout` (imported as `relayout`) changes how a program stores its arrays.
+You write one request.
+The request can permute, block and pad arrays, zip and unzip them, cast them, pick sparse formats and
+distribute them over ranks.
+`relayout` then rewrites a DaCe SDFG or a Python function to match.
+Callers keep passing arrays in their original layout.
+The package lives outside DaCe.
 
 ## Install
 
-`dace-relayout` (imported as `relayout`) requires selecting exactly one DaCe flavor extra (`dace` for upstream DaCe or
-`dace-extended` for DaCe extended), plus optional `mpi`:
+Pick exactly one DaCe flavor:
 
 ```bash
-pip install "dace-relayout[dace]"               # upstream DaCe (core layout passes)
-pip install "dace-relayout[dace-extended]"      # dace-extended (all features: schedule cleanup, search, SoftHier)
-pip install "dace-relayout[dace-extended,mpi]"  # add MPI passes
+pip install "dace-relayout[dace]"               # upstream DaCe
+pip install "dace-relayout[dace-extended]"      # all features
+pip install "dace-relayout[dace-extended,mpi]"  # MPI support
 ```
+
+Upstream DaCe lacks schedule cleanup, SDFG preparation and SoftHier placement.
+Those features raise an error that names `dace-extended`.
 
 From a checkout:
 
 ```bash
-uv sync --extra dace-extended --extra mpi --group dev   # add --group fortran for Fortran kernels (needs LLVM flang)
+uv sync --extra dace-extended --extra mpi --group dev
 ```
 
-SDFG precision casts accept a caller-injected callback on `apply_requests`; cast requests without one are refused.
+Add `--group fortran` for the Fortran kernels. They need LLVM flang.
 
 ## Quickstart
 
-[`examples/omen_quickstart.py`](examples/omen_quickstart.py) applies local and distributed layouts to the OMEN
-scattering self-energy kernel:
+Store `B` of a DaCe program column-major:
 
 ```python
+import dace
+import numpy as np
+
 from relayout.passes.sdfg.apply_requests import apply_requests
-from relayout.corpus.omen_sse.sse import sse
-from relayout.ops import ArraySpec, lower
 from relayout.requests import parse_requests
 
-local = parse_requests(
-    {
-        "operations": [
-            {"action": "permute", "array": "G", "order": ["i2", "i0", "i1", "i3", "i4"]},
-            {"action": "permute", "array": "dH", "order": ["i0", "i1", "i3", "i4", "i2"]},
-        ]
-    }
-)
-sdfg = sse.to_sdfg(simplify=True)
-apply_requests(sdfg, local)
-sdfg(**arrays, **sizes)
 
-distributed = parse_requests(
-    {
-        "startup": {"grid": ["P"]},
-        "operations": [
-            {"action": "distribute", "array": "G", "grid_dim": 0, "dim": 1, "scheme": "block"},
-            {"action": "distribute", "array": "Sigma", "grid_dim": 0, "dim": 0, "scheme": "block"},
-            *({"action": "replicate", "array": a} for a in ("neigh_idx", "dH", "D")),
-        ],
-    }
-)
-lower(distributed.run([ArraySpec(name, 5) for name in ...], ranks=4))
+@dace.program
+def add(A: dace.float64[4, 6], B: dace.float64[4, 6]):
+    A += B
+
+
+request = parse_requests({"operations": [{"action": "permute", "array": "B", "order": ["i1", "i0"]}]})
+sdfg = add.to_sdfg()
+apply_requests(sdfg, request)
+
+A, B = np.zeros((4, 6)), np.ones((4, 6))
+sdfg(A=A, B=B)  # B stays row-major for the caller
 ```
 
-## Package overview
+[`examples/omen_quickstart.py`](examples/omen_quickstart.py) lays out the OMEN scattering self-energy kernel on a node
+and over ranks.
+It runs from a checkout.
 
-| Module | Role |
+## Modules
+
+| Module | What it does |
 |---|---|
-| `relayout.ops` / `relayout.requests` | Request algebra (`startup`, `cast`, `format`, `zip`/`unzip`, `unzip_complex`/`zip_complex`, digit ops, `distribute`, `replicate`, `place`), JSON serialization, and Pydantic JSON Schema |
-| `relayout.layout` | `IndexMap` symbolic logical-to-physical and inverse index arithmetic |
-| `relayout.convert` | Fused single-pass cast + layout + sparse gather kernels (OpenMP C, CUDA/HIP, NumPy) |
-| `relayout.sparse` | Canonical CSR-based planning and conversion across `csr`, `csc`, `coo`, `bsr`, `dia`, `ell` |
-| `relayout.rules` | Library-node absorption rules for permuted operands (transpose, einsum, BLAS flags) |
-| `relayout.passes.sdfg` / `relayout.passes.py` | Parallel SDFG and Python-AST passes (`prepare`, `relayout_array`, `zip_arrays`, `unzip_array`, `split_complex`, `zip_complex`, `pack_mpi_buffers`, `unblock_dimensions`, `untile_blocked_loops`, `canonicalize_schedule`, `apply_requests`) |
-| `relayout.search` | Global layout selection (Viterbi DP over LogGP/measured costs) and per-state SDFG cost ledger |
-| `relayout.softhier` | Block-cyclic `dace.placement.Placement` mapping onto SoftHier HBM nodes |
+| `relayout.ops`, `relayout.requests` | The request operations, their JSON form and JSON Schema |
+| `relayout.layout` | `IndexMap`, the symbolic index arithmetic of a layout |
+| `relayout.convert` | Conversion kernels for host (OpenMP C), CUDA/HIP and NumPy |
+| `relayout.sparse` | Conversion between `csr`, `csc`, `coo`, `bsr`, `dia` and `ell` |
+| `relayout.rules` | How library calls absorb a permuted operand |
+| `relayout.passes.sdfg`, `relayout.passes.py` | The rewrites of SDFGs and Python functions |
+| `relayout.search` | Layout selection and a per-state cost ledger |
+| `relayout.softhier` | Block-cyclic placement on SoftHier memory nodes |
 
 ## Documentation
 
-Sphinx reStructuredText documentation lives in `docs/` (configured for Read the Docs via `.readthedocs.yaml`):
+Build the pages in `docs/` with:
 
 ```bash
 uv run --extra dace-extended --group docs sphinx-build -b html docs docs/_build/html
 ```
 
-Key pages: [Requests & Algebra](docs/layout.rst) · [SDFG Cost Analysis](docs/sdfg_cost_analysis.rst) ·
-[MPI Cost Models](docs/mpi_cost_models.rst) · [Corpus](docs/corpus.rst) · [API Reference](docs/api.rst).
+Pages: [requests](docs/layout.rst), [cost ledger](docs/sdfg_cost_analysis.rst),
+[MPI cost models](docs/mpi_cost_models.rst), [corpus](docs/corpus.rst), [API](docs/api.rst).
 
 ## Tests
 

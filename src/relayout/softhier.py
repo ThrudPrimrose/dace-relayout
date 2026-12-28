@@ -8,7 +8,7 @@ share. This module turns a relayout ``IndexMap`` (the physical layout the passes
 that placement, so the same layout can be run on the Alloy SoftHier backend with its HBM
 channels chosen explicitly.
 
-Only constant physical extents are mapped; a symbolic extent raises rather than guessing a
+Only constant physical extents are mapped. A symbolic extent raises rather than guessing a
 block boundary. The placement is a pure description: it does not move data or require Alloy.
 """
 
@@ -40,7 +40,7 @@ def block_cyclic(extents: Sequence[int], axis: int, block: int, nodes: int) -> p
 
 
 def node_lambda(axis: int, block: int, nodes: int, ndim: int) -> Callable[..., int]:
-    """A lambda with one named parameter per physical axis; ``SymbolicLambda`` traces its signature."""
+    """A lambda with one named parameter per physical axis. ``SymbolicLambda`` traces its signature."""
     if ndim == 1:
         return lambda i0: (i0 // block) % nodes
     if ndim == 2:
@@ -57,7 +57,7 @@ def node_lambda(axis: int, block: int, nodes: int, ndim: int) -> Callable[..., i
 
 
 def placement_for(index_map: IndexMap, axis: int, block: int = DEFAULT_BLOCK, nodes: int = 4) -> placement.Placement:
-    """The :func:`block_cyclic` placement of a laid-out array; a symbolic extent is refused."""
+    """The :func:`block_cyclic` placement of a laid-out array. A symbolic extent is refused."""
     extents: list[int] = []
     for extent in index_map.extents():
         try:

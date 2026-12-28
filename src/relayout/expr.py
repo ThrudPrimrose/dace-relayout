@@ -72,7 +72,7 @@ MAX_SHIFT = 1024
 
 
 def binop(op: type[ast.operator], left: Any, right: Any, text: str, where: str) -> Any:
-    """``left op right``; a division by zero or an oversized shift is a request fault, not a crash."""
+    """``left op right``. A division by zero or an oversized shift is a request fault, not a crash."""
     if op in (ast.LShift, ast.RShift) and isinstance(right, int) and right < 0:
         raise ValueError(f"{where}: {text!r} shifts by {right}; a shift count must be >= 0")
     if op is ast.LShift and isinstance(right, int) and right > MAX_SHIFT:
@@ -123,7 +123,7 @@ def check_index_expr(text: str, where: str) -> str:
 
 def evaluate(text: str, names: Mapping[str, Any], calls: Mapping[str, Callable[..., Any]], where: str) -> Any:
     """``text`` over ``names``, each an int or a numpy array (evaluated elementwise), with ``calls`` for
-    ``min`` / ``max`` / ``root``; a ``<`` comparison (a layout's live condition) is allowed too."""
+    ``min`` / ``max`` / ``root``. A ``<`` comparison (a layout's live condition) is allowed too."""
     return evaluate_tree(ast.parse(text, mode="eval").body, text, names, calls, where)
 
 
@@ -157,7 +157,7 @@ def evaluate_tree(
 
 
 def eval_index(text: str, names: Mapping[str, int], where: str) -> int:
-    """The value of the index expression ``text`` (:func:`check_index_expr`'s form) with ``names`` bound;
+    """The value of the index expression ``text`` (:func:`check_index_expr`'s form) with ``names`` bound.
     ``//`` and ``%`` floor like Python's."""
     return index_function(text, where)(names)
 

@@ -6,10 +6,10 @@ shuffle).
 :func:`relayout_array` lays one array out by an :class:`~relayout.layout.IndexMap`. Its descriptor
 becomes the packed row-major buffer of the layout's extents, and every access follows the layout:
 
-- a point access (a memlet of one element, an interstate subscript) reads the physical cell;
+- a point access (a memlet of one element, an interstate subscript) reads the physical cell.
 - a range access keeps its exact range on the axes a permutation or a pad moves, and covers a whole
-  axis that a cut or a renumbering spreads it over (re-propagated from the point accesses inside);
-- the arrays a nested SDFG receives are laid out the same way, with the nested descriptor's shape;
+  axis that a cut or a renumbering spreads it over (re-propagated from the point accesses inside).
+- the arrays a nested SDFG receives are laid out the same way, with the nested descriptor's shape.
 - a library node reading or writing it absorbs a permutation by its rule (:mod:`relayout.rules`) or
   refuses the layout by name.
 
@@ -41,8 +41,8 @@ def relayout_array(
     convert: bool = True,
     keep: Collection[str] = (),
 ) -> str:
-    """Lay ``sdfg``'s array ``name`` out by ``layout`` (see the module docstring); returns the name the
-    program now works on (``name`` for a transient or, without ``convert``, an argument; ``laid_<name>``
+    """Lay ``sdfg``'s array ``name`` out by ``layout`` (see the module docstring). Returns the name the
+    program now works on (``name`` for a transient or, without ``convert``, an argument. ``laid_<name>``
     for a converted argument). Its MPI buffers are packed at once (:func:`pack_mpi_buffers`), or recorded
     in ``pending`` for the caller to pack once every array is laid out (a propagation walks the whole SDFG, so
     with ``pending`` the caller also propagates the memlets once, after the last array). The nested SDFGs and

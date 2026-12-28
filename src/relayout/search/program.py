@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """A program as the layout search sees it: a line of kernels, one map nest per state.
 
-:func:`kernel_per_state` splits states until each holds one top-level map nest; :func:`line_graph`
+:func:`kernel_per_state` splits states until each holds one top-level map nest. :func:`line_graph`
 reads the kernels in program order (a loop whose body is a line contributes its body's kernels, tagged
 with the loop, which keeps one layout: :func:`locked_transitions`). :func:`extract_nest` cuts one kernel
 out into a runnable SDFG and :func:`nest_arguments` fills its arguments, to measure or count it alone.
@@ -47,7 +47,7 @@ def nest_entries(state: SDFGState) -> list[nodes.MapEntry]:
 
 
 def kernel_per_state(sdfg: dace.SDFG) -> int:
-    """Split every state holding several top-level map nests into one state per nest; returns the
+    """Split every state holding several top-level map nests into one state per nest. Returns the
     number of splits."""
     splits = 0
     while True:

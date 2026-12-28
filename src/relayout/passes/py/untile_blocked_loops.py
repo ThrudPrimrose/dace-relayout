@@ -1,13 +1,13 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Collapse a hand-tiled loop nest of a Python function back to one unit-stride loop, unblocking an array blocked
-to match the tile; the counterpart of :mod:`relayout.passes.sdfg.untile_blocked_loops` (dace's ``UntileLoops``
+to match the tile. The counterpart of :mod:`relayout.passes.sdfg.untile_blocked_loops` (dace's ``UntileLoops``
 with the blocked-array case). The outer loop is ``for i in range(lo, hi, K)`` holding exactly one inner loop:
 
 - case A, ``for ii in range(K)``: the body indexes only through ``i + ii`` (or, for tiles starting at multiples
-  of ``K``, ``A[..., i // K, ii]`` of an array whose last extent is ``K``, which is unblocked first); the nest
-  becomes ``for k in range(lo, end)`` with ``i + ii`` read as ``k``;
-- case B, ``for ii in range(i, i + K)``: the body indexes only through ``ii``; the nest becomes
+  of ``K``, ``A[..., i // K, ii]`` of an array whose last extent is ``K``, which is unblocked first). The nest
+  becomes ``for k in range(lo, end)`` with ``i + ii`` read as ``k``.
+- case B, ``for ii in range(i, i + K)``: the body indexes only through ``ii``. The nest becomes
   ``for ii in range(lo, end)``.
 
 ``end`` is the end of the last tile, ``hi`` itself for a clamped nest (``range(min(K, hi - i))``,
@@ -158,7 +158,7 @@ def untile_one(func: ast.FunctionDef, outer: ast.For, arrays: Mapping[str, Array
     inner = outer.body[0]
     inner_bounds = range_args(inner.iter)
     if not (inner_bounds and isinstance(inner.target, ast.Name) and not inner.orelse) or breaks(inner.body):
-        return None  # a break leaves one tile; in the collapsed loop it would leave them all
+        return None  # a break leaves one tile. In the collapsed loop it would leave them all
     ii = inner.target.id
     if len(inner_bounds) == 1:
         inner_bounds = [ast.Constant(0), inner_bounds[0]]
@@ -215,7 +215,7 @@ def untile_blocked_loops(
     tree: ast.Module, arrays: Mapping[str, Array] | None = None, function: str | None = None
 ) -> int:
     """Collapse every hand-tiled nest of ``tree``'s function (see the module docstring), unblocking the arrays a
-    nest reads blocked (an argument's shape from ``arrays``); returns the number collapsed."""
+    nest reads blocked (an argument's shape from ``arrays``). Returns the number collapsed."""
     func = kernel(tree, function)
     known = arrays or {}
     collapsed = 0

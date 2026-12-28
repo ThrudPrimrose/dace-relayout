@@ -1,15 +1,14 @@
 MPI Cost Models & Measurement Protocol
 ======================================
 
-This page defines the analytical MPI cost models and microbenchmark protocol implemented under
-``examples/initial_experiments/`` (``mpi_microbenchmarks.py`` and ``mpi_cost_models.py``).
+The scripts in ``examples/initial_experiments/`` measure MPI operations and fit the models below.
+``mpi_microbenchmarks.py`` measures. ``mpi_cost_models.py`` fits.
 
 Candidate Models
 ----------------
 
-For an operation on :math:`P` ranks with critical-path bytes :math:`B`, sequential communication steps :math:`H`,
-and critical-path messages :math:`M` (fitted by relative-error nonnegative least squares on held-in ``train``
-records and evaluated on held-out ``test`` records):
+Take an operation on :math:`P` ranks. It moves :math:`B` bytes in :math:`H` sequential steps with :math:`M`
+messages, all on the critical path. Each model fits the ``train`` records and predicts the ``test`` records.
 
 .. list-table::
    :header-rows: 1
@@ -23,22 +22,22 @@ records and evaluated on held-out ``test`` records):
      - Bandwidth-only baseline
    * - ``hockney-global``
      - :math:`L + G B`
-     - Shared intercept and inverse bandwidth across ops
+     - One fit for all operations
    * - ``hockney-per-op``
      - :math:`L_{\mathrm{op}} + G_{\mathrm{op}} B`
-     - Separate fit per collective (cannot generalize to unseen ops)
+     - One fit per operation. It cannot predict an unseen operation.
    * - ``postal``
      - :math:`L H + G B`
-     - Scales latency by sequential step depth :math:`H`
+     - Charges latency once per step
    * - ``logp``
      - :math:`L H + o M + G B`
-     - Separates step latency :math:`L` from per-message overhead :math:`o`
+     - Adds an overhead :math:`o` per message
 
 Algorithmic Feature Hypotheses
 ------------------------------
 
-With tree depth :math:`h = \lceil \log_2 P \rceil` and per-rank payload :math:`n` (for ``Alltoall``, total bytes
-sent by one rank so :math:`n / P` per peer):
+Let :math:`h = \lceil \log_2 P \rceil` be the tree depth and :math:`n` the payload of one rank. For
+``Alltoall``, :math:`n` counts all bytes one rank sends, so each peer gets :math:`n / P`.
 
 .. list-table::
    :header-rows: 1
@@ -69,21 +68,15 @@ sent by one rank so :math:`n / P` per peer):
      - :math:`P - 1`
      - :math:`2 (P - 1)`
 
-These features represent algorithmic hypotheses (binomial tree, recursive doubling, ring/pipelined allgather).
-They omit eager/rendezvous protocol transitions, reduction arithmetic cost, intra- vs. inter-node topology
-differences, and overlap/congestion effects, which should be evaluated explicitly via held-out residuals
-rather than assumed away.
+These are hypotheses about the algorithms. They ignore eager and rendezvous protocols, reduction arithmetic,
+node topology and congestion. Check the residuals of the ``test`` records for them.
 
-Measurement & Evaluation Protocol
----------------------------------
+Measurement and Evaluation
+--------------------------
 
-* ``mpi_microbenchmarks.py`` validates payloads after warmup, interleaves ``train`` and ``test`` sizes in one
-  seeded order to avoid drift, batches short calls to a target sample duration, records per-rank ``MPI.Wtime``
-  makespan and raw repetitions, and flags contended samples.
-* ``mpi_cost_models.py`` fits strictly on ``train`` records, supports holding out whole rank counts
-  (``--test-ranks``) or operations (``--test-operations``), and reports per-group MAPE, log-ratio RMSE, worst
-  error ratio, and rank correlations.
-* For end-to-end serialized layout evaluation, combine local pack/unpack/compute terms
-  (:mod:`relayout.search.cost`) with communication time:
-  :math:`T_{\mathrm{total}} = T_{\mathrm{pack}} + T_{\mathrm{MPI}} + T_{\mathrm{unpack}} + T_{\mathrm{compute}}`,
-  avoiding double-counting latency between equivalent-byte and postal formulations.
+* ``mpi_microbenchmarks.py`` checks the payloads after warmup. It mixes ``train`` and ``test`` sizes in one
+  seeded order, batches short calls and flags contended samples.
+* ``mpi_cost_models.py`` fits the ``train`` records only. ``--test-ranks`` and ``--test-operations`` hold out
+  whole groups. It reports error and rank correlation per group.
+* Layout evaluation adds the local terms (:mod:`relayout.search.cost`) to the communication time:
+  :math:`T = T_{\mathrm{pack}} + T_{\mathrm{MPI}} + T_{\mathrm{unpack}} + T_{\mathrm{compute}}`.

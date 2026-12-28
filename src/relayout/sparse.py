@@ -106,7 +106,7 @@ def counts_to_indptr(counts: Index) -> Index:
 
 
 def plan(csr: Csr, fmt: SparseFormat) -> SparsePlan:
-    """``csr`` in the format ``fmt``; a bsr block that does not tile the matrix is refused."""
+    """``csr`` in the format ``fmt``. A bsr block that does not tile the matrix is refused."""
     rows, cols = csr.shape
     entry = np.arange(csr.nnz, dtype=np.int64)
     row, col = csr.rows(), csr.indices
@@ -167,7 +167,7 @@ def coordinates(
 ) -> tuple[Index, Index, Index]:
     """``(row, col, slot)`` of every value slot ``fmt``'s ``buffers`` hold for a ``shape`` matrix whose value
     buffer has ``cells`` slots: a slot outside the matrix (ell's -1, dia's overhang) is left out. A dia buffer may be
-    narrower or wider than the matrix, as scipy's; any other size the index buffers do not imply is refused."""
+    narrower or wider than the matrix, as scipy's. Any other size the index buffers do not imply is refused."""
     rows, cols = shape
 
     def check(slots: int) -> None:

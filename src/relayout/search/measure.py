@@ -67,7 +67,7 @@ type Timer = Callable[[dace.SDFG, Run, int, int], Timing]
 
 @dataclass(slots=True)
 class SweepResult:
-    """One candidate: whether it computed the reference, its time, or why it failed; ``order`` is its
+    """One candidate: whether it computed the reference, its time, or why it failed. ``order`` is its
     place in the enumeration, which breaks ties."""
 
     name: str
@@ -135,7 +135,7 @@ def compute_timer(sdfg: dace.SDFG, run: Run, reps: int, warmup: int) -> Timing:
 
 @contextlib.contextmanager
 def one_stream() -> Iterator[None]:
-    """dace emits one GPU stream, so events around a call see all its kernels; compile inside."""
+    """dace emits one GPU stream, so events around a call see all its kernels. Compile inside."""
     with dace.config.set_temporary("compiler", "cuda", "max_concurrent_streams", value=-1):
         yield
 

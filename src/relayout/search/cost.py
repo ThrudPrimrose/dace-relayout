@@ -56,7 +56,7 @@ class LogGP:
     sector_bytes: int  # what one transfer moves (the line on x86, a 32 B sector on a GPU)
     bw_saturated: float  # bytes/s of all cores
     bw_core: float  # bytes/s of one core
-    c_core: float | None = None  # measured outstanding-miss knee of one core; L / g when unmeasured
+    c_core: float | None = None  # measured outstanding-miss knee of one core. L / g when unmeasured
 
     @property
     def core_mlp(self) -> float:
@@ -83,8 +83,8 @@ def relayout_time(desc: data.Array, p: LogGP) -> sympy.Expr:
 class Fit:
     """``T(n) = alpha + beta * n`` over a message-size sweep, with its relative RMS residual."""
 
-    alpha: float  # s; identifies with L
-    beta: float  # s/byte; identifies with 1 / bw_core
+    alpha: float  # s. Identifies with L
+    beta: float  # s/byte. Identifies with 1 / bw_core
     residual: float
 
 
@@ -115,7 +115,7 @@ def relative_gap(a: float, b: float) -> float:
 
 def validate(p: LogGP, fit: Fit, peak_bytes_per_s: float, knee: float, tolerance: float = 0.2) -> list[str]:
     """Why the calibrated ``p`` disagrees with the independent measurements (bytes/s, misses in flight) by more
-    than the relative ``tolerance``; empty when it does not."""
+    than the relative ``tolerance``. Empty when it does not."""
     if min(p.L, p.G, p.g) <= 0:
         return ["L, G and g must be positive"]
     reasons = []

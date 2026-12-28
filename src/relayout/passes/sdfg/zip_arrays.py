@@ -54,7 +54,7 @@ def zip_arrays(
     keep: Collection[str] = (),
 ) -> str:
     """Fuse ``sdfg``'s arrays ``fields`` (one shape, one element type) into the new transient ``into``,
-    stacked along a new dimension at ``dim`` (None: last; ``into[..., k]`` is ``fields[k]``), the inverse of
+    stacked along a new dimension at ``dim`` (None: last, so ``into[..., k]`` is ``fields[k]``), the inverse of
     :func:`unzip_array`. Arguments keep their descriptors and are converted in and out (:func:`move_array`).
     Different element types make a struct array instead, ``outer_rank`` a block record (see the module). The
     nested SDFGs and library nodes in ``keep`` keep the field's own array

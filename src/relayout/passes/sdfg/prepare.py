@@ -24,8 +24,8 @@ __all__ = ["prepare"]
 def prepare(sdfg: dace.SDFG, target: str = "cpu") -> dace.SDFG:
     """``sdfg`` in the form the rewrite reads best, in place: tiled loops and blocked arrays untiled,
     canonicalized (loops become maps), nested SDFGs receiving whole arrays, no views but those a
-    library node reads, implicit copies explicit; a non-packed array is refused. A top-level argument's
-    strides are the caller's, so a non-packed one is refused before anything changes; every other array is
+    library node reads, implicit copies explicit. A non-packed array is refused. A top-level argument's
+    strides are the caller's, so a non-packed one is refused before anything changes. Every other array is
     checked after the passes, which may re-lay it out."""
     arguments = [(name, desc) for name, desc in sdfg.arrays.items() if not desc.transient]
     refuse_unpacked(arguments)

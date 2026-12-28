@@ -1,15 +1,15 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The loops of a Python function after a layout: re-tiled to the blocks their arrays are cut into, untiled where
-a layout merged the blocks back, and reordered so the innermost loop walks the unit-stride axis; the counterpart
+a layout merged the blocks back, and reordered so the innermost loop walks the unit-stride axis. The counterpart
 of :mod:`relayout.passes.sdfg.canonicalize_schedule`.
 
 A layout rewrites accesses, not loops: a loop over ``j`` reading an array blocked by 4 reads
 ``A[j // 4, j % 4]``. :func:`canonicalize_schedule` tiles such a loop by 4 (``for j_o``, then ``for j`` in
-``range(min(4, N - 4*j_o))``, ``j`` read as ``4*j_o + j``) so the access is ``A[j_o, j]``; a tiled nest whose
-accesses read only ``4*j_o + j`` (an unblocked array) merges back into one loop; then every perfect loop nest is
+``range(min(4, N - 4*j_o))``, ``j`` read as ``4*j_o + j``) so the access is ``A[j_o, j]``. A tiled nest whose
+accesses read only ``4*j_o + j`` (an unblocked array) merges back into one loop. Then every perfect loop nest is
 ordered by stride, innermost the loop that indexes the last axis. Strip-mining keeps the order of the
-iterations; a reordering needs a nest whose iterations are independent (:func:`independent`), and keeps each
+iterations. A reordering needs a nest whose iterations are independent (:func:`independent`), and keeps each
 loop inside the loops its bounds read.
 """
 
@@ -170,7 +170,7 @@ def untile(func: ast.FunctionDef) -> int:
         assert isinstance(outer.target, ast.Name) and isinstance(inner.target, ast.Name)
         o, p = outer.target.id, inner.target.id
         if width is None or o in names_in(inner_bounds[1]) or breaks(inner.body) or leaks(func, outer, {o, p}):
-            continue  # a break leaves one tile (in the merged loop, all); a variable read after keeps another value
+            continue  # a break leaves one tile (in the merged loop, all). A variable read after keeps another value
 
         flat = "__relayout_flat"
         flatten = Flatten({o: width, p: 1}, flat)
@@ -215,9 +215,9 @@ def owns_iteration(dims: Sequence[ast.expr], params: Sequence[str]) -> bool:
 
 def independent(func: ast.FunctionDef, nest: Sequence[ast.For], body: Sequence[ast.stmt]) -> bool:
     """Whether the iterations of ``nest`` are independent, so any order of its loops computes the same: the body
-    is assignments only; every array it writes is accessed in it at one index, which names every loop variable
-    alone (each iteration owns its cells); a scalar it assigns is assigned before it is read and used nowhere
-    else; it calls only pure functions."""
+    is assignments only. Every array it writes is accessed in it at one index, which names every loop variable
+    alone (each iteration owns its cells). A scalar it assigns is assigned before it is read and used nowhere
+    else. It calls only pure functions."""
     params = [loop.target.id for loop in nest if isinstance(loop.target, ast.Name)]
     if not all(isinstance(s, (ast.Assign, ast.AugAssign)) for s in body):
         return False
@@ -262,7 +262,7 @@ def independent(func: ast.FunctionDef, nest: Sequence[ast.For], body: Sequence[a
 
 def stride_order(nest: Sequence[ast.For], body: Sequence[ast.stmt]) -> list[int]:
     """The loops of ``nest``, outermost first, ordered by stride: innermost the loop that indexes the last axis of
-    an array alone with a unit coefficient; ties by the offsets it is read with, then its position. A loop stays
+    an array alone with a unit coefficient. Ties by the offsets it is read with, then its position. A loop stays
     inside every loop its bounds read."""
     params = [loop.target.id for loop in nest if isinstance(loop.target, ast.Name)]
     score: dict[str, float] = {p: math.inf for p in params}
@@ -310,7 +310,7 @@ def perfect_nests(func: ast.FunctionDef) -> list[list[ast.For]]:
 
 
 def permute_by_stride(func: ast.FunctionDef) -> int:
-    """Reorder every perfect nest whose iterations are independent by :func:`stride_order`; returns the number
+    """Reorder every perfect nest whose iterations are independent by :func:`stride_order`. Returns the number
     reordered."""
     permuted = 0
     for nest in perfect_nests(func):
@@ -329,7 +329,7 @@ def permute_by_stride(func: ast.FunctionDef) -> int:
 
 def canonicalize_schedule(tree: ast.Module, function: str | None = None) -> int:
     """Tile every loop of ``tree``'s function to the blocks its accesses read, then order every perfect loop nest
-    by stride; returns the number of loops tiled."""
+    by stride. Returns the number of loops tiled."""
     func = kernel(tree, function)
     while untile(func):
         pass

@@ -19,9 +19,7 @@ but here the atom axis ``NA`` is read through the data-dependent neighbour index
 
 ``G`` is an input, and the Permute is transparent (every read of ``G`` follows it, including
 the indirect gather), so both candidates reproduce the oracle; the sweep only picks the
-physical order. This is the single-process form of the distributed OMEN transpose in
-``tests/library/mpi/mpi_omen_transpose_test.py`` -- the same batch-axis reorientation, here local and
-with the neighbour gather k10 abstracts away.
+physical order. This is the single-process form of the OMEN transpose, with the neighbour gather that k10 leaves out.
 
 Source: A. N. Ziogas et al., "A Data-Centric Approach to Extreme-Scale Ab initio Dissipative Quantum
 Transport Simulations," SC'19 (Gordon Bell finalist; arXiv:1912.10024); npbench ``scattering_self_energies``

@@ -13,10 +13,7 @@ project = "DaCe Relayout"
 copyright = "2026, Scalable Parallel Computing Laboratory, ETH Zurich"
 author = "Scalable Parallel Computing Laboratory, ETH Zurich and the relayout authors"
 
-try:
-    release = importlib.metadata.version("dace-relayout")
-except importlib.metadata.PackageNotFoundError:
-    release = "0.5.0"
+release = importlib.metadata.version("dace-relayout")
 
 extensions = [
     "sphinx.ext.autodoc",

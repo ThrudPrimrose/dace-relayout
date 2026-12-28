@@ -140,7 +140,7 @@ class Field:
 def in_order(subset: subsets.Subset | None, layout: IndexMap) -> bool:
     """Whether the laid-out cells of the logical box ``subset`` are one contiguous run in the box's own
     (row-major) order, so a transfer can use them as they are: a permuted or padded layout whose
-    varying axes keep their order and are whole after the first; a cut never (unless a point)."""
+    varying axes keep their order and are whole after the first. A cut never (unless a point)."""
     ranges = list(as_range(subset).ranges)
     view = layout.view()
     if view is None:
@@ -170,7 +170,7 @@ def in_order(subset: subsets.Subset | None, layout: IndexMap) -> bool:
 def trailing_axes(subset: subsets.Subset | None, layout: IndexMap) -> list[int] | None:
     """The physical axes the logical box ``subset`` spans, when its cells are one contiguous run of the
     laid-out buffer (dead or renumbered cells included): every ranged dimension whole, and the axes it
-    feeds the trailing ones, fed by ranged dimensions only. None when the run is not contiguous; [] for a point."""
+    feeds the trailing ones, fed by ranged dimensions only. None when the run is not contiguous. [] for a point."""
     ranges = list(as_range(subset).ranges)
     ranged = {d for d, (begin, end, _) in enumerate(ranges) if not symbolic.equal_valued(begin, end)}
     whole = all(

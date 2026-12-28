@@ -4,15 +4,15 @@
 :class:`~relayout.passes.py.placement.Placement`, the counterpart of :mod:`relayout.passes.sdfg.rewrite_accesses`:
 
 - an element access ``A[i, j]`` (one scalar index per dimension) reads and writes the target's cell
-  (:meth:`~relayout.passes.py.placement.Placement.access`), for every placement; a negative index counts from
+  (:meth:`~relayout.passes.py.placement.Placement.access`), for every placement. A negative index counts from
   the end, as in numpy: a negative constant is offset by the extent, and where the layout pads or cuts the
   dimension, a negative index of the ``range`` loops around it is taken modulo the extent, and an index the pass
-  knows nothing of reads ``np.arange(extent)``, which turns a boolean mask into its positions too;
+  knows nothing of reads ``np.arange(extent)``, which turns a boolean mask into its positions too.
 - any other use of ``A`` (a slice, a whole-array operation, a call) uses the logical view of the target
-  (:meth:`~relayout.passes.py.placement.Placement.view`), which numpy reads and writes through; a layout that
+  (:meth:`~relayout.passes.py.placement.Placement.view`), which numpy reads and writes through. A layout that
   cuts or renumbers a dimension has no such view, and the use is refused by its line. Uses that see more than the
-  cells are rewritten first (:mod:`relayout.passes.py.logical_order`);
-- ``A.shape`` is the logical shape and ``A.dtype`` the element type;
+  cells are rewritten first (:mod:`relayout.passes.py.logical_order`).
+- ``A.shape`` is the logical shape and ``A.dtype`` the element type.
 - an mpi4py buffer of ``A`` is recorded for :func:`~relayout.passes.py.pack_mpi_buffers.pack_mpi_buffers`.
 
 :func:`move_array` adds what an argument needs, as it keeps its array for the caller: the target converted in
@@ -185,7 +185,7 @@ class Rewriter(OuterScope):
         return parse(view)
 
     def index_text(self, element: ast.expr, dim: int, wrap: bool = False) -> str:
-        """An index into dimension ``dim`` as source; a negative constant counts from the end, as in numpy. With
+        """An index into dimension ``dim`` as source. A negative constant counts from the end, as in numpy. With
         ``wrap`` (no bound of a slice), so does any index the layout of the dimension would misread negative and the
         pass cannot prove non-negative."""
         value = self.visit(element)
@@ -248,7 +248,7 @@ class Rewriter(OuterScope):
     ) -> ast.expr:
         """``arg`` of an mpi4py call: recorded when it is a buffer of ``name`` (the array, or a box of points and
         plain slices of it, bare or first in a ``[array, count, datatype]`` list), and left for
-        :func:`pack_mpi_buffers`; else rewritten like any expression."""
+        :func:`pack_mpi_buffers`. Else rewritten like any expression."""
         listed = arg if isinstance(arg, (ast.List, ast.Tuple)) and arg.elts else None
         array = arg if listed is None else listed.elts[0]
         if not (send or receive) or Uses.root(array) != self.name or isinstance(array, ast.Attribute):
@@ -316,7 +316,7 @@ def rewrite_accesses(
     pending: list[MpiBuffer] | None = None,
 ) -> list[ast.stmt]:
     """Every access to ``name`` in ``func`` moved to ``target`` through ``placement``. With ``pending``, an MPI
-    buffer is recorded there for :func:`pack_mpi_buffers`; without it, it is packed at once. Returns the statements
+    buffer is recorded there for :func:`pack_mpi_buffers`. Without it, it is packed at once. Returns the statements
     the accesses need run where the array starts."""
     view, layout = placement.view(target), placement.layout()
     axes = None if layout is None else layout.view()
@@ -367,8 +367,8 @@ def move_array(
 ) -> None:
     """Move ``name``'s accesses to ``target`` through ``placement``. An argument keeps its array for the caller:
     ``allocate`` (the target's allocation, if the target is new) and the conversion in run at the entry, the
-    conversion out at the exit. A local's one definition becomes ``allocate`` and its conversion into the target;
-    a ``np.zeros`` or ``np.empty`` definition needs no conversion (the target is allocated with zeros)."""
+    conversion out at the exit. A local's one definition becomes ``allocate`` and its conversion into the target.
+    A ``np.zeros`` or ``np.empty`` definition needs no conversion (the target is allocated with zeros)."""
     if name in arguments(func):
         read, written = is_read(func, name), is_written(func, name, len(shape))
         keeps_cells = written and not fully_written(func, name, shape)
@@ -385,7 +385,7 @@ def move_array(
     assert isinstance(stmt, ast.Assign)
     refuse_view(stmt, name)
     placeholder = ast.Pass()
-    body[index] = placeholder  # the definition is rebuilt below; the rewrite must not see it
+    body[index] = placeholder  # the definition is rebuilt below. The rewrite must not see it
     positions = rewrite_accesses(func, name, target, placement, shape, pending)
     alloc = allocation(stmt.value)
     if alloc is not None and alloc.kind in ("zeros", "empty"):

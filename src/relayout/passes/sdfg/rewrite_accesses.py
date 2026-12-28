@@ -112,13 +112,13 @@ def rewrite_accesses(
     keep: Collection[str] = (),
 ) -> None:
     """Every access to ``name`` in ``sdfg`` moved to ``target`` (already described in ``sdfg``) through
-    ``placement``; with ``states``, only the accesses in those states (interstate edges untouched). A
+    ``placement``. With ``states``, only the accesses in those states (interstate edges untouched). A
     nested SDFG ``name`` flows into receives the whole target: its array keeps its name, takes the target's
     descriptor and is rewritten the same way. ``rank`` is ``name``'s logical rank, by default its descriptor's
     (an array laid out in place already has the target's). With ``pending``, an MPI buffer whose cells are no contiguous run
-    in logical order is rewritten like any access and recorded there for :func:`pack_mpi_buffers`; without
+    in logical order is rewritten like any access and recorded there for :func:`pack_mpi_buffers`. Without
     it, it is packed at once. A nested SDFG or library node in ``keep`` that ``name`` flows into is not rewritten
-    (the caller :func:`isolate`d it); inside a nested SDFG, ``keep`` nodes are isolated and bridged the same way."""
+    (the caller :func:`isolate`d it). Inside a nested SDFG, ``keep`` nodes are isolated and bridged the same way."""
     target_desc = array_desc(sdfg, target)
     rank = len(sdfg.arrays[name].shape) if rank is None else rank
     for inner_sdfg, inner in list(nested_uses(sdfg, name, states)):
@@ -147,7 +147,7 @@ def rewrite_accesses(
 
 
 def inside(inner_sdfg: dace.SDFG, values: Sequence[SymbolicLike]) -> list[sympy.Expr]:
-    """``values`` of the SDFG around the nested ``inner_sdfg`` in the symbols of ``inner_sdfg``; a symbol its mapping
+    """``values`` of the SDFG around the nested ``inner_sdfg`` in the symbols of ``inner_sdfg``. A symbol its mapping
     does not pass yet is added to it."""
     node, outer = inner_sdfg.parent_nsdfg_node, inner_sdfg.parent_sdfg
     expressions = [as_expr(value) for value in values]
@@ -226,7 +226,7 @@ def check_tasklet_range(
     placement: Placement,
 ) -> None:
     """Refuse a tasklet that indexes the range ``edge`` gives it when the placement in ``target`` changes what its
-    indices name. Python code indexes the dimensions the range spans in order, and DaCe strides them; C++ code strides
+    indices name. Python code indexes the dimensions the range spans in order, and DaCe strides them. C++ code strides
     them itself, so they also need their strides in ``old`` (None: unknown) or one contiguous run before and after."""
     tasklet = next((n for n in (edge.src, edge.dst) if isinstance(n, nodes.Tasklet)), None)
     ranges = as_range(edge.data.subset).ranges
@@ -341,19 +341,19 @@ def expand_direct_copies(state: SDFGState, name: str, other_ok: Callable[[str], 
         state.add_node(node)
         into, out = CopyLibraryNode.INPUT_CONNECTOR_NAME, CopyLibraryNode.OUTPUT_CONNECTOR_NAME
         scopes = [e.dst for e in path[:-1]]
-        # propagate=False: scopes are unknown while a path is half there; the passes propagate once at the end
+        # propagate=False: scopes are unknown while a path is half there. The passes propagate once at the end
         if scopes and isinstance(scopes[0], nodes.ExitNode):  # out of a scope: the copy sits inside it
             state.add_edge(source, None, node, into, read)
             state.add_memlet_path(node, *scopes, target, src_conn=out, memlet=write, propagate=False)
         else:
             state.add_memlet_path(source, *scopes, node, dst_conn=into, memlet=read, propagate=False)
             state.add_edge(node, out, target, None, write)
-        state.remove_memlet_path(edge, remove_orphans=False)  # the new path is in place; a shared edge stays
+        state.remove_memlet_path(edge, remove_orphans=False)  # the new path is in place. A shared edge stays
         expand_copy(state, node)
 
 
 def expand_copy(state: SDFGState, node: CopyLibraryNode) -> None:
-    """A copy as a map of point copies over its box, so each side follows its own layout; the box's
+    """A copy as a map of point copies over its box, so each side follows its own layout. The box's
     varying dimensions pair up in order, and a reduction (``wcr``) on the target stays."""
     source = next(e for e in state.in_edges(node) if e.dst_conn == CopyLibraryNode.INPUT_CONNECTOR_NAME)
     target = next(e for e in state.out_edges(node) if e.src_conn == CopyLibraryNode.OUTPUT_CONNECTOR_NAME)
@@ -555,7 +555,7 @@ def move_array(
     """Move ``name``'s accesses to ``target`` (described in ``sdfg``) through ``placement``. An argument
     keeps its descriptor for the caller and is converted into the target at the start (when read, or
     written only in part: the conversion back must not overwrite the cells the program leaves) and back
-    at the end (when written); a transient is removed. Without ``convert`` an argument moved onto itself
+    at the end (when written). A transient is removed. Without ``convert`` an argument moved onto itself
     (``target == name``) is passed laid out by the caller and gets no conversion. The nested SDFGs and
     library nodes in ``keep`` keep ``name``'s ``original`` descriptor (default: the one ``name`` has now, so
     pass it when ``name`` was already replaced by the target), converted around them (:func:`bridge`).

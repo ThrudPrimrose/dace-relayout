@@ -3,7 +3,7 @@
 """``zip``: arrays of one shape fused into one new local, stacked along a new dimension (one element type) or
 as a structured array with one member per array (different element types), the counterpart of
 :mod:`relayout.passes.sdfg.zip_arrays`. Arguments keep their arrays for the caller and are converted in and out
-(:func:`~relayout.passes.py.rewrite_accesses.move_array`); a local is moved in at its definition.
+(:func:`~relayout.passes.py.rewrite_accesses.move_array`). A local is moved in at its definition.
 """
 
 import ast
@@ -35,8 +35,8 @@ def zip_arrays(
     function: str | None = None,
 ) -> str:
     """Fuse arrays ``fields`` of ``tree``'s function (shapes and element types in ``arrays``) into the new local
-    ``into``: of one element type, stacked along a new dimension at ``dim`` (None: last; ``into[..., k]`` is
-    ``fields[k]``), the inverse of :func:`~relayout.passes.py.unzip_array.unzip_array`; of different ones, a
+    ``into``: of one element type, stacked along a new dimension at ``dim`` (None: last, so ``into[..., k]`` is
+    ``fields[k]``), the inverse of :func:`~relayout.passes.py.unzip_array.unzip_array`. Of different ones, a
     structured array with one member per field, named after it (:func:`zipped_array`). Returns ``into``."""
     func = kernel(tree, function)
     if len(set(fields)) != len(fields):

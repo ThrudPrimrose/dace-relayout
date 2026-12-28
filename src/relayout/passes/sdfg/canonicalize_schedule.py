@@ -5,8 +5,8 @@ layout merged the blocks back, and reordered so the innermost parameter walks th
 
 A layout rewrites accesses, not loops: a map over ``j`` reading an array blocked by 4 reads
 ``A[j // 4, j % 4]``. :func:`canonicalize_schedule` tiles such a map by 4 (``j = 4*j_o + j``, the inner
-``j`` in ``[0, 4)``) so the access is ``A[j_o, j]``; a tiled map whose accesses read only
-``4*j_o + j`` (an unblocked array) merges its two parameters back into one; then dace's
+``j`` in ``[0, 4)``) so the access is ``A[j_o, j]``. A tiled map whose accesses read only
+``4*j_o + j`` (an unblocked array) merges its two parameters back into one. Then dace's
 ``MinimizeAccessStrides`` orders every perfect map and loop nest by stride. A sequential loop (a
 ``LoopRegion`` from 0 by 1) whose body reads its variable ``v`` as ``v // 4``, ``v % 4`` or plainly is
 strip-mined the same way, into a loop over ``v_o`` around a loop over ``v`` in ``[0, 4)``: dace's ``LoopTiling``
@@ -303,7 +303,7 @@ def unit_stride_params(state: SDFGState, entry: nodes.MapEntry, laid_out: set[st
 
 def shuffle_unit_stride(state: SDFGState, entry: nodes.MapEntry, laid_out: set[str]) -> bool:
     """Make the parameter that walks a laid-out array's unit-stride axis the innermost one of ``entry``, when
-    exactly one parameter of the map does; returns whether the map was reordered."""
+    exactly one parameter of the map does. Returns whether the map was reordered."""
     found = unit_stride_params(state, entry, laid_out)
     if len(found) != 1:
         return False
@@ -343,7 +343,7 @@ def enclosing_loop_variables(block: ControlFlowBlock) -> OrderedSet[str]:
 
 def loop_width(loop: LoopRegion) -> int | None:
     """The block width :func:`tile_loop` can tile ``loop`` by: it runs from 0 by 1 and its body reads its variable
-    as ``v // b`` or ``v % b`` with one constant ``b``; ``None`` otherwise, when it holds a ``break``, which would
+    as ``v // b`` or ``v % b`` with one constant ``b``. ``None`` otherwise, when it holds a ``break``, which would
     leave one tile only, or when its variable is read after it, which would see the position in the last tile."""
     var = loop.loop_variable
     if not var or loop.inverted:
@@ -403,7 +403,7 @@ def tile_loop(loop: LoopRegion, width: int) -> None:
 
 def canonicalize_schedule(sdfg: dace.SDFG, laid_out: set[str] | None = None) -> int:
     """Tile every map and loop to the blocks its accesses read, put the unit-stride parameter of the ``laid_out``
-    arrays innermost in every map accessing them, then order every perfect map and loop nest by stride; returns
+    arrays innermost in every map accessing them, then order every perfect map and loop nest by stride. Returns
     the number of maps and loops tiled."""
     while untile(sdfg):
         pass

@@ -74,7 +74,7 @@ type SymbolicLike = sympy.Basic | symbolic.SymExpr | int | float | str
 
 
 def as_basic(value: SymbolicLike) -> sympy.Basic:
-    """``value`` as a sympy ``Basic`` (relationals and booleans stay); a ``SymExpr`` contributes its main expression."""
+    """``value`` as a sympy ``Basic`` (relationals and booleans stay). A ``SymExpr`` contributes its main expression."""
     inner = value.expr if isinstance(value, symbolic.SymExpr) else value
     if isinstance(inner, (int, float, str)):
         inner = symbolic.pystr_to_symbolic(inner)
@@ -84,7 +84,7 @@ def as_basic(value: SymbolicLike) -> sympy.Basic:
 
 
 def as_expr(value: SymbolicLike) -> sympy.Expr:
-    """``value`` as a sympy ``Expr``; a relational or boolean is refused."""
+    """``value`` as a sympy ``Expr``. A relational or boolean is refused."""
     inner = as_basic(value)
     if not isinstance(inner, sympy.Expr):
         raise TypeError(f"{inner!r} is not a sympy expression")
@@ -321,7 +321,7 @@ def copy_through_tasklets(state: SDFGState, name: str, needs: Callable[[dace.Mem
 
 
 def data_name(memlet: dace.Memlet) -> str:
-    """The container ``memlet`` names; an empty memlet (an ordering edge) names none and is refused."""
+    """The container ``memlet`` names. An empty memlet (an ordering edge) names none and is refused."""
     if memlet.data is None:
         raise LayoutError(f"{memlet} names no container")
     return str(memlet.data)
@@ -340,7 +340,7 @@ def keeps_prior_operand(state: SDFGState, node: nodes.LibraryNode, connectors: C
 
 
 def remove_path_edge(state: SDFGState, edge: MultiConnectorEdge[dace.Memlet]) -> None:
-    """Remove ``edge`` of a replaced memlet path, and the scope connectors it leaves unused; a code node's
+    """Remove ``edge`` of a replaced memlet path, and the scope connectors it leaves unused. A code node's
     connector stays, for the new path that now uses it."""
     state.remove_edge(edge)
     if isinstance(edge.src, nodes.EntryNode | nodes.ExitNode) and edge.src_conn is not None:
