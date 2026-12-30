@@ -1,8 +1,9 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Where each cell of an array's logical index space lives in a target buffer, as Python source: :class:`Laid`
-(a layout of its own), :class:`Field` (one index of a zipped array's dimension) or :class:`Member` (one member
-of a zipped array of structs). The Python counterpart of :mod:`relayout.passes.sdfg.placement`.
+"""Where each logical cell of an array lives in a target buffer, as Python source.
+
+:class:`Laid` is a layout of its own. :class:`Field` is one index of a zipped dimension. :class:`Member` is one
+member of an array of structs. :mod:`relayout.passes.sdfg.placement` is the SDFG counterpart.
 """
 
 from collections.abc import Sequence
@@ -15,14 +16,14 @@ __all__ = ["Field", "Laid", "Member", "Placement"]
 
 
 class Placement(Protocol):
-    """How a logical index of an array reads in the target buffer that holds it."""
+    """How a logical index of an array reads in its target buffer."""
 
     def access(self, target: str, index: Sequence[str]) -> str:
         """The element of ``target`` holding the logical index ``index``."""
         ...
 
     def view(self, target: str) -> str | None:
-        """``target`` read as the logical array without a copy, or None when numpy cannot view it so."""
+        """``target`` viewed as the logical array, or None when numpy cannot."""
         ...
 
     def dtype(self, target: str) -> str:
@@ -30,12 +31,14 @@ class Placement(Protocol):
         ...
 
     def layout(self) -> IndexMap | None:
-        """The layout the target stores the array in on its own (an MPI buffer of it may go as it is), else None."""
+        """The layout of the target when the array has it alone, else None."""
         ...
 
     def wraps(self, dim: int) -> bool:
-        """Whether a negative index into logical dimension ``dim`` reads the target's cell as numpy reads it
-        (counted from the end): the dimension is one physical axis of its logical extent."""
+        """Whether a negative index into ``dim`` reads the same cell as in numpy.
+
+        That holds when the dimension is one physical axis of its logical extent.
+        """
         ...
 
 
@@ -76,7 +79,7 @@ class Laid:
 
 @dataclass(frozen=True, slots=True)
 class Field:
-    """An array stored at ``index`` of a larger array's dimension ``dim`` (None = after the last)."""
+    """An array stored at ``index`` of dimension ``dim`` of a larger array. None means after the last."""
 
     index: int
     dim: int | None = None
@@ -102,7 +105,7 @@ class Field:
 
 @dataclass(frozen=True, slots=True)
 class Member:
-    """An array stored as member ``member`` of a structured array (one numpy field per zipped array)."""
+    """An array stored as member ``member`` of a structured array."""
 
     member: str
 

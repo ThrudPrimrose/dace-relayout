@@ -2,10 +2,12 @@
 
 # Changelog
 
-## 0.8.0 (2026-12-27)
+## 0.8.0 (2026-12-30)
 
 Every fix below is for a request that changed what a program computes, or that was ignored without a word.
 
+- `dace-relayout[dace-extended]` needs dace-extended 1.2.1 or newer. Version 1.2.0 can compute wrong values in two forms of
+  loops on the CPU.
 - SDFG layouts keep the cells a program does not write. An argument now skips the conversion at the start only if every
   cell is provably written on every path. Early returns, loops and maps that may run zero times, views, partial writes and
   MPI receives on the root rank count as partial. Before, such cells came back as uninitialized memory.
@@ -45,6 +47,8 @@ Every fix below is for a request that changed what a program computes, or that w
   `relayout_*`. The result of `apply_requests` also names arrays of `zip_complex` and cast parts. `UnblockDimensions.verbose` is gone.
 - Removed: `zip_struct`, `indirect_accesses`, `IndirectAccess`, `conflict_report`, `ConflictRow`,
   `brute_force_trajectories`, and the option `pending` of the Python `zip_arrays`.
+- `rules.contracted_axes` is gone. Use `transpose_axes`. `passes.py.cast_array.PRECISION_TYPES` is now
+  `NUMPY_PRECISIONS`, and `search.ledger.CollectiveKind` is an enum.
 
 ## 0.7.0 (2026-12-26)
 

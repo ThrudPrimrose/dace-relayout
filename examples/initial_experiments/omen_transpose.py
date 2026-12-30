@@ -9,10 +9,6 @@ each gathered atom's energy window contiguously, and ``precomm`` additionally mo
 atom/energy transpose into the pack, before the communication, so the unpack writes contiguous
 strips. The three configurations communicate the same bytes; only the local layouts differ.
 
-No kernel in OMEN or relayout is named "ample": the word does not occur in the corpus, the plans, or
-OMEN's SC19 paper (where the only occurrence is a line-wrapped "example"). This is the OMEN SSE
-example kernel, the plan's K5.
-
 Run on two ranks (two or more for ``identity`` and ``phase2``; ``precomm`` needs at least two):
 
     MPI4PY_RC_INITIALIZE=0 mpirun -n 2 python examples/initial_experiments/omen_transpose.py \

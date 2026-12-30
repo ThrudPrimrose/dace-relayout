@@ -1,22 +1,17 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""One array of an SDFG laid out by an index map: one rewrite for every layout (permute, block, split, pad,
-shuffle).
+"""Lay out one array of an SDFG by an index map.
 
-:func:`relayout_array` lays one array out by an :class:`~relayout.layout.IndexMap`. Its descriptor
-becomes the packed row-major buffer of the layout's extents, and every access follows the layout:
+The descriptor becomes the row-major buffer of the layout extents. Every access follows:
 
-- a point access (a memlet of one element, an interstate subscript) reads the physical cell;
-- a range access keeps its exact range on the axes a permutation or a pad moves, and covers a whole
-  axis that a cut or a renumbering spreads it over (re-propagated from the point accesses inside);
-- the arrays a nested SDFG receives are laid out the same way, with the nested descriptor's shape;
-- a library node reading or writing it absorbs a permutation by its rule (:mod:`relayout.rules`) or
-  refuses the layout by name.
+- A point access reads the physical cell.
+- A range stays exact on permuted and padded axes. A cut or renumbered axis is taken whole.
+- Arrays that a nested SDFG receives get the same layout.
+- A library node absorbs a permutation by its rule (:mod:`relayout.rules`) or refuses it by name.
 
-A transient is laid out in place. An argument keeps its descriptor for the caller and is converted into the
-transient ``laid_<name>`` and back (:func:`~relayout.passes.sdfg.rewrite_accesses.move_array`), unless ``convert=False``:
-then the caller passes the laid-out buffer (:mod:`relayout.convert`). A nested SDFG or library node named in ``keep``
-keeps the original layout inside (:func:`~relayout.passes.sdfg.rewrite_accesses.bridge`).
+A transient is laid out in place. An argument keeps its descriptor and converts into ``laid_<name>`` and back
+(:func:`~relayout.passes.sdfg.rewrite_accesses.move_array`). With ``convert=False`` the caller passes the laid-out
+buffer. Nodes named in ``keep`` keep the original layout inside.
 """
 
 from collections.abc import Collection
@@ -41,12 +36,12 @@ def relayout_array(
     convert: bool = True,
     keep: Collection[str] = (),
 ) -> str:
-    """Lay ``sdfg``'s array ``name`` out by ``layout`` (see the module docstring); returns the name the
-    program now works on (``name`` for a transient or, without ``convert``, an argument; ``laid_<name>``
-    for a converted argument). Its MPI buffers are packed at once (:func:`pack_mpi_buffers`), or recorded
-    in ``pending`` for the caller to pack once every array is laid out (a propagation walks the whole SDFG, so
-    with ``pending`` the caller also propagates the memlets once, after the last array). The nested SDFGs and
-    library nodes in ``keep`` keep the array's original layout (see the module docstring)."""
+    """Lay array ``name`` out by ``layout``. Returns the name the program now uses.
+
+    A converted argument becomes ``laid_<name>``. Without ``pending``, MPI buffers are packed at once. With
+    ``pending``, the caller packs them and propagates the memlets once after the last array. ``keep`` names nodes
+    that keep the original layout.
+    """
     desc = array_desc(sdfg, name)
     if layout.is_identity():
         return name

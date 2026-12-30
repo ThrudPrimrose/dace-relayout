@@ -1,22 +1,16 @@
 # Copyright 2019-2026 ETH Zurich and the DaCe authors. All rights reserved.
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""bicg -- the pair-nest GLOBAL-Permute witness (PolyBench BiCG, reduction form).
+"""PolyBench BiCG: ``q = A p`` and ``s = A^T r``.
 
-    q[i] = sum_j A[i,j] * p[j]     (row-streaming of A)      -> q = A p
-    s[j] = sum_i A[i,j] * r[i]     (column-streaming of A)    -> s = A^T r
+    q[i] = sum_j A[i,j] * p[j]     reads rows of A
+    s[j] = sum_i A[i,j] * r[i]     reads columns of A
 
-The single (non-square) array ``A[N, M]`` is read in BOTH orientations within one fused nest: ``q``
-streams it row-major (contract the M axis), ``s`` streams it column-major (contract the N axis). No
-single physical layout is best for both, so the global layout decision the sweep explores is the
-dimension order of ``A`` (row-major vs column-major) -- exactly the k04 mvt witness, but the two
-reductions here contract into two INDEPENDENT WCR outputs (``q[N]`` and ``s[M]``) rather than the
-matched-shape pair of mvt. The permutation is transparent, so every candidate reproduces the oracle -- the
-sweep only picks the fastest.
+One nest reads ``A[N, M]`` in both orientations. No single layout suits both.
+The sweep permutes ``A``.
+The reductions are not BLAS calls. A BLAS call packs its operands and hides the layout.
 
-Source: Pouchet & Yuki, PolyBench/C 4.2 (bicg, the BiConjugate Gradient stabilized kernel); Ziogas et
-al., NPBench (ICS'21). Reduction (not BLAS gemv) form so the layout is honest -- BLAS packs operands
-internally and would hide the read-orientation conflict.
+Source: Pouchet and Yuki, PolyBench/C 4.2. Ziogas et al., NPBench, ICS'21.
 """
 
 from collections.abc import Callable

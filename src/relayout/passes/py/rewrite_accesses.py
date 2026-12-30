@@ -1,24 +1,20 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Every access to an array of a Python function moved to a target buffer through a
-:class:`~relayout.passes.py.placement.Placement`, the counterpart of :mod:`relayout.passes.sdfg.rewrite_accesses`:
+"""Move every access of an array to a target buffer through a :class:`~relayout.passes.py.placement.Placement`.
 
-- an element access ``A[i, j]`` (one scalar index per dimension) reads and writes the target's cell
-  (:meth:`~relayout.passes.py.placement.Placement.access`), for every placement; a negative index counts from
-  the end, as in numpy: a negative constant is offset by the extent, and where the layout pads or cuts the
-  dimension, a negative index of the ``range`` loops around it is taken modulo the extent, and an index the pass
-  knows nothing of reads ``np.arange(extent)``, which turns a boolean mask into its positions too;
-- any other use of ``A`` (a slice, a whole-array operation, a call) uses the logical view of the target
-  (:meth:`~relayout.passes.py.placement.Placement.view`), which numpy reads and writes through; a layout that
-  cuts or renumbers a dimension has no such view, and the use is refused by its line. Uses that see more than the
-  cells are rewritten first (:mod:`relayout.passes.py.logical_order`);
-- ``A.shape`` is the logical shape and ``A.dtype`` the element type;
-- an mpi4py buffer of ``A`` is recorded for :func:`~relayout.passes.py.pack_mpi_buffers.pack_mpi_buffers`.
+:mod:`relayout.passes.sdfg.rewrite_accesses` is the SDFG counterpart.
 
-:func:`move_array` adds what an argument needs, as it keeps its array for the caller: the target converted in
-at the entry (when the function reads the array, or writes it without provably writing every cell) and
-out at the exit (when it may write it), by loops over the logical index space. A local's definition becomes
-its conversion into the target. The symbols of the logical shape must be in scope in the function.
+- ``A[i, j]`` reads and writes the target cell. A negative index counts from the end, as in numpy. Where the layout
+  pads or cuts, a ``range`` index is taken modulo the extent. An unknown index reads ``np.arange(extent)``, which also
+  turns a boolean mask into positions.
+- Any other use of ``A`` takes the logical view of the target. A layout that cuts or renumbers has no view, so the
+  use is refused. :mod:`relayout.passes.py.logical_order` first rewrites uses that see more than the cells.
+- ``A.shape`` is the logical shape and ``A.dtype`` the element type.
+- An mpi4py buffer of ``A`` is recorded for :func:`~relayout.passes.py.pack_mpi_buffers.pack_mpi_buffers`.
+
+:func:`move_array` adds the conversions. An argument converts in at entry when the function reads it or may not
+write every cell. It converts out at exit when the function may write it. The symbols of the shape must be in
+scope.
 """
 
 import ast
@@ -60,8 +56,7 @@ __all__ = ["Rewriter", "conversion", "move_array", "rewrite_accesses", "transfer
 
 
 class Rewriter(OuterScope):
-    """The accesses of ``name`` moved to ``target`` through ``placement``, one statement at a time (an MPI
-    buffer records the statement its call is in)."""
+    """Move the accesses of ``name`` to ``target``, one statement at a time."""
 
     def __init__(
         self,
@@ -105,7 +100,7 @@ class Rewriter(OuterScope):
                 self.lower[name] = outer
 
     def shadowed(self, node: ast.For, name: str | None) -> ast.AST:
-        """``node`` visited with its variable's bound unknown (it rebinds a name whose bound an outer loop gave)."""
+        """Visit ``node`` with the bound of its variable unknown, because it rebinds an outer loop name."""
         names = {name} if name is not None else {n.id for n in ast.walk(node.target) if isinstance(n, ast.Name)}
         saved = {n: self.lower.pop(n) for n in names if n in self.lower}
         try:
@@ -114,8 +109,7 @@ class Rewriter(OuterScope):
             self.lower.update(saved)
 
     def loop_lower(self, node: ast.For) -> int | None:
-        """A lower bound of ``node``'s variable: the start of a ``range`` that counts up by a constant, one past the
-        constant end of one that counts down."""
+        """A lower bound of the variable of ``node``."""
         bounds = range_args(node.iter)
         if bounds is None:
             return None
@@ -185,9 +179,11 @@ class Rewriter(OuterScope):
         return parse(view)
 
     def index_text(self, element: ast.expr, dim: int, wrap: bool = False) -> str:
-        """An index into dimension ``dim`` as source; a negative constant counts from the end, as in numpy. With
-        ``wrap`` (no bound of a slice), so does any index the layout of the dimension would misread negative and the
-        pass cannot prove non-negative."""
+        """An index into dimension ``dim`` as source.
+
+        A negative constant counts from the end. With ``wrap``, any index that the pass cannot prove non-negative
+        wraps too.
+        """
         value = self.visit(element)
         if (
             isinstance(value, ast.UnaryOp)
@@ -246,9 +242,11 @@ class Rewriter(OuterScope):
     def buffer(
         self, call: ast.Call, slot: int | str, arg: ast.expr, send: bool, receive: bool, method: str
     ) -> ast.expr:
-        """``arg`` of an mpi4py call: recorded when it is a buffer of ``name`` (the array, or a box of points and
-        plain slices of it, bare or first in a ``[array, count, datatype]`` list), and left for
-        :func:`pack_mpi_buffers`; else rewritten like any expression."""
+        """Record ``arg`` of an mpi4py call when it is a buffer of ``name``.
+
+        That is the array, or a box of points and plain slices, bare or first in an ``[array, count, datatype]``
+        list. Otherwise rewrite it like any expression.
+        """
         listed = arg if isinstance(arg, (ast.List, ast.Tuple)) and arg.elts else None
         array = arg if listed is None else listed.elts[0]
         if not (send or receive) or Uses.root(array) != self.name or isinstance(array, ast.Attribute):
@@ -316,7 +314,7 @@ def rewrite_accesses(
     pending: list[MpiBuffer] | None = None,
 ) -> list[ast.stmt]:
     """Every access to ``name`` in ``func`` moved to ``target`` through ``placement``. With ``pending``, an MPI
-    buffer is recorded there for :func:`pack_mpi_buffers`; without it, it is packed at once. Returns the statements
+    buffer is recorded there for :func:`pack_mpi_buffers`. Without it, it is packed at once. Returns the statements
     the accesses need run where the array starts."""
     view, layout = placement.view(target), placement.layout()
     axes = None if layout is None else layout.view()
@@ -337,15 +335,14 @@ def rewrite_accesses(
 def transfer(
     source: str, source_at: Placement, target: str, target_at: Placement, shape: Sequence[str]
 ) -> list[ast.stmt]:
-    """Loops over the logical index space of ``shape`` copying every cell of ``source`` (placed by
-    ``source_at``) to the same logical cell of ``target`` (placed by ``target_at``)."""
+    """Loops that copy every logical cell of ``shape`` from ``source`` to ``target``."""
     params = [f"__r{d}" for d in range(len(shape))]
     body = statement(f"{target_at.access(target, params)} = {source_at.access(source, params)}")
     return element_loops(shape, params, [body])
 
 
 def conversion(logical: str, laid: str, shape: Sequence[str], placement: Placement, inward: bool) -> list[ast.stmt]:
-    """Loops moving ``logical`` (a row-major array of ``shape``) into ``laid`` (placed by ``placement``), or back."""
+    """Loops that move the row-major ``logical`` array into ``laid``, or back."""
     logical_at = Laid(IndexMap.identity(shape))
     if inward:
         return transfer(logical, logical_at, laid, placement, shape)
@@ -365,10 +362,11 @@ def move_array(
     allocate: Allocate | None = None,
     pending: list[MpiBuffer] | None = None,
 ) -> None:
-    """Move ``name``'s accesses to ``target`` through ``placement``. An argument keeps its array for the caller:
-    ``allocate`` (the target's allocation, if the target is new) and the conversion in run at the entry, the
-    conversion out at the exit. A local's one definition becomes ``allocate`` and its conversion into the target;
-    a ``np.zeros`` or ``np.empty`` definition needs no conversion (the target is allocated with zeros)."""
+    """Move the accesses of ``name`` to ``target``.
+
+    For an argument, ``allocate`` and the conversion in run at entry, and the conversion out at exit. For a local,
+    its definition becomes ``allocate`` plus the conversion. ``np.zeros`` and ``np.empty`` need no conversion.
+    """
     if name in arguments(func):
         read, written = is_read(func, name), is_written(func, name, len(shape))
         keeps_cells = written and not fully_written(func, name, shape)
@@ -385,7 +383,7 @@ def move_array(
     assert isinstance(stmt, ast.Assign)
     refuse_view(stmt, name)
     placeholder = ast.Pass()
-    body[index] = placeholder  # the definition is rebuilt below; the rewrite must not see it
+    body[index] = placeholder  # the definition is rebuilt below. The rewrite must not see it
     positions = rewrite_accesses(func, name, target, placement, shape, pending)
     alloc = allocation(stmt.value)
     if alloc is not None and alloc.kind in ("zeros", "empty"):

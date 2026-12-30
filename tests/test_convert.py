@@ -8,7 +8,6 @@ import ctypes
 import itertools
 import os
 import pathlib
-import tempfile
 from collections.abc import Sequence
 from typing import Any
 
@@ -316,32 +315,6 @@ def test_the_device_kernels_match_the_host(tmp_path: pathlib.Path) -> None:
         out = cp.zeros(ints.size, dtype=target)
         module.get_function(f"relayout_in_int_{target}")((1,), (32,), (cp.asarray(ints), out, np.int64(ints.size)))
         np.testing.assert_array_equal(cp.asnumpy(out), ints.astype(target), err_msg=target)
-
-
-if __name__ == "__main__":
-    test_a_group_zips_and_unzips_stacked_struct_and_complex(pathlib.Path(tempfile.mkdtemp()))
-    test_a_group_keeps_an_unchecked_renumbering_inside_its_buffers(pathlib.Path(tempfile.mkdtemp()))
-    test_a_group_of_0d_parts_builds_and_zips(pathlib.Path(tempfile.mkdtemp()))
-    for source in ("float64", "float32"):
-        with tempfile.TemporaryDirectory() as tmp:
-            test_every_narrow_format_rounds_like_numpy(source, pathlib.Path(tmp))
-    test_the_numpy_form_folds_a_root_over_the_grid()
-    with tempfile.TemporaryDirectory() as tmp:
-        test_a_cast_to_bool_is_not_zero_and_from_int_rounds_once_like_ml_dtypes(pathlib.Path(tmp))
-    with tempfile.TemporaryDirectory() as tmp:
-        test_a_layout_and_a_cast_are_one_pass_both_ways(pathlib.Path(tmp))
-    with tempfile.TemporaryDirectory() as tmp:
-        test_a_shuffle_keeps_python_floor_semantics_and_its_buffer(pathlib.Path(tmp))
-    for name in LAYOUT_CASES:
-        with tempfile.TemporaryDirectory() as tmp:
-            test_every_layout_case_packs_and_unpacks_in_c(name, pathlib.Path(tmp))
-    with tempfile.TemporaryDirectory() as tmp:
-        test_complex_arrays_cast_their_parts(pathlib.Path(tmp))
-    with tempfile.TemporaryDirectory() as tmp:
-        try:
-            test_the_device_kernels_match_the_host(pathlib.Path(tmp))
-        except pytest.skip.Exception as skipped:
-            print(f"skipped: {skipped}")
 
 
 @pytest.mark.parametrize("target", ["host", "device"])

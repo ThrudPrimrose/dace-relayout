@@ -186,7 +186,6 @@ def test_icon_cell_exchange_document() -> None:
             "kind": "measured",
             "pattern": "ICON-inspired",
             "scope": "synthetic",
-            "source_revision": "abc",
             "ranks": 2,
             "cells": 960,
             "levels": 90,

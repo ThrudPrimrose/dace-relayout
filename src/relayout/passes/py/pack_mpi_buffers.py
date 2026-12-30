@@ -1,14 +1,15 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""mpi4py buffers of laid-out arrays, the counterpart of :mod:`relayout.passes.sdfg.pack_mpi_buffers`:
-:func:`pack_mpi_buffers` moves each buffer through a contiguous array in logical order, packed before the call and
-unpacked after it when it receives (after the ``Wait`` of an ``Irecv``), so the wire order is the logical one, as
-the program had it before the layout. A receive buffer is packed too: ``MPI.IN_PLACE`` sends from it, and a rank
-that is not the root, or a short message, leaves cells of it as they were. Where numpy views the buffer's cells as
-the logical box the view is packed (``np.ascontiguousarray``, a copy only when they are not one run), else loops
-move them. Where one call both sends and receives, every buffer of it is a whole array of one layout and that layout
-keeps whole logical rows outermost, the laid-out buffers go as they are: every rank runs the program, so the
-wire carries one layout's cells end to end, rank chunk by rank chunk.
+"""Pack the mpi4py buffers of laid-out arrays.
+
+:func:`pack_mpi_buffers` sends each buffer through a contiguous array in logical order. It packs before the call. It
+unpacks after a receive, or after the ``Wait`` of an ``Irecv``. So the wire order stays the logical one.
+
+A receive buffer is packed too. ``MPI.IN_PLACE`` sends from it, and some ranks or short messages leave cells as they
+were. Where numpy views the box, the view is packed with ``np.ascontiguousarray``. Otherwise loops move the cells.
+
+Laid-out buffers go as they are in one case. One call both sends and receives. Every buffer of it is a whole array
+of one layout, with whole logical rows outermost. Every rank runs the same program, so the layouts match end to end.
 """
 
 import ast
@@ -40,12 +41,12 @@ type Box = tuple[str | tuple[str, str], ...]
 
 @dataclass(frozen=True, slots=True)
 class MpiBuffer:
-    """An mpi4py call's buffer of a laid-out array, waiting for :func:`pack_mpi_buffers`: the call and its
-    argument ``slot`` (a position or a keyword), the statement the call is in, the buffer ``target`` holding the
-    array through ``placement`` (logical ``shape``), the logical ``box`` it moves (None = the whole array),
-    whether it sends and receives, the request name of an ``Irecv``, and the ``[array, count, datatype]`` list or
-    tuple of the program that names the array first (None = the bare array). ``element`` is the type
-    to move the cells in (None = the target's)."""
+    """A buffer of an mpi4py call that waits for :func:`pack_mpi_buffers`.
+
+    ``slot`` is the argument position or keyword. ``target`` holds the array through ``placement``, of logical
+    ``shape``. ``box`` None means the whole array. ``element`` None means the element type of the target. It also
+    records the direction, the ``Irecv`` request name and the ``[array, count, datatype]`` list.
+    """
 
     call: ast.Call
     slot: int | str
@@ -78,8 +79,7 @@ class MpiBuffer:
 
 
 def wait_index(body: list[ast.stmt], after: int, request: str) -> int:
-    """The index of the statement of ``body`` past ``after`` that waits on ``request`` (``request.Wait()``, or a
-    ``Waitall`` naming it)."""
+    """The index of the statement after ``after`` that waits on ``request``."""
     for k in range(after + 1, len(body)):
         for node in ast.walk(body[k]):
             if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
@@ -137,9 +137,11 @@ def packed_transfer(func: ast.FunctionDef, buffer: MpiBuffer) -> None:
 
 
 def shared(group: Sequence[MpiBuffer]) -> bool:
-    """Whether the buffers of one call go as they are: it sends and receives, every buffer of it is laid out
-    here as a whole array, all in one layout that keeps whole logical rows outermost. A listed buffer may count
-    logical cells, which a padded one does not hold in a row."""
+    """Whether the buffers of a call go as they are.
+
+    The call sends and receives. All its buffers are whole arrays in one layout with logical rows outermost. A
+    padded buffer does not hold the counted cells in a row.
+    """
     call = group[0].call
     method = call.func.attr if isinstance(call.func, ast.Attribute) else ""
     sends, receives = MPI_BUFFERS[method]

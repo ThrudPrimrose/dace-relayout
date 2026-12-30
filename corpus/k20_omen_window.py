@@ -1,22 +1,13 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""k20 OMEN window isolate -- consumer-only contraction, layout-isolated.
-
-Computes the SSE energy-window accumulation without the producer::
+"""The consumer phase of ``k10`` alone.
 
     Sigma[a, eo, i, j] += sum_w G[a, eo + W - 1 - w, i, k] * D[w, k, j]
 
-``G`` is the shared transient whose batch-axis order is the decision:
-consumer-preferred ``(NA, NE, M, M)`` keeps each atom's energy window
-contiguous across the ``W`` passes; producer-preferred ``(NE, NA, M, M)``
-makes the window large-stride. The permute is transparent.
+The sweep orders the atom and energy axes of ``G``.
+A Fortran ``G(NE, NA, M, M)`` holds the numpy ``G[NA, NE, M, M]``.
 
-Fortran mapping: Fortran ``G(NE, NA, M, M)`` column-major (``NE`` fastest)
-mirrors numpy ``G[NA, NE, M, M]`` row-major (last ``M`` fastest). Keep the
-logical ``(a, e)`` indices identical; only the physical order differs.
-
-Source: A. N. Ziogas et al., SC19, doi:10.1145/3295500.3357156,
-arXiv:1912.10024; relayout k10 without the producer nest.
+Source: Ziogas et al., SC'19, arXiv:1912.10024.
 """
 
 from collections.abc import Callable
@@ -66,6 +57,6 @@ def make_inputs(na: int, ne: int, seed: int = 0) -> dict[str, numpy.ndarray]:
 
 
 def run_closure(inputs: Arrays, na: int, ne: int) -> Callable[[dace.SDFG], dict[str, npt.NDArray[numpy.generic]]]:
-    """Fresh zeroed Sigma each call."""
+    """Return a runner that binds a zeroed ``Sigma``."""
     makers = {"Sigma": lambda: numpy.zeros((na, ne - W, M, M), dtype=numpy.complex128)}
     return bind_run(inputs, makers, {"NA": na, "NE": ne})

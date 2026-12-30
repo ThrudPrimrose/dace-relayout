@@ -280,14 +280,3 @@ def test_a_kernel_in_a_loop_costs_every_iteration() -> None:
         for trips in (1, 50)
     )
     assert often == pytest.approx({key: 50 * seconds for key, seconds in once.items()})
-
-
-if __name__ == "__main__":
-    test_the_dp_is_the_enumerations_optimum_and_greedy_no_better()
-    test_the_model_prices_the_transposed_readers_layout_lower()
-    test_an_applied_trajectory_computes_the_program("boundary")
-    test_an_applied_trajectory_computes_the_program("exit")
-    test_an_applied_trajectory_computes_the_program("read_only")
-    test_an_applied_trajectory_computes_the_program("blocked")
-    test_a_loop_body_takes_one_layout()
-    test_measured_costs_fill_the_table()

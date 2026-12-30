@@ -1,16 +1,13 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The memory traffic of a piece of a program: every access, and how often the code around it runs.
+"""The memory traffic of a program part: every access and how often it runs.
 
-One walk serves the cost model and the ledger. An access is an address (in elements of the array the program
-owns) under the loops around it: map parameters, loop regions, and the dimensions of a memlet that covers a range.
-A nested SDFG is entered with its symbols and containers bound to the caller's, so its accesses are the caller's.
-What has no static count (a branch, a while loop, an index read from data) is refused by name.
+The cost model and the ledger share this walk. An access is an element address in an array of the program, under the
+loops around it. A nested SDFG binds to the symbols and containers of the caller. A branch, a while loop or a
+data-dependent index is refused by name.
 
-:meth:`Traffic.count` prices the addresses: a step of a loop moves an access by its stride, the fraction
-``min(1, |stride| / block)`` of a new block, each time the loops outside it come around, and the loops inside it
-start over from their first element. Accesses a constant number
-of iterations apart reuse each other's blocks (a stencil), any others are streams of their own.
+:meth:`Traffic.count` prices addresses. A loop step moves an access by its stride and touches the fraction ``min(1,
+|stride| / block)`` of a new block. Accesses a constant number of iterations apart share blocks, like a stencil.
 """
 
 import contextlib
@@ -62,14 +59,14 @@ class Uncountable(ValueError):
 
 
 def bind(value: sympy.Expr, values: Mapping[str, sympy.Expr]) -> sympy.Expr:
-    """``value`` with its named symbols replaced at once; the parameters of :class:`Loop` are no named symbols."""
+    """``value`` with its named symbols replaced at once. The parameters of :class:`Loop` are no named symbols."""
     named = {s: values[str(s)] for s in value.free_symbols if not isinstance(s, sympy.Dummy) and str(s) in values}
     return as_expr(value.xreplace(named))
 
 
 @dataclass(frozen=True, slots=True, eq=False)
 class Loop:
-    """One loop around an access, its bounds in the program's symbols and the parameters of the loops outside it."""
+    """One loop around an access, with bounds in program symbols and outer loop parameters."""
 
     name: str
     begin: sympy.Expr
@@ -80,7 +77,7 @@ class Loop:
 
 @dataclass(frozen=True, slots=True)
 class Buffer:
-    """The array of the program that a container is, and where in it a view starts."""
+    """The program array behind a container, and where a view starts in it."""
 
     array: str
     offset: sympy.Expr
@@ -89,8 +86,11 @@ class Buffer:
 
 @dataclass(frozen=True, slots=True)
 class Frame:
-    """Where code sits: the loops around it, what its symbols and containers are in the program that owns them, and
-    the symbols whose value changes between iterations in no known way."""
+    """Where code sits.
+
+    It holds the surrounding loops, the meaning of symbols and containers, and the symbols that change between
+    iterations in unknown ways.
+    """
 
     loops: tuple[Loop, ...] = ()
     values: Mapping[str, sympy.Expr] = field(default_factory=dict)
@@ -117,7 +117,7 @@ class Frame:
         )
 
     def repeated(self, region: ControlFlowRegion) -> "Frame":
-        """This frame in ``region``, which may run again with other values of the symbols its interstate edges set."""
+        """This frame in ``region``, which may run again with other interstate symbol values."""
         assigned = {name for edge in region.all_interstate_edges() for name in edge.data.assignments}
         return replace(self, changing=self.changing | assigned)
 
@@ -133,7 +133,7 @@ def map_frame(entry: nodes.MapEntry, frame: Frame) -> Frame:
 
 
 def loop_frame(loop: LoopRegion, frame: Frame) -> Frame:
-    """``frame`` inside ``loop``, which must count from a start to an end and never leave early."""
+    """``frame`` inside ``loop``, which must count from start to end and never leave early."""
     begin, end = loop_analysis.get_init_assignment(loop), loop_analysis.get_loop_end(loop)
     step = loop_analysis.get_loop_stride(loop)
     if begin is None or end is None or step is None or loop.inverted:
@@ -161,8 +161,10 @@ def over(value: sympy.Expr, param: sympy.Basic, points: Points) -> Points:
 
 
 def runs(loops: Sequence[Loop], symbols: Mapping[str, int]) -> tuple[list[int], list[int]]:
-    """How often the body of each of ``loops`` (outermost first) runs in all, and the most trips it makes at once. An
-    iteration that reaches no innermost body does not count. A loop's bounds may read one loop outside it."""
+    """Per loop, outermost first: how often its body runs and its longest trip count.
+
+    Iterations without an inner body do not count. A bound may read one outer loop.
+    """
     params: dict[sympy.Basic, int] = {loop.param: k for k, loop in enumerate(loops)}
     trips: list[int] = []
     points: dict[int, Points] = {}  # the values of a loop that the bounds of others read
@@ -229,8 +231,7 @@ def strides(array: str, address: sympy.Expr, loops: Sequence[Loop]) -> tuple[lis
 
 
 def trails(distance: int, steps: Sequence[tuple[int, int]], block: int) -> bool:
-    """Whether an address ``distance`` elements ahead is in the block that a constant number of steps of the loops
-    (``(stride, trips)``, the largest stride first) reaches."""
+    """Whether a constant number of loop steps reaches the block ``distance`` elements ahead."""
     if 0 <= distance < block:
         return True
     if not steps:
@@ -245,8 +246,11 @@ def trails(distance: int, steps: Sequence[tuple[int, int]], block: int) -> bool:
 
 @dataclass(frozen=True, slots=True)
 class Access:
-    """One memlet between memory and code (or memory): ``address`` moves with ``loops``, the last ``swept`` of which are
-    the dimensions the memlet covers. ``address`` is None for a replayed access."""
+    """One memlet between memory and code or memory.
+
+    ``address`` moves with ``loops``. The last ``swept`` loops are the dimensions the memlet covers. None means a
+    replayed access.
+    """
 
     array: str
     itemsize: int
@@ -269,7 +273,7 @@ class Pattern:
     trips: tuple[int, ...]
 
     def blocks(self, starts: Sequence[tuple[sympy.Expr, bool]], block_bytes: int) -> tuple[float, float]:
-        """The blocks that accesses from ``starts`` (and whether each writes) touch, and those written among them."""
+        """The blocks that accesses from ``starts`` touch, and those written."""
         if self.bodies and self.bodies[-1] == 0:
             return 0.0, 0.0
         elements, span = max(1, block_bytes // self.itemsize), max(1, -(-self.itemsize // block_bytes))
@@ -295,8 +299,10 @@ class Pattern:
 
 @dataclass(slots=True)
 class Traffic:
-    """The accesses of a piece of a program, counted in ``line_bytes`` requests and ``sector_bytes`` transfers.
-    ``replayed`` holds the ``(messages, sectors)`` per iteration of arrays with no static count."""
+    """The accesses of a program part, in ``line_bytes`` requests and ``sector_bytes`` transfers.
+
+    ``replayed`` holds counts per iteration for arrays without a static count.
+    """
 
     line_bytes: int
     sector_bytes: int
@@ -320,7 +326,7 @@ class Traffic:
         return sum(self.count(symbols, array)[1] for array in self.arrays if name in (None, array))
 
     def count(self, symbols: Mapping[str, int], array: str) -> tuple[float, float]:
-        """The requests and the bytes of ``array``; a written block moves twice, fetched and written back."""
+        """The requests and the bytes of ``array``. A written block moves twice, fetched and written back."""
         accesses = [access for access in self.accesses if access.array == array]
         if array in self.replayed:
             iterations = max((runs(a.loops, symbols)[0] or [1])[-1] for a in accesses)
@@ -462,7 +468,7 @@ class Traffic:
 
 
 def offset(index: Sequence[SymbolicLike], desc: data.Data, frame: Frame) -> sympy.Expr:
-    """The elements between the start of ``desc`` and its element ``index``, which is in the program's symbols."""
+    """The elements from the start of ``desc`` to ``index``."""
     steps = desc.strides if isinstance(desc, data.Array) else [1] * len(index)
     return sympy.Add(*[as_expr(i) * frame.resolve(step) for i, step in zip(index, steps, strict=True)])
 
@@ -475,7 +481,7 @@ def data_dependent(memlet: dace.Memlet) -> bool:
 
 
 def whole(desc: data.Data, memlet: dace.Memlet) -> subsets.Range:
-    """The part of ``desc`` that the end of a copy its memlet does not name covers: it starts at 0."""
+    """The part of ``desc`` that the unnamed end of a copy covers. It starts at 0."""
     size = as_range(memlet.subset).size()
     if len(size) == len(desc.shape):
         return subsets.Range([(0, extent - 1, 1) for extent in size])
@@ -493,7 +499,7 @@ def binds_view(state: SDFGState, edge: MultiConnectorEdge[dace.Memlet]) -> bool:
 
 
 def located(state: SDFGState, node: nodes.Node, frame: Frame) -> Buffer | None:
-    """The memory ``node`` names, None for a register and for a value between two code nodes."""
+    """The memory ``node`` names. None for a register or a value between code nodes."""
     if not isinstance(node, nodes.AccessNode):
         return None
     desc = node.desc(state.sdfg)
@@ -526,8 +532,10 @@ def container(name: str, desc: data.Data, frame: Frame) -> Buffer | None:
 
 
 def nested_frame(state: SDFGState, node: nodes.NestedSDFG, frame: Frame) -> Frame:
-    """``frame`` inside ``node``: its symbols and connectors stand for the caller's. A connector is the caller's whole
-    container, whatever part its memlet names (dace checks that the descriptors are the same)."""
+    """``frame`` inside ``node``.
+
+    A connector stands for the whole container of the caller, as DaCe checks that the descriptors match.
+    """
     buffers: dict[str, Buffer | None] = {}
     for edge in state.all_edges(node):
         name = edge.dst_conn if edge.dst is node else edge.src_conn
@@ -552,8 +560,7 @@ def touches_memory(block: ConditionalBlock, frame: Frame, like: Traffic) -> bool
 
 
 def region_traffic(region: ControlFlowRegion, frame: Frame, like: Traffic) -> Iterator[tuple[str, Traffic]]:
-    """The traffic of each block of ``region`` with its label, a loop's blocks in place of the loop, counted as
-    ``like``."""
+    """The traffic and label of each block of ``region``. A loop gives its blocks."""
 
     def fresh() -> Traffic:
         return Traffic(like.line_bytes, like.sector_bytes, like.replayed)

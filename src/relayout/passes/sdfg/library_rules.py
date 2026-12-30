@@ -1,7 +1,8 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""How a library node takes an operand stored permuted (:mod:`relayout.rules` on dace's library nodes):
-it flips a flag or renames its axes, or the layout is refused by name.
+"""How a library node takes a permuted operand (:mod:`relayout.rules`).
+
+It flips a flag or renames axes. Otherwise it refuses the layout by name.
 """
 
 from collections.abc import Callable, Sequence
@@ -28,9 +29,11 @@ __all__ = ["LIBRARY_RULES", "library_rule"]
 
 
 def blas_rule(state: SDFGState, node: Gemm | MatMul, connector: str, perm: tuple[int, ...], output: bool) -> None:
-    """A 2-D BLAS operand stored transposed toggles its transpose flag (``transA`` / ``transB``); an
-    output stored transposed swaps the operands, ``C^T = op(B)^T op(A)^T``. The prior value it adds to
-    (``_c``, or ``_cin``) follows when it is the same array and is refused otherwise."""
+    """A transposed 2-D BLAS operand toggles ``transA`` or ``transB``.
+
+    A transposed output swaps the operands. The prior value (``_c`` or ``_cin``) follows when it is the same array.
+    Otherwise it is refused.
+    """
     if not flips_transpose(perm):
         return
     if connector == "_a":
@@ -74,9 +77,10 @@ def operand_rank(state: SDFGState, node: nodes.LibraryNode, connector: str) -> i
 
 
 def tensor_dot_rule(state: SDFGState, node: TensorDot, connector: str, perm: tuple[int, ...], output: bool) -> None:
-    """A contraction with an operand (or its output) stored permuted: one letter per operand axis,
-    shared by each contracted pair; the stored order renames the contracted axes, and ``permutation``
-    keeps the output's axes where they were."""
+    """A contraction with a permuted operand or output.
+
+    The stored order renames the contracted axes. ``permutation`` keeps the output axes in place.
+    """
     letters = iter("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
     left = [next(letters) for _ in range(operand_rank(state, node, "_left_tensor"))]
     right: list[str] = [""] * operand_rank(state, node, "_right_tensor")
@@ -104,9 +108,11 @@ def tensor_dot_rule(state: SDFGState, node: TensorDot, connector: str, perm: tup
 
 
 def reduce_rule(state: SDFGState, node: Reduce, connector: str, perm: tuple[int, ...], output: bool) -> None:
-    """A reduction of an input stored permuted reduces the stored positions of its axes (``None``: all of them), as
-    long as the axes it keeps stay in their order (the output's; an axis of extent 1 has none unless the output has
-    it too, since the expansion pairs them by position); an output stored permuted is refused."""
+    """A reduction of a permuted input reduces the stored positions of its axes.
+
+    ``None`` means all axes. The kept axes must stay in output order. An axis of extent 1 has no position unless the
+    output has it too. A permuted output is refused.
+    """
     if node.axes is None and not output:
         return
     axes: list[int] = node.axes or []
@@ -126,8 +132,10 @@ def reduce_rule(state: SDFGState, node: Reduce, connector: str, perm: tuple[int,
 
 
 def fill_rule(state: SDFGState, node: FillLibraryNode, connector: str, perm: tuple[int, ...], output: bool) -> None:
-    """A constant written over a contiguous run of the stored array is the same in any order; the node requires the
-    run, so a part of the array the stored order spreads out is refused."""
+    """A constant fill works in any order over a contiguous run.
+
+    A part that the stored order spreads out is refused.
+    """
     if not output:
         return  # the fill value: one element
     edge = next(e for e in state.out_edges(node) if e.src_conn == connector)
@@ -153,14 +161,15 @@ if EXTENDED:  # Syrk and Symm exist only in dace-extended, so spcl's dace has no
     LIBRARY_RULES.update(SYMMETRIC_RULES)
 
 
-#: The nodes whose axes count every dimension of an operand's memlet; the others drop the ones it fixes.
+#: The nodes whose axes count every dimension of an operand's memlet. The others drop the ones it fixes.
 COUNT_EVERY_DIMENSION = (Reduce, TensorDot, TensorTranspose, FillLibraryNode)
 
 
 def operand_permutation(perm: tuple[int, ...], memlet: dace.Memlet, shape: Sequence[object]) -> tuple[int, ...]:
-    """``perm`` as the operand ``memlet`` reads sees it: for a slice (a memlet over less than the stored ``shape``),
-    the stored order of the dimensions it spans, the ones it fixes to one index dropped; ``perm`` for the whole
-    array."""
+    """``perm`` as seen by the operand ``memlet``.
+
+    For a slice, it is the stored order of the spanned dimensions.
+    """
     assert isinstance(memlet.subset, subsets.Range), "a library operand's memlet has a range subset"
     sizes = memlet.subset.size()
     if all(symbolic.simplify(size - extent) == 0 for size, extent in zip(sizes, shape, strict=True)):
@@ -171,7 +180,7 @@ def operand_permutation(perm: tuple[int, ...], memlet: dace.Memlet, shape: Seque
 
 
 def library_rule(state: SDFGState, edge: MultiConnectorEdge[dace.Memlet], placement: Placement) -> None:
-    """A library node at ``edge`` takes the placement by its rule, or the placement is refused."""
+    """Apply the rule of the library node at ``edge``, or refuse the placement."""
     for node, connector in ((edge.src, edge.src_conn), (edge.dst, edge.dst_conn)):
         if not isinstance(node, nodes.LibraryNode) or isinstance(node, CommNode):
             continue

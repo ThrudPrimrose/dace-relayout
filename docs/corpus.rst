@@ -1,9 +1,9 @@
 Corpus & Layout Witness Kernels
 ===============================
 
-``corpus/`` (importable as ``relayout.corpus`` in a checkout) contains NumPy and DaCe SDFG layout witness
-kernels, each providing an oracle and ``make_inputs`` (plus ``run_closure`` where an SDFG exists). Candidate
-layout families swept in tests live in ``tests/layout_candidates.py``.
+``corpus/`` holds small programs that react to layouts. A checkout imports it as ``relayout.corpus``. The wheel
+leaves it out. Most modules give a DaCe program, a NumPy ``oracle``, ``make_inputs`` and ``run_closure``. The
+tests try the layouts in ``tests/layout_candidates.py``.
 
 Kernel Inventory
 ----------------
@@ -71,19 +71,16 @@ Primitives: **P** permute, **B** block, **Z** zip/unzip, **S** shuffle, **Pd** p
      - Subblock ordering, column vs. indirect order
      - P
 
-NumPy / Fortran Shape Convention
---------------------------------
+NumPy and Fortran Shapes
+------------------------
 
-Logical index tuples remain identical between NumPy (row-major) and Fortran (column-major) declarations with
-reversed extents (e.g., NumPy ``A[N, M]`` corresponds to Fortran ``A(M, N)``). The tests compile
-``omen_sse/sse.f90`` and ``sse_mpi.f90`` where the ``fortran`` group and an LLVM flang are installed (not in CI).
-No test reads ``corpus/fortran/*.f90``.
+A Fortran declaration reverses the extents of the NumPy one. NumPy ``A[N, M]`` is Fortran ``A(M, N)``, and the
+logical indices stay the same. The tests compile ``omen_sse/sse.f90`` and ``sse_mpi.f90`` when the ``fortran``
+group and LLVM flang are installed. CI does not. No test reads ``corpus/fortran/*.f90``.
 
-ICON-Inspired Halo Stencil Control
-----------------------------------
+ICON-Inspired Halo Stencil
+--------------------------
 
-``icon_halo_stencil`` (driver ``examples/icon_halo_stencil.py``) is a deterministic, synthetic three-entity
-(cell, edge, vertex) periodic halo stencil inspired by ICON's cell-neighbor connectivity and halo synchronization
-patterns. It builds explicit reciprocal peer maps, deduplicates remote sources, exchanges nonblocking MPI
-messages, and validates horizontal, vertical, and padded-horizontal ``IndexMap`` layouts against single-rank
-references with bitwise SDFG verification (FP contraction disabled) and poisoned padding checks.
+``icon_halo_stencil`` (driver ``examples/icon_halo_stencil.py``) is a synthetic periodic stencil over cells,
+edges and vertices. It imitates the halo exchange of ICON. It is not an ICON equation. The driver exchanges halos
+with nonblocking MPI. It checks horizontal, vertical and padded layouts against a single-rank reference.

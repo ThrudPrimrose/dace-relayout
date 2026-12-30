@@ -1,44 +1,16 @@
 # Copyright 2019-2026 ETH Zurich and the DaCe authors. All rights reserved.
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""icon_zekinh -- the ICON DOUBLE-indirect (cell-from-edges) bilinear-interpolation witness.
-
-ICON's kinetic-energy-at-cells reconstruction ``z_ekinh`` bilinearly interpolates the horizontal
-kinetic energy ``z_kin_hor_e`` (defined on edges) onto cells. Every cell ``(jb, jc)`` gathers its
-three incident edges through a pair of connectivity tables and combines them with the barycentric
-bilinear weights ``e_bln``::
+"""ICON kinetic energy at cells, gathered from edges through two index tables.
 
     z_ekinh[jb, jk, jc] = sum_{m=0,1,2} e_bln[jb, m, jc]
                           * z_kin_hor_e[edge_blk[jb, jc, m], jk, edge_idx[jb, jc, m]]
 
-This is the semi-structured *double*-indirect sibling of e6 (a single edge->cell gather). ICON stores
-edge data blocked as ``(nblock, nlev, nproma)``, so addressing one edge needs BOTH a block index
-``edge_blk`` and an in-block index ``edge_idx`` -- two data-dependent gathers into the SAME field, on
-dimensions 0 and 2, while the vertical level ``jk`` (dimension 1) is a plain affine axis. The three
-terms of the ``m`` sum are written out explicitly (a fully unrolled elementwise reduction, no nested
-python loop -- pure per-``(jb, jk, jc)`` dataflow).
+Edge data is blocked, so one gather needs a block index and an in-block index.
+The three terms are written out. There is no reduction.
+The sweep permutes the gathered field ``z_kin_hor_e`` and the tables ``edge_idx`` and ``edge_blk``.
 
-Each ``z_kin_hor_e[edge_blk[...], jk, edge_idx[...]]`` lowers through ``add_indirection_subgraph``: an
-Indirection tasklet reads the whole field via a dynamic memlet with the two connectivity entries fed
-in as index memlets. The tables ``edge_idx`` / ``edge_blk`` are int64 inputs.
-
-Two families of global layout decision are exposed, both transparent (the permute reaches into the
-indirection's nested SDFG, so every candidate reproduces the oracle -- the sweep only picks the
-physical layout):
-
-  * the GATHERED field ``z_kin_hor_e`` -- ``[NB, NLEV, NPROMA]`` orderings (C-order listing of
-    ICON's blocked Fortran ``(nproma, nlev, nblocks)`` vs level-contiguous / vertical-first, etc.). The
-    permute carries through the double indirection because the whole gather lives in a nested SDFG
-    whose memlets are permuted with the field.
-  * the CONNECTIVITY tables ``edge_idx`` / ``edge_blk`` -- ``[NB, NPROMA, 3]`` orderings (which of the
-    block / in-block / stencil-arm axes is contiguous). These are read by affine subscripts, so every
-    permutation carries like e6's ``cell_idx`` / ``vert_idx``.
-
-
-Source: G. Zaengl, D. Reinert, P. Ripodas, M. Baldauf, "The ICON modelling framework of DWD and
-MPI-M," QJRMS 141, 2015 (edge/cell connectivity, e_bln barycentric interpolation); M. Giorgetta et
-al., "The ICON-A model for direct QBO simulations on GPUs," GMD 2022 (blocked (nproma, nlev, nblock)
-storage order); SC26 layout paper (indirect-stencil connectivity layout).
+Source: Zaengl et al., QJRMS 141, 2015. Giorgetta et al., GMD 2022.
 """
 
 from collections.abc import Callable
@@ -62,9 +34,7 @@ def zekinh(
     z_kin_hor_e: dace.float64[NB, NLEV, NPROMA],
     z_ekinh: dace.float64[NB, NLEV, NPROMA],
 ) -> None:
-    """Reconstruct cell kinetic energy: for each cell ``(jb, jc)`` and level ``jk``, gather the three
-    incident edge columns of ``z_kin_hor_e`` through ``edge_blk`` / ``edge_idx`` and combine them with
-    the barycentric weights ``e_bln``. The three ``m`` terms are written out (no WCR, no nested loop)."""
+    """Gather the three edge columns of each cell and weight them with ``e_bln``."""
     for jb, jk, jc in dace.map[0:NB, 0:NLEV, 0:NPROMA] @ dace.ScheduleType.Sequential:
         z_ekinh[jb, jk, jc] = (
             e_bln[jb, 0, jc] * z_kin_hor_e[edge_blk[jb, jc, 0], jk, edge_idx[jb, jc, 0]]
@@ -79,23 +49,20 @@ def oracle(
     edge_blk: npt.NDArray[numpy.int64],
     z_kin_hor_e: npt.NDArray[numpy.float64],
 ) -> dict[str, npt.NDArray[numpy.float64]]:
-    """Pure-numpy vectorization of the double-indirect interpolation: for each stencil arm ``m`` fancy-
-    index the block/in-block gather of ``z_kin_hor_e`` (the level axis is a plain ``arange`` broadcast),
-    weight by ``e_bln[:, m, :]`` broadcast over the levels, and accumulate."""
+    """The same interpolation in numpy."""
     nb, nlev, nproma = z_kin_hor_e.shape
-    lev = numpy.arange(nlev)[None, :, None]  # (1, NLEV, 1) affine level axis
+    lev = numpy.arange(nlev)[None, :, None]
     out = numpy.zeros((nb, nlev, nproma))
     for m in range(3):
-        blk = edge_blk[:, :, m][:, None, :]  # (NB, 1, NPROMA)
-        idx = edge_idx[:, :, m][:, None, :]  # (NB, 1, NPROMA)
-        gathered = z_kin_hor_e[blk, lev, idx]  # (NB, NLEV, NPROMA)
+        blk = edge_blk[:, :, m][:, None, :]
+        idx = edge_idx[:, :, m][:, None, :]
+        gathered = z_kin_hor_e[blk, lev, idx]
         out += e_bln[:, m, :][:, None, :] * gathered
     return {"z_ekinh": out}
 
 
 def make_inputs(nb: int, nlev: int, nproma: int, seed: int = 0) -> dict[str, npt.NDArray[Any]]:
-    """Small synthetic ICON-shaped inputs: random f64 weight / edge fields plus random-but-valid int64
-    connectivity (each of a cell's three arms points at an in-range block and in-block index)."""
+    """Random weights and fields, and random valid connectivity."""
     rng = numpy.random.default_rng(seed)
     return {
         "e_bln": rng.random((nb, 3, nproma)),
@@ -108,7 +75,7 @@ def make_inputs(nb: int, nlev: int, nproma: int, seed: int = 0) -> dict[str, npt
 def run_closure(
     inputs: Arrays, nb: int, nlev: int, nproma: int
 ) -> Callable[[dace.SDFG], dict[str, npt.NDArray[numpy.generic]]]:
-    """A ``run(sdfg) -> outputs`` closure for the sweep: binds copies of the inputs and fresh outputs each call."""
+    """Return a runner that binds input copies and fresh outputs."""
 
     def run(sdfg: dace.SDFG) -> dict[str, npt.NDArray[numpy.generic]]:
         args = {name: arr.copy() for name, arr in inputs.items()}

@@ -1,17 +1,17 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Python passes: a numpy / mpi4py function rewritten to run on laid-out arrays, one module per pass, each the
-counterpart of the SDFG pass of the same name (:mod:`relayout.passes.sdfg`).
+"""Python passes rewrite a numpy / mpi4py function to run on laid-out arrays. Each has an SDFG counterpart in
+:mod:`relayout.passes.sdfg`.
 
-- :mod:`.prepare`: the function in the form the passes read (hand-tiled loops over blocked arrays untiled);
-- :mod:`.relayout_array`: one array laid out by an index map (permute, block, split, pad, shuffle);
-- :mod:`.zip_arrays` / :mod:`.unzip_array`: arrays regrouped along a dimension or into a structured array;
-- :mod:`.cast_array`: an array in another element type;
-- :mod:`.pack_mpi_buffers`: mpi4py buffers of laid-out arrays packed in logical order;
-- :mod:`.unblock_dimensions` / :mod:`.untile_blocked_loops`: hand-blocked arrays and tiled loops flattened;
-- :mod:`.canonicalize_schedule`: loops re-tiled to the layout's blocks and ordered by stride;
-- :mod:`.apply_requests`: a request's operations, in order.
+- :mod:`.prepare`: the form the passes read, with hand-tiled loops untiled.
+- :mod:`.relayout_array`: one array laid out by an index map.
+- :mod:`.zip_arrays` / :mod:`.unzip_array`: regroup arrays.
+- :mod:`.cast_array`: change the element type.
+- :mod:`.pack_mpi_buffers`: pack mpi4py buffers in logical order.
+- :mod:`.unblock_dimensions` / :mod:`.untile_blocked_loops`: flatten hand-blocked arrays and tiled loops.
+- :mod:`.canonicalize_schedule`: fix loops after a layout.
+- :mod:`.apply_requests`: run a request.
 
-Shared by them: :mod:`.common`, :mod:`.placement`, :mod:`.rewrite_accesses`. As on an SDFG, an argument keeps
-its array for the caller (converted in at the entry and out at the exit) and a local is rewritten in place.
+They share :mod:`.common`, :mod:`.placement` and :mod:`.rewrite_accesses`. An argument keeps its array for the
+caller. A local is rewritten in place.
 """

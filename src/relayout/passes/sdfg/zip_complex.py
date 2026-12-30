@@ -1,19 +1,16 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""``zip_complex``: a real and an imaginary part array stored as one complex array again, the inverse of
+"""``zip_complex`` joins a real and an imaginary array into one complex array. It inverts
 :func:`~relayout.passes.sdfg.split_complex.split_complex`.
 
-In each state the access nodes of a pair become one complex access node, taken in topological order (the
-``k``-th node of each part is one node). A memlet path of the real part and one of the imaginary part that
-reach the same end through the same scopes with the same subset become one path: a tasklet reads the
-complex value and takes its parts (``x__re = real(x)``), or builds it from the parts it computed
-(``x = dace.complex128(x__re, x__im)``); a copy between two pairs copies the complex array once; the two
-library nodes a split runs once per part (an MPI exchange, a transpose, a sum) become one. The four real products of a split complex ``MatMul`` or ``Gemm`` with real
-coefficients become one complex product. The other splits have no way back and are refused by name before anything
-changes: a product through a combining map (a complex ``alpha`` or ``beta``, a sum into the result), one with a real
-operand, a ``BatchedMatMul``, ``Gemv`` or ``Dot``, and any other library node on a part. Each tasklet's real
-arithmetic is then recognized as complex where it is the real form of a complex operation
-(:func:`~relayout.passes.sdfg.complex_arithmetic.raise_complex`).
+In each state the access nodes of a pair become one, matched in topological order. Two paths that reach the same end
+through the same scopes and subset become one. A tasklet reads the complex value and takes its parts, or builds it
+from the parts. A copy between two pairs copies once. Library nodes that ran once per part become one. The four real
+products of a split ``MatMul`` or ``Gemm`` with real coefficients become one complex product.
+
+Everything else has no way back and is refused by name before any change. That covers products through a combining
+map, with a real operand, ``BatchedMatMul``, ``Gemv``, ``Dot`` and other library nodes on a part. Tasklet arithmetic
+turns complex again where it matches (:func:`~relayout.passes.sdfg.complex_arithmetic.raise_complex`).
 """
 
 import ast
@@ -42,24 +39,27 @@ from relayout.passes.sdfg.common import (
 from relayout.passes.sdfg.complex_arithmetic import raise_complex
 from relayout.passes.sdfg.complex_gemm import PRODUCT_NODES, merge_gemms, mergeable_products
 from relayout.passes.sdfg.rewrite_accesses import expand_direct_copies
-from relayout.passes.sdfg.split_complex import check_part_wise, moves_data, runs_per_part
+from relayout.passes.sdfg.split_complex import COMPONENT, check_part_wise, moves_data, runs_per_part
 
 __all__ = ["WHOLE", "zip_complex"]
 
 #: The complex type of each real part type.
-WHOLE = {dace.float64: dace.complex128, dace.float32: dace.complex64}
+WHOLE = {part: whole for whole, part in COMPONENT.items()}
 
 #: A path's end the zip joins on: a node and, for a tasklet, the connector's stem.
 End = tuple[nodes.Node, str | None]
 
 
 def zip_complex(sdfg: dace.SDFG, into: Mapping[str, Sequence[str]]) -> list[str]:
-    """Store the real arrays ``into[name]`` (real part, imaginary part) as the complex array ``name`` (see the
-    module). A ``name`` that exists already is the argument a split converted into the parts: its conversion
-    states go and the program works on it again. Refused: parts of different element types or shapes, or of
-    no complex type (fp16); an argument part; a part on an interstate edge or in a nested SDFG; a tasklet
-    writing one part of an element without the other or taking a range; a copy of one part alone, or into the other
-    part; a library node with no complex form (see the module)."""
+    """Store the real arrays ``into[name]`` as the complex array ``name``.
+
+    An existing ``name`` is the argument that a split converted. Its conversion states go and the program uses it
+    again.
+
+    Refused: parts of different types or shapes, or with no complex type (fp16). An argument part. A part on an
+    interstate edge or in a nested SDFG. A tasklet that writes one part alone or takes a range. A copy of one part
+    alone or into the other part. A library node without a complex form.
+    """
     pairs = {name: tuple(pair) for name, pair in into.items()}
     check(sdfg, pairs)
     for name, (re, _) in pairs.items():
@@ -131,16 +131,16 @@ def remove_conversion(sdfg: dace.SDFG, state: SDFGState) -> None:
 
 
 def copies_as_tasklets(state: SDFGState, by_part: Mapping[str, tuple[str, int]]) -> None:
-    """Each copy between a part and a container that is no part goes through a tasklet per element, which reads or
-    writes the part of the complex value once the pair is joined."""
+    """Turn each copy between a part and a non-part container into one tasklet per element."""
     for part in by_part:
         expand_direct_copies(state, part, lambda other: other not in by_part)
 
 
 def gather_part_writers(state: SDFGState, by_part: Mapping[str, tuple[str, int]]) -> None:
-    """The tasklets computing one element's parts gathered into one, so its complex value is built in one place:
-    a tasklet feeding a part writer through a scalar fused into it (DaCe's ``TaskletFusion``), then the writers
-    of the real and the imaginary part of one element in one scope merged."""
+    """Gather the tasklets that compute the parts of one element into one.
+
+    A feeder tasklet fuses into its part writer. Then the real and imaginary writers in one scope merge.
+    """
     sdfg = state.sdfg
     fused = True
     while fused:
@@ -216,7 +216,7 @@ def merge_tasklets(state: SDFGState, keep: nodes.Tasklet, other: nodes.Tasklet) 
 
 
 def zip_state(state: SDFGState, by_part: Mapping[str, tuple[str, int]]) -> None:
-    """The pairs' access nodes of ``state`` joined into complex ones and their paths into one (see the module)."""
+    """Join the access nodes and paths of each pair in ``state``."""
     order = list(dfs_topological_sort(state))
     groups: dict[str, list[list[nodes.AccessNode]]] = {}
     for node in order:
@@ -276,7 +276,7 @@ def zip_state(state: SDFGState, by_part: Mapping[str, tuple[str, int]]) -> None:
 
 
 def ordering(state: SDFGState, edge: MultiConnectorEdge[dace.Memlet], joined: Mapping[nodes.Node, nodes.Node]) -> None:
-    """An empty memlet (an ordering edge) of a part access node kept on the node it joins into."""
+    """Keep an ordering edge of a part access node on the joined node."""
     src, dst = joined.get(edge.src, edge.src), joined.get(edge.dst, edge.dst)
     if src is not dst and not any(e.data.is_empty() for e in state.edges_between(src, dst)):
         state.add_edge(
@@ -290,9 +290,7 @@ def ordering(state: SDFGState, edge: MultiConnectorEdge[dace.Memlet], joined: Ma
 
 
 def twin_nodes(state: SDFGState, by_part: Mapping[str, tuple[str, int]]) -> dict[nodes.Node, nodes.Node]:
-    """Each library node that runs once per part (an MPI exchange, a transpose, a sum) on imaginary parts mapped to its
-    twin on the real parts (same type, properties and connectors, the same arrays' other parts), so their paths join
-    at the twin."""
+    """Map each once-per-part library node on imaginary parts to its twin on the real parts."""
     real: dict[tuple[object, ...], nodes.Node] = {}
     imaginary: dict[tuple[object, ...], nodes.Node] = {}
     for node in state.nodes():
@@ -330,7 +328,7 @@ def twin_nodes(state: SDFGState, by_part: Mapping[str, tuple[str, int]]) -> dict
 
 
 def whole_properties(real: Any, imaginary: Any) -> None:
-    """The properties of a library node on the real parts that hold complex values, once it runs on both parts."""
+    """The complex-valued properties of a library node once it runs on both parts."""
     if type(real).__name__ == "Transpose" and real.dtype in WHOLE:
         real.dtype = WHOLE[real.dtype]
     if issubclass(type(real), SumReduce) and imaginary.identity:
@@ -351,8 +349,7 @@ def leaf_key(
     by_part: Mapping[str, tuple[str, int]],
     joined: Mapping[nodes.Node, nodes.Node],
 ) -> tuple[tuple[object, ...], int]:
-    """What a leaf's path joins on (its ends, scopes and subsets with the parts named by their complex
-    array) and which part it carries."""
+    """What a leaf path joins on, and which part it carries."""
     path = state.memlet_path(leaf)
     if leaf.data.data in by_part:
         name, k = by_part[data_name(leaf.data)]
@@ -382,7 +379,7 @@ def rebuild(
     reads: dict[nodes.Tasklet, dict[str, dict[int, str]]],
     writes: dict[nodes.Tasklet, dict[str, dict[int, str]]],
 ) -> None:
-    """One path of the complex array in place of the part paths ``found`` (by part)."""
+    """Build one complex path in place of the part paths ``found``."""
     leaf = next(iter(found.values()))
     path = state.memlet_path(leaf)
     src, dst = path[0].src, path[-1].dst
@@ -446,9 +443,11 @@ def zip_tasklet(
     reads: Mapping[str, Mapping[int, str]],
     writes: Mapping[str, Mapping[int, str]],
 ) -> None:
-    """The part connectors of ``tasklet`` replaced by complex ones (``reads`` and ``writes``: complex
-    connector -> part -> part connector): the parts read from the complex value, the value built from the
-    parts written, and the result recognized as complex arithmetic where it is."""
+    """Replace the part connectors of ``tasklet`` by complex ones.
+
+    ``reads`` and ``writes`` map complex connector, part and part connector. The result turns into complex
+    arithmetic where it matches.
+    """
     if tasklet.language is not dace.Language.Python:
         raise LayoutError(f"zip: tasklet {tasklet.label!r} is not Python")
     built = []

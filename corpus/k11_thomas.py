@@ -2,20 +2,17 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""k11 batched tridiagonal (Thomas) -- interleaved vs system-major coefficient layout.
+"""Solve ``NB`` tridiagonal systems of ``K`` levels (Thomas algorithm).
 
-Solve NB independent K-point tridiagonal systems (a,b,c | d) -- the ICON implicit vertical-diffusion
-/ ADI analog. The k-loop is sequential (forward elimination + back substitution); the batch (NB) is
-the vector dimension. The layout decision is the coefficient orientation:
+The loop over levels is sequential. The batch is the vector dimension.
+The sweep permutes the four coefficient arrays:
 
-    interleaved  (K, NB): level k of all systems contiguous -> each k-step touches contiguous rows.
-    system-major (NB, K): each system contiguous            -> each k-step gathers a stride-K column.
+* interleaved ``(K, NB)``: each level is contiguous
+* system-major ``(NB, K)``: each system is contiguous
 
-expressed as a Permute of the four coefficient arrays (transparent). The
-temporaries stay (K, NB) in both, so only the coefficient reads differ.
+The temporaries stay ``(K, NB)``.
 
-Source: Laszlo, Giles, Appleyard, ACM TOMS 42(4) 2016 (cuThomasBatch convention); Zaengl et al.,
-QJRMS'15 (ICON vertical solvers).
+Source: Laszlo et al., ACM TOMS 42(4), 2016. Zaengl et al., QJRMS 2015.
 """
 
 from collections.abc import Callable

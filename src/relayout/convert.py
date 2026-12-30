@@ -1,16 +1,19 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Conversion kernels: one array moved between its logical buffer (row-major, at one element type) and
-its laid-out buffer (an :class:`~relayout.layout.IndexMap`, at another element type) in one pass.
+"""Conversion kernels between a logical buffer and a laid-out buffer.
 
-Every conversion is a gather over the laid-out cells: ``stored[p] = cast(logical[logical_index(p)])``
-in, ``logical[logical_index(p)] = cast(stored[p])`` out, a dead cell (pad, a ragged block) written as
-zero in and skipped out. A precision cast is the identity layout, a layout change the identity cast,
-and both together are still one pass over memory. :func:`host_source` emits it as C with OpenMP,
-:func:`device_source` as a CUDA / HIP kernel for NVRTC or hipRTC (``cupy.RawModule``); the element
-conversions are ``runtime/relayout_fp.h``. A kernel takes the symbols of the logical shape as
-``int64_t`` arguments after the two buffers, in :meth:`Conversion.symbols` order. Every other name in a kernel starts
-with ``relayout_``, so it cannot shadow a symbol (``t``, ``p0``, ``total``).
+The logical buffer is row-major. The laid-out buffer follows an :class:`~relayout.layout.IndexMap`. Each buffer has
+its own element type. One pass over memory does both the cast and the layout change.
+
+Every conversion is a gather over the laid-out cells. The way in runs ``stored[p] =
+cast(logical[logical_index(p)])``. The way out runs ``logical[logical_index(p)] = cast(stored[p])``. The way in
+writes zero to a dead cell. The way out skips it.
+
+:func:`host_source` emits C with OpenMP. :func:`device_source` emits a CUDA / HIP kernel for NVRTC or hipRTC
+(``cupy.RawModule``). ``runtime/relayout_fp.h`` holds the element conversions.
+
+A kernel takes the two buffers first. The symbols of the logical shape follow as ``int64_t``, in
+:meth:`Conversion.symbols` order. Every other kernel name starts with ``relayout_``. So it cannot shadow a symbol.
 """
 
 import ast
@@ -46,9 +49,12 @@ __all__ = [
 
 @dataclass(frozen=True, slots=True)
 class Element:
-    """An element type by its numpy name: its C storage type, and for a format stored as bits its
-    ``(exponent bits, mantissa bits, finite-only)``; ``component`` names a complex type's part. Every
-    format rounds a double once, as numpy (float16) and ml_dtypes >= 0.7 (bfloat16, fp8) convert."""
+    """An element type by its numpy name.
+
+    It holds the C storage type. A format stored as bits also holds ``(exponent bits, mantissa bits, finite-only)``.
+    ``component`` names the part of a complex type. Every format rounds a double once, like numpy and ml_dtypes >=
+    0.7.
+    """
 
     name: str
     c_type: str
@@ -57,8 +63,10 @@ class Element:
 
 
 def stored_bits(scalar: type[np.generic], c_type: str) -> Element:
-    """The floating-point format ``scalar`` (numpy or ml_dtypes) stored as bits in ``c_type``, its field widths read
-    from ``ml_dtypes.finfo``. A format with no infinity (``fn``) casts infinity to NaN."""
+    """The format ``scalar`` (numpy or ml_dtypes) stored as bits in ``c_type``.
+
+    ``ml_dtypes.finfo`` gives the field widths. A format without infinity (``fn``) casts infinity to NaN.
+    """
     dtype = np.dtype(scalar)
     info = ml_dtypes.finfo(dtype)
     finite = bool(np.isnan(np.array(np.inf).astype(dtype)))
@@ -110,7 +118,7 @@ def cast(source: Element, target: Element, value: str) -> str:
         parts = (cast(source_part, target_part, f"({value}).{part}") for part in ("re", "im"))
         return f"relayout_make_{target.c_type.removeprefix('relayout_')}({', '.join(parts)})"
     if target.name == "bool":
-        # numpy's bool is "not zero" (NaN included), stored as the byte 0 or 1; a C cast would truncate 0.5 to
+        # numpy's bool is "not zero" (NaN included), stored as the byte 0 or 1. A C cast would truncate 0.5 to
         # 0 and keep 256's low byte
         return f"({target.c_type})({as_double(source, value) if source.bits else value} != 0)"
     if target.bits is not None:
@@ -143,8 +151,11 @@ def may_be_negative(node: ast.expr) -> bool:
 
 
 def c_expr(text: str) -> str:
-    """An index expression over non-negative names as C, fully parenthesized, with Python's floor ``//`` and
-    ``%`` (``relayout_floordiv`` / ``relayout_floormod`` where an operand can be negative, C's otherwise)."""
+    """An index expression over non-negative names as C.
+
+    The result has full parentheses and keeps Python's floor ``//`` and ``%``. An operand that can be negative goes
+    through ``relayout_floordiv`` or ``relayout_floormod``.
+    """
 
     def emit(node: ast.expr) -> str:
         if isinstance(node, ast.Constant) and isinstance(node.value, int):
@@ -172,8 +183,10 @@ def c_expr(text: str) -> str:
 
 @dataclass(frozen=True, slots=True)
 class Conversion:
-    """Array ``name`` between its logical buffer of ``logical`` elements and its laid-out buffer of
-    ``stored`` elements in ``layout``."""
+    """Array ``name`` between its two buffers.
+
+    The logical buffer holds ``logical`` elements. The laid-out buffer holds ``stored`` elements in ``layout``.
+    """
 
     name: str
     layout: IndexMap
@@ -248,7 +261,7 @@ def host_function(conversion: Conversion, inward: bool) -> str:
 
 
 def parallel_for(depth: int) -> str:
-    """The OpenMP pragma over a nest of ``depth`` loops; a 0-d array's single cell has no loop to share."""
+    """The OpenMP pragma over a nest of ``depth`` loops. A 0-d array's single cell has no loop to share."""
     if not depth:
         return ""
     collapse = f" collapse({depth})" if depth > 1 else ""
@@ -274,14 +287,17 @@ def host_source(
 
 
 def grid_stride(var: str, bound: str) -> str:
-    """A device loop header handing ``var`` in ``[0, bound)`` to every thread of the grid in turn."""
+    """A device loop header. Every thread of the grid takes ``var`` in ``[0, bound)`` in turn."""
     first = "(int64_t)blockIdx.x * blockDim.x + threadIdx.x"
     return f"for (int64_t {var} = {first}; {var} < {bound}; {var} += (int64_t)blockDim.x * gridDim.x)"
 
 
 def device_loop(positions: Sequence[str], extents: Sequence[str], body: str) -> str:
-    """The rest of a device kernel: a grid-stride loop over the cells of ``extents``, ``body`` run at each one's
-    ``positions`` (C variables)."""
+    """The rest of a device kernel.
+
+    A grid-stride loop visits the cells of ``extents``. It runs ``body`` at the ``positions`` (C variables) of each
+    cell.
+    """
     decompose, rest = [], "relayout_t"
     for k in reversed(range(len(extents))):
         decompose.append(f"        const int64_t {positions[k]} = {rest} % {extents[k]};\n")
@@ -323,7 +339,7 @@ def device_source(
 @dataclass(frozen=True, slots=True)
 class Gather:
     """Values moved through a table (a sparse format's, :mod:`relayout.sparse`): in,
-    ``stored[k] = cast(logical[table[k]])`` (zero where ``table[k] < 0``); out, the scatter back."""
+    ``stored[k] = cast(logical[table[k]])`` (zero where ``table[k] < 0``). Out, the scatter back."""
 
     name: str
     logical: str
@@ -360,9 +376,11 @@ class Gather:
 
 @dataclass(frozen=True, slots=True)
 class Member:
-    """One part of a :class:`Group`: its array ``name`` laid out by ``layout`` (over the parts' logical
-    shape) at element type ``logical``, and its element type ``stored`` inside the whole, as member
-    ``field`` of a struct whole."""
+    """One part of a :class:`Group`.
+
+    ``layout`` lays out array ``name`` over the logical shape of the parts. ``logical`` is its element type.
+    ``stored`` is its element type inside the whole. ``field`` is its member of a struct whole.
+    """
 
     name: str
     layout: IndexMap
@@ -373,12 +391,15 @@ class Member:
 
 @dataclass(frozen=True, slots=True)
 class Group:
-    """Part arrays of one logical shape and the one array ``name`` that zips them, laid out by ``layout``:
-    stacked along logical dimension ``dim`` of the whole (the parts' shape with their count inserted there),
-    or, ``dim`` None, one struct of C type ``struct`` per element, part ``k`` its member ``parts[k].field``
-    (a complex whole is the struct ``(re, im)``). ``relayout_zip_<name>`` fills the whole from the parts and
-    ``relayout_unzip_<name>`` the parts from the whole, each casting between the parts' element types; both
-    walk the parts' logical index space, so a laid-out buffer's dead cells keep what they held."""
+    """Part arrays of one logical shape and the array ``name`` that zips them.
+
+    ``layout`` lays out the whole. With ``dim``, the whole stacks the parts along that logical dimension. Without
+    ``dim``, each element is one struct of C type ``struct``. Part ``k`` is then member ``parts[k].field``. A
+    complex whole is the struct ``(re, im)``.
+
+    ``relayout_zip_<name>`` fills the whole from the parts. ``relayout_unzip_<name>`` fills the parts from the
+    whole. Both cast between the element types. Both walk the logical index space. So dead cells keep their values.
+    """
 
     name: str
     layout: IndexMap
@@ -394,15 +415,18 @@ class Group:
         return self.struct or ELEMENTS[self.parts[0].stored].c_type
 
     def typedef(self) -> str:
-        """The C struct of a struct whole that is no builtin type (complex is the runtime header's)."""
+        """The C struct of a struct whole. Builtin types need none."""
         if not self.struct or self.struct.startswith("relayout_c"):
             return ""
         members = " ".join(f"{ELEMENTS[part.stored].c_type} {part.field};" for part in self.parts)
         return f"typedef struct {{ {members} }} {self.struct};\n"
 
     def cells(self, index: Sequence[str]) -> list[tuple[Member, str, str, str]]:
-        """Per part at logical ``index``: the part, its buffer position, the whole's (with its member) and the C
-        condition that both lie in their buffers ("" = always; an unchecked renumbering may send a cell out)."""
+        """Per part at logical ``index``: the part and both buffer positions.
+
+        The position in the whole includes the member. The last entry is the C condition that both positions lie in
+        their buffers. ``""`` means always. An unchecked renumbering can send a cell out.
+        """
         out = []
         for k, part in enumerate(self.parts):
             at = c_expr(linear(part.layout.physical(index), part.layout.extents()))
@@ -476,8 +500,7 @@ def compile_host(source: str, out: pathlib.Path, compiler: str = "cc", flags: Se
     return out
 
 
-#: The calls of a layout's expressions over numpy arrays; ``root`` takes grid constants only (a shuffle refuses a
-#: digit value in it), so it stays an int.
+#: ``root`` takes grid constants only, so it stays an int.
 NUMPY_CALLS: dict[str, Callable[..., object]] = {"min": np.minimum, "max": np.maximum, "root": int_root}
 
 

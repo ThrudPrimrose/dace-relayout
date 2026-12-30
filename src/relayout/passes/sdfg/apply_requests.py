@@ -3,7 +3,7 @@
 """A request's operations carried out on an SDFG: ``cast``, ``zip`` and ``unzip`` in program order, then
 every array a digit operation touched laid out (:func:`~relayout.passes.sdfg.relayout_array.relayout_array`)
 and the MPI buffers packed once all are. ``convert`` says whether the program converts its arguments in and out
-(default) or the caller passes them laid out; ``requests.resident`` names the arguments that are passed laid out
+(default) or the caller passes them laid out. ``requests.resident`` names the arguments that are passed laid out
 whatever ``convert`` says, and ``requests.keep_layout`` the nested SDFGs and library nodes that keep the
 original layout inside (:func:`~relayout.passes.sdfg.rewrite_accesses.bridge`). With ``requests.schedule_cleanup``
 the schedule is then cleaned up (:func:`~relayout.passes.sdfg.canonicalize_schedule.canonicalize_schedule`).
@@ -53,7 +53,7 @@ type SdfgCast = Callable[[dace.SDFG, str, Precision, bool], str]
 
 
 def element(dtype: dace.typeclass) -> str | None:
-    """The numpy name of ``dtype``; None for an opaque C type (e.g. ``MPI_Request``), which has none."""
+    """The numpy name of ``dtype``. None for an opaque C type (e.g. ``MPI_Request``), which has none."""
     if isinstance(dtype, dace.dtypes.opaque):
         return None
     name: str = np.dtype(dtype.as_numpy_dtype()).name
@@ -68,7 +68,7 @@ def apply_requests(
     :param sdfg: Target DaCe SDFG mutated in place.
     :param requests: Validated :class:`~relayout.ops.Requests` specifying operations, ``resident`` arrays,
         ``keep_layout`` boundaries, and optional ``schedule_cleanup``.
-    :param convert: If ``True``, convert non-resident arguments at program entry/exit; if ``False``, assume
+    :param convert: If ``True``, convert non-resident arguments at program entry/exit. If ``False``, assume
         laid-out arguments are passed directly by the caller. An argument that ``zip`` or ``unzip`` regroups is
         always converted, so ``False`` refuses it (a complex array split into its parts is passed as them).
     :param cast: Optional callback implementing SDFG precision casts (required if ``requests`` contains a ``Cast``).
@@ -84,9 +84,7 @@ def apply_requests(
     refusal = unapplied(requests)
     if refusal is not None:
         raise LayoutError(refusal)
-    needs_callback = (
-        "a cast request needs a cast callback: pass one (the relocated relayout SDFG cast adapter) or drop the request"
-    )
+    needs_callback = "a cast request needs a cast callback: pass cast= or drop the cast"
     if any(isinstance(op, Cast) for op in requests.operations) and cast is None:
         raise LayoutError(needs_callback)
 
@@ -129,7 +127,7 @@ def apply_requests(
         if named:
             raise LayoutError(f"keep_layout {named} touch {names}, which the request splits into parts")
 
-    working: dict[str, str] = {}  # the container of each array the operations made or moved; any other is its own
+    working: dict[str, str] = {}  # the container of each array the operations made or moved. Any other is its own
     gone: set[str] = set()  # the containers replaced: an argument stays in the program for its conversions
     named: set[str] = set()  # the arrays the result names
     stacked: dict[str, int] = {}  # a zipped array's field dimension, which its unzip splits along by default
@@ -152,7 +150,7 @@ def apply_requests(
         return {str(name_of.get(c, c)): desc for c, desc in sdfg.arrays.items() if c not in gone | views}
 
     def convert_type(op: Cast) -> None:
-        if cast is None:  # refused above; the local guard narrows the callback for the type checkers
+        if cast is None:  # refused above. The local guard narrows the callback for the type checkers
             raise LayoutError(needs_callback)
         source = take(op.array)
         inside = [
@@ -263,7 +261,7 @@ def part_pairs(arrays: Mapping[str, data.Data]) -> list[str]:
 
 def zip_container(sdfg: dace.SDFG, name: str, part: str) -> str:
     """Where the zip of ``part`` and its twin is stored: in ``name``, unless an argument of that name has the type the
-    parts had before a cast; it keeps its conversions into the parts and back, and the zip takes a new name."""
+    parts had before a cast. It keeps its conversions into the parts and back, and the zip takes a new name."""
     whole = WHOLE.get(sdfg.arrays[part].dtype)
     if whole is None or name not in sdfg.arrays or sdfg.arrays[name].dtype == whole:
         return name

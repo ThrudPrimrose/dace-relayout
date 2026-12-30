@@ -1,15 +1,15 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""One array's layout as index arithmetic, the model every pass and kernel generator reads.
+"""One array's layout as index arithmetic.
 
-An :class:`IndexMap` places the cells of an array of logical (row-major) ``shape`` in a laid-out buffer
-of :meth:`IndexMap.extents`: each physical axis is one mixed-radix digit ``(i[dim] // stride) % live``
-of the logical index, stored in ``live + pad`` cells, and a :class:`Renumber` maps the values of some
-axes through a bijection (a shuffle, an XOR swizzle). The maps both ways are index expressions
-(:meth:`IndexMap.physical`, :meth:`IndexMap.logical`) in the grammar of
-:func:`relayout.ops.check_index_expr`: Python syntax over non-negative integers, so ``//`` and ``%`` are
-also C's ``/`` and ``%``. The AST rewrite substitutes them into subscripts, the SDFG rewrite into
-memlets, and :mod:`relayout.convert` into the conversion kernels.
+Every pass and kernel generator reads this model. An :class:`IndexMap` places a logical row-major array in a
+laid-out buffer. Each physical axis is one mixed-radix digit ``(i[dim] // stride) % live`` of the logical index. The
+axis holds ``live + pad`` cells. A :class:`Renumber` maps the values of some axes through a bijection, such as an
+XOR swizzle.
+
+Both directions are index expressions (:meth:`IndexMap.physical`, :meth:`IndexMap.logical`).
+:func:`relayout.ops.check_index_expr` defines their grammar. The AST rewrite puts them into subscripts. The SDFG
+rewrite puts them into memlets. :mod:`relayout.convert` puts them into conversion kernels.
 """
 
 import ast
@@ -113,9 +113,11 @@ def substitute(text: str, values: Mapping[str, str]) -> str:
 
 @dataclass(frozen=True, slots=True)
 class Axis:
-    """One physical axis: the digit ``(i[dim] // stride) % live`` of the logical index ``i``, stored in
-    ``live + pad`` cells. ``live`` None = the dimension's outermost digit, ``i[dim] // stride``, whose
-    live extent follows from the shape."""
+    """One physical axis.
+
+    It holds the digit ``(i[dim] // stride) % live`` of the logical index ``i`` in ``live + pad`` cells. ``live``
+    None means the outermost digit of the dimension, ``i[dim] // stride``. The shape then gives its live extent.
+    """
 
     name: str
     dim: int
@@ -126,9 +128,11 @@ class Axis:
 
 @dataclass(frozen=True, slots=True)
 class Renumber:
-    """A bijection over the values of ``axes``: ``f`` (one expression per axis, over the axis names)
-    gives the stored values, ``f_inv`` the live ones back. ``checked``: proven a bijection of the axes'
-    values; otherwise :meth:`IndexMap.live` bounds every value ``f_inv`` gives back."""
+    """A bijection over the values of ``axes``.
+
+    ``f`` gives the stored values, one expression per axis. ``f_inv`` gives the live values back. ``checked`` means
+    a check proved the bijection. Otherwise :meth:`IndexMap.live` bounds every value from ``f_inv``.
+    """
 
     axes: tuple[str, ...]
     f: tuple[str, ...]
@@ -138,8 +142,10 @@ class Renumber:
 
 @dataclass(frozen=True, slots=True)
 class IndexMap:
-    """The layout of an array of logical ``shape`` (expressions): its physical ``axes``, outermost first,
-    and the :class:`Renumber` s applied to their values in order."""
+    """The layout of an array of logical ``shape``.
+
+    ``axes`` lists the physical axes, outermost first. The renumberings apply to the axis values in order.
+    """
 
     shape: tuple[str, ...]
     axes: tuple[Axis, ...]
@@ -201,8 +207,7 @@ class IndexMap:
             values.update(zip(renumber.axes, (substitute(e, values) for e in renumber.f_inv), strict=True))
         conditions = []
         for axis, stored in zip(self.axes, position, strict=True):
-            # the dead cells of a pad are the stored positions past the live extent, wherever a renumbering
-            # sends its values (they are renumbered within the live extent)
+            # Pad cells lie past the live extent. Renumberings stay within it.
             if axis.pad:
                 conditions.append(f"{wrap(stored)} < {wrap(self.live_extent(axis))}")
         conditions += self.renumbered_within(values)
@@ -214,8 +219,11 @@ class IndexMap:
         return tuple(conditions)
 
     def renumbered_within(self, values: Mapping[str, str]) -> list[str]:
-        """The conditions that every axis an unchecked renumbering maps holds its ``values[axis]`` (expressions by
-        axis name) within its live extent: such a renumbering is not proven a bijection of the axes' values."""
+        """The bounds that unchecked renumberings need.
+
+        Each mapped axis must hold its ``values[axis]`` within its live extent. ``values`` maps axis names to
+        expressions.
+        """
         unchecked = {name for renumber in self.renumbers if not renumber.checked for name in renumber.axes}
         conditions = []
         for axis in self.axes:
@@ -231,8 +239,10 @@ class IndexMap:
         return tuple(self.renumbered_within({axis.name: value for axis, value in zip(self.axes, stored, strict=True)}))
 
     def permutation(self) -> tuple[int, ...] | None:
-        """The axis permutation this layout is (``axes[k]`` holds dimension ``perm[k]``), or None when it
-        cuts, pads or renumbers."""
+        """The axis permutation of this layout, or None when it cuts, pads or renumbers.
+
+        ``axes[k]`` holds dimension ``perm[k]``.
+        """
         if self.renumbers or len(self.axes) != len(self.shape):
             return None
         if any(axis.stride != 1 or axis.live is not None or axis.pad for axis in self.axes):
@@ -240,9 +250,11 @@ class IndexMap:
         return tuple(axis.dim for axis in self.axes)
 
     def view(self) -> tuple[tuple[str | None, ...], tuple[int, ...]] | None:
-        """How the laid-out buffer reads as the logical array without a copy, or None when it cannot
-        (a cut or a renumbering): per physical axis the live extent to slice a padded one to (None =
-        whole), then the physical axis of each logical dimension (a transpose)."""
+        """How to read the buffer as the logical array without a copy.
+
+        The first result holds per physical axis the live extent to slice to (None means all). The second holds the
+        physical axis of each logical dimension. A cut or a renumbering gives None.
+        """
         if self.renumbers or len(self.axes) != len(self.shape):
             return None
         if any(axis.stride != 1 or axis.live is not None for axis in self.axes):
@@ -255,7 +267,7 @@ class IndexMap:
         return self.permutation() == tuple(range(len(self.shape)))
 
     def size(self, names: Mapping[str, int]) -> int:
-        """The number of cells of the laid-out buffer with the shape's symbols bound to ``names``."""
+        """The cell count of the buffer. ``names`` binds the shape symbols."""
         return math.prod(eval_index(extent, names, "extents") for extent in self.extents())
 
     def with_shape(self, shape: Sequence[str]) -> "IndexMap":
@@ -271,8 +283,10 @@ def divides(axes: Sequence[Axis], extent: str) -> bool:
 
 
 def rows_outermost(layout: IndexMap) -> bool:
-    """Whether the laid-out buffer keeps logical dimension 0 as its outermost, uncut axis: a collective that
-    deals the buffer out in equal rank chunks then deals out whole logical rows."""
+    """Whether logical dimension 0 stays the outermost uncut axis.
+
+    A collective with equal rank chunks then moves whole logical rows.
+    """
     first = layout.axes[0]
     renumbered = {name for renumber in layout.renumbers for name in renumber.axes}
     alone = sum(axis.dim == 0 for axis in layout.axes) == 1

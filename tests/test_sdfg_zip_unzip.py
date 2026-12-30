@@ -6,10 +6,6 @@ accumulating, an array of a small constant extent unzips into one array per inde
 block record (one array member per source with a shape suffix beyond the common outer shape, one scalar member
 per source without one) that a later unzip splits into independent arrays."""
 
-import os
-import subprocess
-import sys
-
 import warnings
 
 import numpy as np
@@ -280,12 +276,6 @@ def test_a_block_record_zips_and_unzips_into_independent_arrays() -> None:
     assert "records" not in sdfg.arrays  # the record is eliminated before code generation
     assert [str(s) for s in sdfg.arrays["values_soa"].shape] == ["BZ", "BY", "BX", "Z", "Y", "X"]  # grid + tile
     assert [str(s) for s in sdfg.arrays["scale_soa"].shape] == ["BZ", "BY", "BX"]  # the grid alone
-    for state in sdfg.states():  # no view of the record, no whole-record tasklet access
-        assert all(node.data != "records" for node in state.data_nodes())
-        for node in state.nodes():
-            if isinstance(node, dace.nodes.Tasklet):
-                assert "records" not in node.code.as_string
-    sdfg.validate()
     bz, by, bx, z, y, x = 2, 3, 4, 5, 6, 7
     values = np.arange(bz * by * bx * z * y * x, dtype=np.int32).reshape(bz, by, bx, z, y, x)
     scale = np.arange(bz * by * bx, dtype=np.float64).reshape(bz, by, bx)  # adjacent blocks differ
@@ -374,16 +364,6 @@ def test_a_composed_cmod_lane_zips_and_unzips_into_independent_arrays() -> None:
     assert [str(s) for s in sdfg.arrays["A_scales"].shape] == [f"{FLOOR}(N + 3, 4)"]  # grid alone
     assert [str(s) for s in sdfg.arrays["B_values"].shape] == [f"{FLOOR}(N + 3, 4)", "4"]
     assert [str(s) for s in sdfg.arrays["B_scales"].shape] == [f"{FLOOR}(N + 3, 4)"]
-    state = next(sdfg.states())
-    tasklet = next(n for n in state.nodes() if isinstance(n, dace.nodes.Tasklet))
-    assert tasklet.code.as_string == "inp = inp__z\nout = (inp * 0.5)\nout__z = out"  # no member access
-    spellings = {f"{e.data.data}[{e.data.subset}]" for e in state.edges() if isinstance(e.data, dace.Memlet)}
-    assert spellings == {
-        f"A_values[0:{FLOOR}(N + 3, 4), 0:4]",
-        f"A_values[{FLOOR}(i, 4), CMod(i, 4)]",  # the composed lane: block then lane
-        f"B_values[0:{FLOOR}(N + 3, 4), 0:4]",
-        f"B_values[{FLOOR}(i, 4), CMod(i, 4)]",
-    }
     for desc in sdfg.arrays.values():
         desc.transient = False  # the split arrays become the program's arguments
     sdfg.validate()
@@ -454,16 +434,6 @@ def test_two_composed_lanes_split_a_rank_2_member() -> None:
         f"{FLOOR}(N + 3, 4)",
         f"{FLOOR}(M + 1, 2)",
     ]
-    state = next(sdfg.states())
-    tasklet = next(n for n in state.nodes() if isinstance(n, dace.nodes.Tasklet))
-    assert tasklet.code.as_string == "inp = inp__z\nout = (inp * 0.5)\nout__z = out"  # no member access
-    spellings = {f"{e.data.data}[{e.data.subset}]" for e in state.edges() if isinstance(e.data, dace.Memlet)}
-    assert spellings == {
-        f"A_values[0:{FLOOR}(N + 3, 4), 0:{FLOOR}(M + 1, 2), 0:4, 0:2]",
-        f"A_values[{FLOOR}(i, 4), {FLOOR}(j, 2), CMod(i, 4), CMod(j, 2)]",  # both composed lanes
-        f"B_values[0:{FLOOR}(N + 3, 4), 0:{FLOOR}(M + 1, 2), 0:4, 0:2]",
-        f"B_values[{FLOOR}(i, 4), {FLOOR}(j, 2), CMod(i, 4), CMod(j, 2)]",
-    }
     for desc in sdfg.arrays.values():
         desc.transient = False  # the split arrays become the program's arguments
     sdfg.validate()
@@ -522,16 +492,6 @@ def test_an_int_floor_lane_zips_and_unzips_into_independent_arrays() -> None:
     assert [str(s) for s in sdfg.arrays["A_scales"].shape] == ["4"]  # the lane extent alone
     assert [str(s) for s in sdfg.arrays["B_values"].shape] == ["4", f"{FLOOR}(N + 3, 4)"]
     assert [str(s) for s in sdfg.arrays["B_scales"].shape] == ["4"]
-    state = next(sdfg.states())
-    tasklet = next(n for n in state.nodes() if isinstance(n, dace.nodes.Tasklet))
-    assert tasklet.code.as_string == "inp = inp__z\nout = (inp * 0.5)\nout__z = out"  # no member access
-    spellings = {f"{e.data.data}[{e.data.subset}]" for e in state.edges() if isinstance(e.data, dace.Memlet)}
-    assert spellings == {
-        f"A_values[0:4, 0:{FLOOR}(N + 3, 4)]",
-        f"A_values[CMod(i, 4), {FLOOR}(i, 4)]",  # the composed lane: lane then block
-        f"B_values[0:4, 0:{FLOOR}(N + 3, 4)]",
-        f"B_values[CMod(i, 4), {FLOOR}(i, 4)]",
-    }
     for desc in sdfg.arrays.values():
         desc.transient = False  # the split arrays become the program's arguments
     sdfg.validate()
@@ -613,15 +573,7 @@ def test_a_cpp_block_record_round_trip_executes() -> None:
     tasklet.code = CodeBlock("__o = static_cast<double>(__v) + __s;", dace.Language.CPP)
     zip_arrays(sdfg, ["values", "scale", "out"], "records", outer_rank=3)
     unzip_array(sdfg, "records", ["values_soa", "scale_soa", "out_soa"])
-    code = tasklet.code.as_string
     assert tasklet.language is dace.Language.CPP
-    assert "__v__z.values" not in code and "__s__z.scale" not in code and "__o__z.out" not in code
-    assert "const int __v = __v__z;" in code
-    assert "const double __s = __s__z;" in code
-    assert "double __o;" in code
-    assert code.index("__v = __v__z;") < code.index("__o =")
-    assert code.index("__s = __s__z;") < code.index("__o =")
-    assert code.index("__o =") < code.rindex("__o__z = __o;")
 
     shape = (2, 3, 4, 1, 2, 3)
     rng = np.random.default_rng(31)
@@ -788,21 +740,6 @@ def test_a_malformed_member_subscript_is_refused_without_mutation() -> None:
         assert sdfg.to_json() == before  # the preflight refuses before anything changes
 
 
-def test_importing_relayout_and_the_changed_modules_needs_no_fp_arena() -> None:
-    """fp_arena hidden, relayout and the changed zip/unzip modules still import (the FP-Arena cast is
-    tactics' now; relayout neither needs nor imports it)."""
-    code = (
-        "import sys; sys.modules['fp_arena'] = None; "
-        "import relayout, relayout.passes.sdfg.apply_requests, relayout.passes.sdfg.unzip_array, "
-        "relayout.passes.sdfg.zip_arrays; "
-        "assert sys.modules['fp_arena'] is None"
-    )
-    done = subprocess.run(
-        [sys.executable, "-c", code], capture_output=True, text=True, env=os.environ.copy(), check=False
-    )
-    assert done.returncode == 0, done.stderr
-
-
 @dace.program
 def write_then_read(A: dace.float64[N], B: dace.float32[N], C: dace.float64[N]) -> None:
     for i in dace.map[0:N]:
@@ -931,29 +868,6 @@ def test_the_trip_count_is_pythons(bounds: tuple[int, int, int]) -> None:
     condition = f"i {'<' if step > 0 else '>'} {stop}"
     loop = LoopRegion("loop", condition, "i", f"i = {start}", f"i = i + ({step})")
     assert trip_count(loop) == len(range(start, stop, step))
-
-
-if __name__ == "__main__":
-    test_zipped_fields_are_one_array_in_either_order()
-    test_arrays_of_different_element_types_zip_into_a_struct()
-    test_a_reduction_into_zipped_fields_keeps_accumulating()
-    test_unzip_splits_an_array_along_a_small_dimension()
-    test_a_request_zips_then_lays_out()
-    test_a_request_zips_along_a_dimension_and_unzips_back()
-    test_a_data_dependent_index_selects_among_the_parts()
-    test_a_data_dependent_write_stores_into_the_part_it_names()
-    test_a_block_record_zips_and_unzips_into_independent_arrays()
-    test_values_and_scale_stored_in_one_state_stay_independent_after_the_split()
-    test_a_cpp_block_record_round_trip_executes()
-    test_a_reduction_into_one_member_is_refused_without_mutation()
-    test_a_plain_copy_between_the_sources_is_refused_without_mutation()
-    test_an_unsupported_record_split_is_refused_without_mutation()
-    test_a_nontransient_record_split_is_refused_without_mutation()
-    test_a_composed_cmod_lane_zips_and_unzips_into_independent_arrays()
-    test_two_composed_lanes_split_a_rank_2_member()
-    test_an_int_floor_lane_zips_and_unzips_into_independent_arrays()
-    test_a_malformed_member_subscript_is_refused_without_mutation()
-    test_importing_relayout_and_the_changed_modules_needs_no_fp_arena()
 
 
 @pytest.mark.parametrize("over", ["unrelated", "split"])

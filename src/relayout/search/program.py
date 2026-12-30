@@ -2,10 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """A program as the layout search sees it: a line of kernels, one map nest per state.
 
-:func:`kernel_per_state` splits states until each holds one top-level map nest; :func:`line_graph`
-reads the kernels in program order (a loop whose body is a line contributes its body's kernels, tagged
-with the loop, which keeps one layout: :func:`locked_transitions`). :func:`extract_nest` cuts one kernel
-out into a runnable SDFG and :func:`nest_arguments` fills its arguments, to measure or count it alone.
+:func:`kernel_per_state` splits states. :func:`line_graph` reads the kernels in program order. A loop body keeps one
+layout (:func:`locked_transitions`). :func:`extract_nest` cuts one kernel out as a runnable SDFG.
+:func:`nest_arguments` fills its arguments.
 """
 
 import math
@@ -47,7 +46,7 @@ def nest_entries(state: SDFGState) -> list[nodes.MapEntry]:
 
 
 def kernel_per_state(sdfg: dace.SDFG) -> int:
-    """Split every state holding several top-level map nests into one state per nest; returns the
+    """Split every state holding several top-level map nests into one state per nest. Returns the
     number of splits."""
     splits = 0
     while True:
@@ -68,7 +67,7 @@ def kernel_per_state(sdfg: dace.SDFG) -> int:
 
 @dataclass(frozen=True, slots=True)
 class Kernel:
-    """One map nest of the line, at position ``index``, in the body of ``loop`` (or at top level)."""
+    """One map nest of the line at ``index``, in ``loop`` or at top level."""
 
     state: SDFGState
     entry: nodes.MapEntry
@@ -99,7 +98,7 @@ def works_outside(state: SDFGState, entry: nodes.MapEntry | None) -> bool:
 
 
 def collect(region: ControlFlowRegion, kernels: list[Kernel], loop: LoopRegion | None) -> None:
-    """Append the kernels of ``region``, a line of states and loops whose bodies are lines."""
+    """Append the kernels of ``region``, a line of states and loops."""
     block = region.start_block if region.number_of_nodes() else None
     seen = set()
     while block is not None:
@@ -146,8 +145,10 @@ def loop_spans(kernels: list[Kernel]) -> list[tuple[int, int]]:
 
 
 def locked_transitions(kernels: list[Kernel]) -> set[int]:
-    """The kernels ``k`` that keep the layout of ``k - 1``: those inside a loop body after its first, so
-    a loop runs in one layout and its relayouts land outside it."""
+    """The kernels ``k`` that keep the layout of ``k - 1``.
+
+    These are the later kernels of a loop body, so relayouts land outside the loop.
+    """
     return {k for start, end in loop_spans(kernels) for k in range(start + 1, end)}
 
 
@@ -194,8 +195,7 @@ def evaluate(value: object, symbols: dict[str, int]) -> int | None:
 
 
 def index_bound(sdfg: dace.SDFG, symbols: dict[str, int]) -> int:
-    """The smallest extent of an argument array: an integer argument may index any of them, so its fill
-    stays below (8 at most)."""
+    """A bound below every argument array extent, at most 8, for integer arguments."""
     extents = [8]
     for desc in sdfg.arrays.values():
         values = [evaluate(extent, symbols) for extent in desc.shape]

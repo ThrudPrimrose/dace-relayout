@@ -1,10 +1,10 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""``unzip``: an array split along a dimension of constant extent into one array per index, the counterpart of
-:mod:`relayout.passes.sdfg.unzip_array`. An access ``W[i, c]`` with a constant ``c`` on the dimension reads part
-``c`` (``W_c[i]``); a data-dependent index picks its part at run time (``(W_0, W_1)[c][i]``), read or written. A
-use of the whole array or of a range along the dimension is refused. An argument keeps its array for the
-caller, converted into the parts at the entry and back at the exit; a local's definition becomes its parts'.
+"""``unzip`` splits an array along a dimension of constant extent into one array per index.
+
+``W[i, 1]`` reads ``W_1[i]``. A data-dependent index picks the part at run time. A use of the whole array or of a
+range along that dimension is refused. An argument converts into the parts at entry and back at exit. A local
+definition becomes one definition per part. :mod:`relayout.passes.sdfg.unzip_array` is the SDFG counterpart.
 """
 
 import ast
@@ -41,7 +41,7 @@ __all__ = ["unzip_array"]
 
 
 def part_moves(name: str, parts: Sequence[str], dim: int, shape: Sequence[str], inward: bool) -> list[ast.stmt]:
-    """Loops copying ``name`` into its parts (``inward``: the parts back into ``name``); a part of a rank-1
+    """Loops copying ``name`` into its parts (``inward``: the parts back into ``name``). A part of a rank-1
     array holds its one cell at index 0."""
     rest = [extent for k, extent in enumerate(shape) if k != dim]
     params = [f"__r{d}" for d in range(len(rest))]
@@ -95,9 +95,10 @@ def unzip_array(
     arrays: Mapping[str, Array],
     function: str | None = None,
 ) -> list[str]:
-    """Split array ``name`` of ``tree``'s function (shape and element type in ``arrays``) along dimension ``dim``
-    (constant extent ``len(into)``) into one array per index, ``into[c]`` holding ``name[..., c, ...]`` (see the
-    module docstring)."""
+    """Split array ``name`` along dimension ``dim`` into one array per index.
+
+    ``into[c]`` holds ``name[..., c, ...]``. The extent of ``dim`` must be ``len(into)``.
+    """
     func = kernel(tree, function)
     spec = arrays.get(name)
     if spec is None:

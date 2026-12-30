@@ -1,19 +1,17 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""How a library call absorbs a laid-out operand, independent of the pass.
+"""How a library call absorbs a permuted operand.
 
-An operand ``X`` stored permuted is the buffer ``S = transpose(X, perm)``: axis ``k`` of ``S`` is axis
-``perm[k]`` of ``X`` (:meth:`relayout.layout.IndexMap.permutation`). A call on ``X`` becomes the same
-call on ``S`` with its axis arguments renamed: a transpose composes, an einsum operand reorders its
-subscripts, a contraction or a reduction renames its axes, a 2-D BLAS operand flips its transpose
-flag. Each rule is a pure function of the call's arguments; the Python and SDFG passes apply them
-to their own call forms. A layout that is not a permutation is not absorbed by any call: the pass
-converts the operand (:mod:`relayout.convert`) or refuses.
+``X`` stored permuted is the buffer ``S = transpose(X, perm)``. So axis ``k`` of ``S`` is axis ``perm[k]`` of ``X``.
+A call on ``X`` becomes the same call on ``S`` with renamed axes. A transpose composes. An einsum operand reorders
+its subscripts. A contraction or reduction renames its axes. A 2-D BLAS operand flips its transpose flag. The Python
+and SDFG passes share these rules. No call absorbs another layout, so the pass converts the operand
+(:mod:`relayout.convert`) or refuses.
 """
 
 from collections.abc import Sequence
 
-__all__ = ["contracted_axes", "einsum_operand", "flips_transpose", "inverse", "transpose_axes"]
+__all__ = ["einsum_operand", "flips_transpose", "inverse", "transpose_axes"]
 
 
 def inverse(perm: Sequence[int]) -> tuple[int, ...]:
@@ -29,11 +27,11 @@ def inverse(perm: Sequence[int]) -> tuple[int, ...]:
 
 
 def transpose_axes(axes: Sequence[int], perm: Sequence[int]) -> tuple[int, ...]:
-    """Rewrite ``transpose(X, axes)`` as a transpose of ``S = transpose(X, perm)``.
+    """Rename logical axes of ``X`` to axes of ``S = transpose(X, perm)``.
 
-    :param axes: Logical transpose axes.
+    :param axes: Logical axis indices.
     :param perm: Stored layout permutation of ``X``.
-    :return: Composed transpose axes on ``S``.
+    :return: The same axes on ``S``.
     """
     back = inverse(perm)
     return tuple(back[axis] for axis in axes)
@@ -50,17 +48,6 @@ def einsum_operand(subscripts: str, perm: Sequence[int]) -> str:
     if len(subscripts) != len(perm):
         raise ValueError(f"einsum operand {subscripts!r} has {len(subscripts)} axes, the layout {len(perm)}")
     return "".join(subscripts[axis] for axis in perm)
-
-
-def contracted_axes(axes: Sequence[int], perm: Sequence[int]) -> tuple[int, ...]:
-    """Map logical contraction or reduction axes of ``X`` to axes of ``S = transpose(X, perm)``.
-
-    :param axes: Logical axis indices.
-    :param perm: Stored layout permutation of ``X``.
-    :return: Corresponding axis indices on ``S``.
-    """
-    back = inverse(perm)
-    return tuple(back[axis] for axis in axes)
 
 
 def flips_transpose(perm: Sequence[int]) -> bool:

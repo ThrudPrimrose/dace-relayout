@@ -1,7 +1,9 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""How the symmetric BLAS library nodes (``Syrk``, ``Symm``, only in dace-extended) take an operand stored permuted.
-Imported by :mod:`relayout.passes.sdfg.library_rules` on dace-extended only.
+"""How ``Syrk`` and ``Symm`` take a permuted operand.
+
+These nodes exist in dace-extended only, so :mod:`relayout.passes.sdfg.library_rules` imports this module there
+only.
 """
 
 from collections.abc import Callable
@@ -18,9 +20,11 @@ __all__ = ["SYMMETRIC_RULES"]
 
 
 def syrk_rule(state: SDFGState, node: Syrk, connector: str, perm: tuple[int, ...], output: bool) -> None:
-    """``C = alpha op(A) op(A)^T + beta C``: ``A`` stored transposed toggles ``transA``; ``C`` stored transposed
-    keeps the same symmetric update in the other triangle (``uplo``), flipped once, on its output edge. A prior value
-    from another array than ``C`` is refused."""
+    """``C = alpha op(A) op(A)^T + beta C``.
+
+    A transposed ``A`` toggles ``transA``. A transposed ``C`` flips ``uplo`` once on the output edge. A prior value
+    from another array is refused.
+    """
     if not flips_transpose(perm):
         return
     if connector == "_A":
@@ -33,7 +37,7 @@ def syrk_rule(state: SDFGState, node: Syrk, connector: str, perm: tuple[int, ...
 
 def symm_rule(state: SDFGState, node: Symm, connector: str, perm: tuple[int, ...], output: bool) -> None:
     """``C = alpha A B + beta C`` with ``A`` symmetric: ``A`` stored transposed is the same matrix with its
-    other triangle referenced (``uplo``); ``B`` or ``C`` stored transposed has no flag and is refused."""
+    other triangle referenced (``uplo``). ``B`` or ``C`` stored transposed has no flag and is refused."""
     if not flips_transpose(perm):
         return
     if connector != "_A":

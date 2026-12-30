@@ -1,14 +1,14 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A complex product on split operands as real ones, so BLAS keeps running at the parts' precision.
+"""Write a complex product on split operands as real products, so BLAS keeps running.
 
-``C = alpha op(A) op(B) + beta C`` has ``C_re = A_re B_re - A_im B_im`` and ``C_im = A_re B_im + A_im B_re``
-(``op`` is the transposition flag of the node, which each real product keeps). A conjugating ``Dot``
-flips the sign of the two terms holding ``A_im``. A real operand has no imaginary part, so its terms go.
-With real ``alpha`` and ``beta`` the products write the parts of ``C`` in turn: the first takes ``beta``,
-the second runs after it and adds to it (``beta = 1``). With a complex coefficient, a sum into ``C``
-(``wcr``) or a product that takes no ``beta`` (:data:`WRITE_ONLY`), the products fill transients first and one map combines
-them with the coefficients. ``MatMul``, ``Gemm``, ``BatchedMatMul``, ``Gemv`` and ``Dot`` split.
+``C = alpha op(A) op(B) + beta C`` gives ``C_re = A_re B_re - A_im B_im`` and ``C_im = A_re B_im + A_im B_re``. Each
+real product keeps the transpose flags. A conjugating ``Dot`` flips the sign of the terms with ``A_im``. A real
+operand drops its imaginary terms.
+
+With real ``alpha`` and ``beta``, the products write ``C`` in turn. The first takes ``beta`` and the second adds.
+Otherwise the products fill transients and one map combines them. That covers complex coefficients, ``wcr`` sums and
+products without ``beta`` (:data:`WRITE_ONLY`). ``MatMul``, ``Gemm``, ``BatchedMatMul``, ``Gemv`` and ``Dot`` split.
 """
 
 import copy
@@ -48,8 +48,8 @@ PRODUCT_NODES = {
     "Dot": Connectors("_x", "_y", None, "_result"),
 }
 
-#: The products that only write their result: ``Dot`` takes no ``beta``, and spcl's ``BatchedMatMul`` drops ``alpha`` and
-#: ``beta`` on the CPU and takes no ordering edge. Each term gets a transient of its own.
+#: These only write their result. ``Dot`` has no ``beta``. spcl's ``BatchedMatMul`` drops it on CPU. Each term gets
+#: a transient.
 WRITE_ONLY = frozenset({"Dot"} if EXTENDED else {"Dot", "BatchedMatMul"})
 
 #: Per part of the result, its terms: the parts of A and B (0 real, 1 imaginary) multiplied and the sign.
@@ -90,7 +90,7 @@ class Product:
 
 
 def access_end(state: SDFGState, edge: Edge, node: nodes.Node) -> nodes.AccessNode | None:
-    """The access node at the far end of ``edge``'s memlet path from ``node``, when the memlet names it."""
+    """The access node at the far end of the memlet path of ``edge``, when the memlet names it."""
     path = state.memlet_path(edge)
     end = path[0].src if edge.dst is node else path[-1].dst
     if not isinstance(end, nodes.AccessNode) or edge.data.data != end.data or edge.data.other_subset is not None:
@@ -143,7 +143,7 @@ def product_of(state: SDFGState, node: ProductNode, parts: Mapping[str, tuple[st
 
 
 def number(coefficient: object) -> complex:
-    """A coefficient of a product, a DaCe property that may hold a symbolic value; NaN, equal to none, for a symbol."""
+    """A coefficient of a product, a DaCe property that may hold a symbolic value. NaN, equal to none, for a symbol."""
     try:
         return complex(coefficient)  # type: ignore[call-overload, no-any-return]
     except TypeError:
@@ -156,9 +156,11 @@ def split_gemm(
     parts: Mapping[str, tuple[str, ...]],
     twins: Mapping[nodes.Node, tuple[nodes.Node, nodes.Node]],
 ) -> tuple[list[nodes.Node], list[nodes.Node]]:
-    """Replace ``product`` of ``state`` by real ones on the part access nodes ``twins`` holds (see the
-    module). Returns the new nodes an ordering edge into the node must precede and those an ordering edge
-    out of it must follow."""
+    """Replace ``product`` by real products on the part access nodes of ``twins``.
+
+    Returns the new nodes that ordering edges into the node must precede, and those that ordering edges out must
+    follow.
+    """
     node = product.node
     kind = type(node).__name__
     sources = [state.memlet_path(edge)[0].src for edge in (product.a, product.b)]
@@ -256,7 +258,7 @@ def split_gemm(
 
 
 def set_coefficients(node: ProductNode, alpha: float, beta: float) -> None:
-    """``alpha`` and ``beta`` of a real product; a ``Dot`` has neither, and the combining map applies them."""
+    """``alpha`` and ``beta`` of a real product. A ``Dot`` has neither, and the combining map applies them."""
     names = {p.attr_name for p, _ in node.properties()}
     if "alpha" in names:
         node.alpha, node.beta = alpha, beta
@@ -276,7 +278,7 @@ def transient(state: SDFGState, product: Product, parts: Mapping[str, tuple[str,
 
 
 def scaled(factor: complex, re: str, im: str) -> tuple[list[str], list[str]]:
-    """The signed terms ``factor * (re + i im)`` adds to the real and to the imaginary part."""
+    """The signed terms of ``factor * (re + i im)``, for the real and the imaginary part."""
     out: tuple[list[str], list[str]] = ([], [])
     for target, coefficient, value in (
         (0, factor.real, re),
@@ -298,9 +300,11 @@ def combine(
     staged: Sequence[Sequence[tuple[nodes.AccessNode, float]]],
     twins: Mapping[nodes.Node, tuple[nodes.Node, nodes.Node]],
 ) -> tuple[list[nodes.Node], nodes.Node]:
-    """A map writing ``alpha P + beta C`` into both parts of the result from the staged terms of ``P`` (each
-    with its sign), reading the old parts of ``C`` in the same tasklet that writes them. Returns the new
-    access nodes that read the old result outside the node's own input, and the map's exit."""
+    """Build a map that writes ``alpha P + beta C`` into both parts from the staged terms.
+
+    One tasklet reads and writes the old parts of ``C``. Returns the new access nodes that read the old result and
+    the map exit.
+    """
     label = product.node.label
     ranges = as_range(product.out.data.subset)
     sizes = ranges.size()
@@ -361,7 +365,7 @@ def combine(
 
 
 def remove_paths(state: SDFGState, product: Product) -> None:
-    """Remove the memlet paths of the replaced node, keeping each scope connector another edge still uses."""
+    """Remove the memlet paths of the replaced node. Keep scope connectors that other edges use."""
     edges = [e for e in (product.a, product.b, product.into) if e is not None]
     for edge in edges:
         for step in reversed(state.memlet_path(edge)):
@@ -395,12 +399,12 @@ class Group:
 
 
 def mergeable_products(state: SDFGState, by_part: Mapping[str, tuple[str, int]]) -> list[Group]:
-    """The groups of real products of ``state`` that are one complex ``MatMul`` or ``Gemm`` with real
-    coefficients on the parts of ``by_part`` (part -> complex array, part index).
+    """The groups of four real products that form one complex ``MatMul`` or ``Gemm``.
 
-    All four read the parts of the two operands through the same access nodes, subsets and transpositions and scale by
-    one ``alpha``, both parts of the result have one subset (a ``Gemm`` reads the old result there too) and one
-    ``beta``, and only the second product reads what the first wrote."""
+    They read both operand parts through the same access nodes, subsets and transpositions. They share one
+    ``alpha``. Both result parts share one subset and one ``beta``. Only the second product reads what the first
+    wrote.
+    """
     chains: dict[object, list[tuple[int, dict[tuple[int, int], ProductNode], nodes.AccessNode]]] = {}
     products: list[ProductNode] = [n for n in state.nodes() if isinstance(n, MatMul | Gemm)]
     for second in [n for n in products if n.beta == 1]:
@@ -421,7 +425,7 @@ def mergeable_products(state: SDFGState, by_part: Mapping[str, tuple[str, int]])
         found: dict[tuple[int, int], ProductNode] = {}
         #: The operands, their transposition flags and the coefficient.
         operands: set[tuple[object, ...]] = set()
-        #: (side, part) -> the access nodes and subsets it is read through; then the subsets written.
+        #: (side, part) -> the access nodes and subsets it is read through. Then the subsets written.
         read: dict[tuple[str, int], set[tuple[nodes.Node, str]]] = {}
         written: set[str] = set()
         for node, (i, j, sign) in zip((first, second), TERMS[c], strict=True):
@@ -463,10 +467,11 @@ def mergeable_products(state: SDFGState, by_part: Mapping[str, tuple[str, int]])
 
 
 def merge_gemms(state: SDFGState, by_part: Mapping[str, tuple[str, int]]) -> None:
-    """Each :func:`mergeable_products` group replaced by one complex product: it reads the complex
-    operands through their real parts' access nodes and writes the complex result through the real part's
-    (memlets naming the complex arrays), which ``zip_complex`` then joins. The imaginary parts' access nodes stay,
-    ordered before or after the product as they were, so each still pairs with the real one of its own time."""
+    """Replace each :func:`mergeable_products` group by one complex product.
+
+    Its memlets go through the real part access nodes and name the complex arrays. ``zip_complex`` joins them later.
+    The imaginary access nodes stay in order, so each pairs with its real one.
+    """
     for group in mergeable_products(state, by_part):
         first = group.products[(0, 0)]
         second = group.products[(1, 1)]

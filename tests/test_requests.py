@@ -146,14 +146,6 @@ def test_a_default_zip_complex_takes_only_the_pairs_a_complex_type_holds() -> No
     assert set(state.arrays) == {"a", "n_re", "n_im", "m_re", "m_im"}
 
 
-if __name__ == "__main__":
-    test_a_request_is_its_operation_classes()
-    test_every_registered_action_round_trips_through_json()
-    test_a_malformed_operation_is_refused_by_its_entry({"action": "bogus"}, r"operations\[0\].action must be one of")
-    test_a_malformed_request_is_refused({"layout": {}}, r"\nlayout\n  Unexpected keyword argument")
-    test_the_json_schema_has_one_branch_per_action()
-
-
 def refusal(*operations: Mapping[str, object], grid: list[str] | None = None, ranks: int | None = None) -> str:
     """What a request on a 2-d array ``A`` refuses, through the public request interface."""
     raw = {"operations": list(operations)} | ({} if grid is None else {"startup": {"grid": grid}})

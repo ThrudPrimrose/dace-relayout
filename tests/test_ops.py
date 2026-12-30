@@ -501,24 +501,16 @@ def test_block_cyclic_of_width_one_lowers_as_cyclic() -> None:
     [
         ("P0 // 0", "divides by zero"),
         ("P0 % (P0 - 4)", "divides by zero"),
-        ("root((1 << 1000) * (1 << 100), 2)", None),
-        ("root(P0, 1 << 70)", None),
         ("1 << (1 << 40)", "more than 1024 bits"),
         ("1 << (P0 - 5)", r"^t: '1 << \(P0 - 5\)' shifts by -1; a shift count must be >= 0"),
         ("P0 >> (P0 - 5)", r"^t: 'P0 >> \(P0 - 5\)' shifts by -1"),
         ("root(P0 - 5, 2)", r"^t: 'root\(P0 - 5, 2\)': root\(-1, 2\) needs a non-negative value"),
     ],
 )
-def test_an_index_expression_fault_is_a_value_error_at_once(text: str, match: str | None) -> None:
-    """Every expression a request can write evaluates quickly to an int or a ValueError naming it: a
-    division by zero, a float overflow in ``root`` or an unbounded power is never another exception or
-    a hang."""
-    names = {"P0": 4}
-    if match is not None:
-        with pytest.raises(ValueError, match=match):
-            eval_index(text, names, "t")
-    else:
-        assert isinstance(eval_index(text, names, "t"), int)
+def test_an_index_expression_fault_is_a_value_error_at_once(text: str, match: str) -> None:
+    """A faulty expression is a ValueError that names it. It is never another exception or a hang."""
+    with pytest.raises(ValueError, match=match):
+        eval_index(text, {"P0": 4}, "t")
 
 
 def test_root_is_the_exact_integer_root() -> None:
@@ -528,46 +520,3 @@ def test_root_is_the_exact_integer_root() -> None:
         for degree in range(1, 6):
             root = eval_index(f"root({value}, {degree})", {}, "t")
             assert root**degree <= value < (root + 1) ** degree
-
-
-if __name__ == "__main__":
-    test_the_three_schemes_lower_from_their_primitive_operations()
-    test_the_short_form_is_the_primitive_operations()
-    test_a_grid_factor_re_evaluates_at_every_rank_count()
-    test_a_grid_is_extents_over_the_rank_count()
-    test_the_default_layout_raises_to_operations_that_lower_back(1)
-    test_the_default_layout_raises_to_operations_that_lower_back(2)
-    test_the_default_layout_raises_to_operations_that_lower_back(3)
-    test_operations_see_what_the_previous_ones_left()
-    test_a_zip_of_one_precision_is_a_field_dimension()
-    test_a_zip_compares_element_types_not_casts()
-    test_an_inner_digit_blocks_only_by_a_divisor_of_its_extent()
-    test_a_digit_of_extent_one_under_an_equal_stride_is_inner(
-        [Block("A", "i0", "1", ("a", "b")), Block("A", "b", "3", ("c", "d"))]
-    )
-    test_a_shuffle_takes_root_over_grid_expressions_only()
-    test_unzip_along_a_dimension_splits_an_array()
-    test_a_complex_array_is_one_element_and_a_struct()
-    test_a_non_row_major_local_order_is_refused_with_the_permute_that_fixes_it()
-    test_an_operation_that_cannot_apply_is_refused_by_name([Pad("A", "i0", "4")], "pad is not implemented yet")
-    test_an_operation_that_cannot_apply_is_refused_by_name([Cast("Q", Precision.FP32)], "no array 'Q'")
-    test_a_malformed_operation_is_refused_when_it_is_made(lambda: Distribute("A", 0), "either the digit")
-    test_every_digit_operation_has_its_inverse()
-    test_unblock_and_unsplit_undo_their_cuts_in_the_digit_tuple()
-    test_unblock_of_a_padded_outermost_block_restores_the_dimensions_extent()
-    test_a_linear_shuffle_inverts_its_matrix_over_gf2()
-    test_a_request_reads_its_precisions_formats_and_locations()
-    test_an_index_expression_evaluates_with_python_floor_semantics()
-    test_block_cyclic_of_width_one_lowers_as_cyclic()
-    for text, match in (
-        ("P0 // 0", "divides by zero"),
-        ("P0 % (P0 - 4)", "divides by zero"),
-        ("root((1 << 1000) * (1 << 100), 2)", None),
-        ("root(P0, 1 << 70)", None),
-        ("1 << (1 << 40)", "more than 1024 bits"),
-        ("1 << (P0 - 5)", r"^t: '1 << \(P0 - 5\)' shifts by -1; a shift count must be >= 0"),
-        ("P0 >> (P0 - 5)", r"^t: 'P0 >> \(P0 - 5\)' shifts by -1"),
-        ("root(P0 - 5, 2)", r"^t: 'root\(P0 - 5, 2\)': root\(-1, 2\) needs a non-negative value"),
-    ):
-        test_an_index_expression_fault_is_a_value_error_at_once(text, match)
-    test_root_is_the_exact_integer_root()

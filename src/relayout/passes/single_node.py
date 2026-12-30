@@ -1,9 +1,9 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""What a program rewrite carries out of a request, shared by the SDFG and the Python ``apply_requests``: the
-``cast``, ``zip`` / ``unzip`` and digit operations of one node. The rest belongs to whoever runs the program (a
-harness loads the libraries, scatters a distributed array to its ranks, replicates, places and formats), so a
-request naming it is refused by name rather than half applied.
+"""The part of a request that a program rewrite carries out alone.
+
+That is ``cast``, ``zip``, ``unzip`` and the digit operations of one node. The caller handles library loading,
+scattering, replication, placement and formats. So a rewrite refuses such a request instead of applying half of it.
 """
 
 from relayout.ops import Distribute, Format, Place, Replicate, Requests
@@ -15,7 +15,7 @@ CALLER_OPERATIONS = (Format, Distribute, Replicate, Place)
 
 
 def unapplied(requests: Requests) -> str | None:
-    """Why a program rewrite cannot carry ``requests`` out on its own, or None when it can."""
+    """Why a program rewrite cannot carry out ``requests`` alone, or None."""
     reasons = []
     if requests.distributed:
         reasons.append("a startup grid (a distributed run)")

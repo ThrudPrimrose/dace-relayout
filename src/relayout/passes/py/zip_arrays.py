@@ -1,9 +1,10 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""``zip``: arrays of one shape fused into one new local, stacked along a new dimension (one element type) or
-as a structured array with one member per array (different element types), the counterpart of
-:mod:`relayout.passes.sdfg.zip_arrays`. Arguments keep their arrays for the caller and are converted in and out
-(:func:`~relayout.passes.py.rewrite_accesses.move_array`); a local is moved in at its definition.
+"""``zip`` fuses arrays of one shape into one new local.
+
+Arrays of one element type stack along a new dimension. Otherwise the result is a structured array. Arguments are
+converted in and out (:func:`~relayout.passes.py.rewrite_accesses.move_array`). A local moves in at its definition.
+:mod:`relayout.passes.sdfg.zip_arrays` is the SDFG counterpart.
 """
 
 import ast
@@ -34,10 +35,11 @@ def zip_arrays(
     dim: int | None = None,
     function: str | None = None,
 ) -> str:
-    """Fuse arrays ``fields`` of ``tree``'s function (shapes and element types in ``arrays``) into the new local
-    ``into``: of one element type, stacked along a new dimension at ``dim`` (None: last; ``into[..., k]`` is
-    ``fields[k]``), the inverse of :func:`~relayout.passes.py.unzip_array.unzip_array`; of different ones, a
-    structured array with one member per field, named after it (:func:`zipped_array`). Returns ``into``."""
+    """Fuse ``fields`` into the new local ``into``. Returns ``into``.
+
+    One element type stacks along a new dimension at ``dim``, so ``into[..., k]`` is ``fields[k]``. None means last.
+    Different types give one struct member per field (:func:`zipped_array`).
+    """
     func = kernel(tree, function)
     if len(set(fields)) != len(fields):
         raise LayoutError(f"zip of {list(fields)}: a field is named twice")
@@ -57,8 +59,7 @@ def zip_arrays(
 def zipped_array(
     fields: Sequence[str], arrays: Mapping[str, Array], dim: int | None
 ) -> tuple[Array, str, list[Placement]]:
-    """The array a zip of ``fields`` makes, its element type as a numpy expression, and where each field lives
-    in it."""
+    """The zipped array, its element type as a numpy expression, and the place of each field."""
     specs = [arrays[field] for field in fields]
     shapes = {spec.shape for spec in specs}
     if len(shapes) != 1:

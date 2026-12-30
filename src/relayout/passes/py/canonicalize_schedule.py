@@ -1,16 +1,15 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The loops of a Python function after a layout: re-tiled to the blocks their arrays are cut into, untiled where
-a layout merged the blocks back, and reordered so the innermost loop walks the unit-stride axis; the counterpart
-of :mod:`relayout.passes.sdfg.canonicalize_schedule`.
+"""Fix the loops of a Python function after a layout.
 
-A layout rewrites accesses, not loops: a loop over ``j`` reading an array blocked by 4 reads
-``A[j // 4, j % 4]``. :func:`canonicalize_schedule` tiles such a loop by 4 (``for j_o``, then ``for j`` in
-``range(min(4, N - 4*j_o))``, ``j`` read as ``4*j_o + j``) so the access is ``A[j_o, j]``; a tiled nest whose
-accesses read only ``4*j_o + j`` (an unblocked array) merges back into one loop; then every perfect loop nest is
-ordered by stride, innermost the loop that indexes the last axis. Strip-mining keeps the order of the
-iterations; a reordering needs a nest whose iterations are independent (:func:`independent`), and keeps each
-loop inside the loops its bounds read.
+A layout rewrites accesses and leaves the loops. A loop over ``j`` on an array blocked by 4 reads ``A[j // 4, j %
+4]``. :func:`canonicalize_schedule` tiles it by 4, so the access reads ``A[j_o, j]``. A tiled nest that reads only
+``4*j_o + j`` merges into one loop. Then each perfect loop nest is ordered by stride. The innermost loop walks the
+last axis.
+
+Strip-mining keeps the iteration order. Reordering needs independent iterations (:func:`independent`). Each loop
+stays inside the loops that its bounds read. :mod:`relayout.passes.sdfg.canonicalize_schedule` does the same on an
+SDFG.
 """
 
 import ast
@@ -69,8 +68,10 @@ def loops_with_enclosing(func: ast.FunctionDef) -> list[tuple[ast.For, set[str]]
 
 
 class Blocks(ast.NodeTransformer):
-    """``(width*outer + inner) // width`` read as ``outer`` and ``(width*outer + inner) % width`` as ``inner``,
-    knowing ``0 <= inner < width``."""
+    """Read ``(width*outer + inner) // width`` as ``outer`` and ``% width`` as ``inner``.
+
+    It relies on ``0 <= inner < width``.
+    """
 
     def __init__(self, outer: str, inner: str, width: int) -> None:
         self.tiled = {outer: width, inner: 1}
@@ -85,8 +86,7 @@ class Blocks(ast.NodeTransformer):
 
 
 def simplify_tiles(func: ast.FunctionDef) -> None:
-    """Every access through a tile (``width*outer + inner``, the inner loop over ``range(width)`` or
-    ``range(min(width, ...))``) read as its block index and offset."""
+    """Read every access through a tile ``width*outer + inner`` as its block index and offset."""
     for loop, enclosing in loops_with_enclosing(func):
         bounds = range_bounds(loop)
         if bounds is None or ast.unparse(bounds[0]) != "0":
@@ -103,9 +103,12 @@ def simplify_tiles(func: ast.FunctionDef) -> None:
 
 
 def block_widths(loop: ast.For, taken: set[str]) -> int | None:
-    """The one constant ``b`` the body of ``loop`` (from 0 by 1) reads its variable through as ``p // b`` or
-    ``p % b``, when ``p_o`` is free, else None. A body that breaks (the break would leave one tile only) or that
-    rebinds its variable or a name of the bound (the tile reads the bound once per block) is not tiled."""
+    """The one constant ``b`` in ``p // b`` or ``p % b`` of ``loop``, or None.
+
+    The loop starts at 0 with step 1, and ``p_o`` is free. A body with a break is not tiled, as the break would
+    leave one tile only. A body that rebinds ``p`` or a bound name is not tiled, as the tile reads the bound once
+    per block.
+    """
     bounds = range_bounds(loop)
     if bounds is None or ast.unparse(bounds[0]) != "0" or not isinstance(loop.target, ast.Name):
         return None
@@ -136,9 +139,11 @@ class Replace(ast.NodeTransformer):
 
 
 def tile_by_block(loop: ast.For, width: int) -> None:
-    """Tile ``loop`` (``for p in range(hi)``) by ``width``: an outer loop over the block index ``p_o`` around an
-    inner one over the position in the block, ``p`` read as ``width*p_o + p``, so ``p // width`` is ``p_o`` and
-    ``p % width`` is ``p``."""
+    """Tile ``for p in range(hi)`` by ``width``.
+
+    The outer loop runs over the block index ``p_o``. The inner loop runs over the position in the block. ``p``
+    reads as ``width*p_o + p``.
+    """
     bounds = range_bounds(loop)
     assert bounds is not None and isinstance(loop.target, ast.Name)
     p, hi = loop.target.id, ast.unparse(bounds[1])
@@ -153,8 +158,11 @@ def tile_by_block(loop: ast.For, width: int) -> None:
 
 
 def untile(func: ast.FunctionDef) -> int:
-    """Merge a tile back into one loop: ``for p in range(width)`` directly inside ``for o in range(count)``,
-    both read only as ``width*o + p`` (an unblocked array), become ``for p in range(width*count)``."""
+    """Merge a tile into one loop.
+
+    ``for p in range(width)`` directly inside ``for o in range(count)`` becomes ``for p in range(width*count)``.
+    Both variables must appear only as ``width*o + p``.
+    """
     merged = 0
     for outer, _ in loops_with_enclosing(func):
         outer_bounds = range_bounds(outer)
@@ -170,12 +178,11 @@ def untile(func: ast.FunctionDef) -> int:
         assert isinstance(outer.target, ast.Name) and isinstance(inner.target, ast.Name)
         o, p = outer.target.id, inner.target.id
         if width is None or o in names_in(inner_bounds[1]) or breaks(inner.body) or leaks(func, outer, {o, p}):
-            continue  # a break leaves one tile (in the merged loop, all); a variable read after keeps another value
+            continue  # a break leaves one tile (in the merged loop, all). A variable read after keeps another value
 
         flat = "__relayout_flat"
         flatten = Flatten({o: width, p: 1}, flat)
-        # the block index and offset of the tile read through ``//`` and ``%`` first: an access of a blocked
-        # array keeps the tile variables, which is no unblocked access
+        # Read ``//`` and ``%`` of the tile first. A blocked access keeps the tile variables.
         blocks = Blocks(o, p, width)
         simplified = [flatten.visit(blocks.visit(copy.deepcopy(s))) for s in inner.body]
         body = [Replace(flat, p).visit(copy.deepcopy(s)) for s in simplified]
@@ -202,8 +209,10 @@ def pure_call(node: ast.Call) -> bool:
 
 
 def owns_iteration(dims: Sequence[ast.expr], params: Sequence[str]) -> bool:
-    """Whether an index names every loop variable of ``params`` alone, with a unit coefficient, in some
-    dimension: then each iteration of the nest owns the cell."""
+    """Whether each iteration of the nest owns its cell.
+
+    That holds when every variable of ``params`` indexes one dimension alone with a unit coefficient.
+    """
     alone = set()
     for dim in dims:
         form = linear(dim)
@@ -214,10 +223,11 @@ def owns_iteration(dims: Sequence[ast.expr], params: Sequence[str]) -> bool:
 
 
 def independent(func: ast.FunctionDef, nest: Sequence[ast.For], body: Sequence[ast.stmt]) -> bool:
-    """Whether the iterations of ``nest`` are independent, so any order of its loops computes the same: the body
-    is assignments only; every array it writes is accessed in it at one index, which names every loop variable
-    alone (each iteration owns its cells); a scalar it assigns is assigned before it is read and used nowhere
-    else; it calls only pure functions."""
+    """Whether the iterations of ``nest`` are independent, so any loop order gives the same result.
+
+    The body holds assignments only. Each written array has one index in the body, and that index owns the
+    iteration. A scalar is assigned before the read and used nowhere else. The body calls only pure functions.
+    """
     params = [loop.target.id for loop in nest if isinstance(loop.target, ast.Name)]
     if not all(isinstance(s, (ast.Assign, ast.AugAssign)) for s in body):
         return False
@@ -261,9 +271,11 @@ def independent(func: ast.FunctionDef, nest: Sequence[ast.For], body: Sequence[a
 
 
 def stride_order(nest: Sequence[ast.For], body: Sequence[ast.stmt]) -> list[int]:
-    """The loops of ``nest``, outermost first, ordered by stride: innermost the loop that indexes the last axis of
-    an array alone with a unit coefficient; ties by the offsets it is read with, then its position. A loop stays
-    inside every loop its bounds read."""
+    """The loops of ``nest``, outermost first, ordered by stride.
+
+    The innermost loop indexes the last axis of an array with a unit coefficient. Offsets and then position break
+    ties. A loop stays inside the loops that its bounds read.
+    """
     params = [loop.target.id for loop in nest if isinstance(loop.target, ast.Name)]
     score: dict[str, float] = {p: math.inf for p in params}
     offset: dict[str, int] = {p: 0 for p in params}
@@ -310,7 +322,7 @@ def perfect_nests(func: ast.FunctionDef) -> list[list[ast.For]]:
 
 
 def permute_by_stride(func: ast.FunctionDef) -> int:
-    """Reorder every perfect nest whose iterations are independent by :func:`stride_order`; returns the number
+    """Reorder every perfect nest whose iterations are independent by :func:`stride_order`. Returns the number
     reordered."""
     permuted = 0
     for nest in perfect_nests(func):
@@ -328,8 +340,9 @@ def permute_by_stride(func: ast.FunctionDef) -> int:
 
 
 def canonicalize_schedule(tree: ast.Module, function: str | None = None) -> int:
-    """Tile every loop of ``tree``'s function to the blocks its accesses read, then order every perfect loop nest
-    by stride; returns the number of loops tiled."""
+    """Tile each loop to the blocks its accesses read, then order perfect nests by stride. Returns the tiled loop
+    count.
+    """
     func = kernel(tree, function)
     while untile(func):
         pass

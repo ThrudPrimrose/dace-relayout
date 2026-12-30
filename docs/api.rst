@@ -19,6 +19,11 @@ Request Algebra & JSON Schema
    :undoc-members:
    :show-inheritance:
 
+.. automodule:: relayout.expr
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
 Conversion, Sparse Formats & Rules
 ----------------------------------
 
@@ -46,6 +51,26 @@ Transformation Passes
 ---------------------
 
 .. automodule:: relayout.passes.sdfg.apply_requests
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. automodule:: relayout.passes.sdfg.relayout_array
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. automodule:: relayout.passes.sdfg.zip_arrays
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. automodule:: relayout.passes.sdfg.unzip_array
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. automodule:: relayout.passes.sdfg.split_complex
    :members:
    :undoc-members:
    :show-inheritance:
@@ -79,6 +104,21 @@ Layout Search & Cost Analysis
    :show-inheritance:
 
 .. automodule:: relayout.search.measure
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. automodule:: relayout.search.program
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. automodule:: relayout.search.layouts
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. automodule:: relayout.search.candidates
    :members:
    :undoc-members:
    :show-inheritance:

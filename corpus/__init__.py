@@ -1,11 +1,12 @@
 # Copyright 2019-2026 ETH Zurich and the DaCe authors. All rights reserved.
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The relayout corpus: the input programs layout transformations are tested and benchmarked on, shipped as
-:mod:`relayout.corpus`. Each module holds a dace-numpy program, its numpy ``oracle``, ``make_inputs`` and a
-``run_closure`` binding fresh outputs; :mod:`omen_sse` is the OMEN SSE kernel (Python, Fortran, MPI), and
-``fortran/`` holds Fortran inputs no test reads. A module imports relayout only for the shared ``bind_run``
-sweep helper; the layouts tried on it live with the tests (``tests/layout_candidates.py``).
+"""The programs that layout transformations are tested and measured on.
+
+Each module holds a DaCe program, a numpy ``oracle``, ``make_inputs`` and ``run_closure``.
+``omen_sse`` holds the OMEN SSE kernel in Python, Fortran and MPI form.
+``fortran/`` holds Fortran inputs. No test reads them.
+The candidate layouts live in ``tests/layout_candidates.py``.
 """
 
 from collections.abc import Callable, Mapping
@@ -22,7 +23,7 @@ def bind_run(
     makers: Mapping[str, Callable[[], npt.NDArray[np.generic]]],
     symbols: Mapping[str, int],
 ) -> Callable[[dace.SDFG], dict[str, npt.NDArray[np.generic]]]:
-    """Copy inputs, build fresh outputs, call the SDFG, return the outputs."""
+    """Return a runner that copies the inputs, builds fresh outputs and calls the SDFG."""
 
     def run(sdfg: dace.SDFG) -> dict[str, npt.NDArray[np.generic]]:
         args: dict[str, object] = {name: value.copy() for name, value in inputs.items() if name not in makers}

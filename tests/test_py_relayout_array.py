@@ -362,36 +362,3 @@ def test_a_loop_that_counts_down_to_zero_indexes_without_a_wrap() -> None:
 
     assert "np.arange" not in rewritten(backward, transform).source
     check_as_original(backward, transform, None)
-
-
-if __name__ == "__main__":
-    for refused in (
-        {"operations": [{"action": "replicate", "array": "A"}]},
-        {"operations": [{"action": "place", "array": "A", "on": "device"}]},
-        {"startup": {"load": ["blas"]}, "operations": []},
-        {"operations": [{"action": "format", "array": "A", "to": "csr"}]},
-    ):
-        test_what_the_caller_carries_out_is_refused_by_name(refused)
-    test_laid_out_arguments_and_locals_compute_the_same(
-        [Permute("A", ("i1", "i0"))], [Pad("A", "i0", "2")], [Permute("A", ("i1", "i0"))]
-    )
-    test_laid_out_arguments_and_locals_compute_the_same(
-        [Block("A", "i1", "4", ("o", "f")), Shuffle("A", ("f",), ("3 - f",), ("3 - f",))],
-        [Pad("A", "i1", "1"), Permute("A", ("i1", "i0"))],
-        [Block("A", "i0", "2", ("o", "f")), Permute("A", ("f", "i1", "o"))],
-    )
-    for name in LAYOUT_CASES:
-        test_every_layout_case_computes_the_same_on_arguments_and_locals(name)
-    test_whole_array_uses_go_through_the_logical_view()
-    test_a_cut_array_used_whole_is_refused_by_its_line()
-    test_library_calls_take_a_permuted_operand_through_its_view()
-    test_a_json_request_lays_out_the_function()
-    test_a_cast_changes_the_element_type_before_the_layout()
-    test_a_local_is_cast_in_place_and_a_precision_numpy_lacks_is_refused()
-    test_an_argument_written_in_part_keeps_the_cells_the_function_leaves()
-    test_a_local_defined_by_an_expression_is_converted_in_and_negative_indices_count_from_the_end()
-    for name in ("permute", "pad"):
-        test_an_argument_written_through_a_view_it_binds_is_converted_out(name)
-    for name in ("block_ragged", "pad", "composed", "shuffle"):
-        test_an_index_negative_at_run_time_counts_from_the_end(name)
-    test_a_complex_array_casts_both_parts()

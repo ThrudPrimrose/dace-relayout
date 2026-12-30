@@ -1,16 +1,12 @@
 # Copyright 2019-2026 ETH Zurich and the DaCe authors. All rights reserved.
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""k12 Dimension-Lifted Transposition (DLT) -- a 1D 3-point stencil under a blocked layout.
+"""3-point stencil ``y[i] = w0*x[i-1] + w1*x[i] + w2*x[i+1]``.
 
-    y[i] = w0*x[i-1] + w1*x[i] + w2*x[i+1]
+The sweep applies dimension-lifted transposition to ``x``: block it into ``[N/V, V]``,
+then transpose to ``[V, N/V]``. The three shifted reads stay aligned across vector lanes.
 
-The DLT layout cuts the flat array ``x`` into ``[N/V, V]`` (Block) and transposes it to ``[V, N/V]``
-(Permute), so the V lanes of a vector read V consecutive blocks and the three shifted streams
-``x[i-1] / x[i] / x[i+1]`` stay aligned. The sweep exercises that layout over ``x`` for each V
-(a boundary-crossing neighbor access: the offset indices ``x[i-1]``/``x[i+1]`` cross block borders).
-
-Source: Henretty et al., CC'11 (data-layout transformation for SIMD stencils).
+Source: Henretty et al., CC'11.
 """
 
 from collections.abc import Callable
@@ -33,7 +29,7 @@ def stencil(x: dace.float64[N], y: dace.float64[N]) -> None:
 
 
 def oracle(x: npt.NDArray[numpy.float64]) -> dict[str, npt.NDArray[numpy.float64]]:
-    y = numpy.zeros_like(x)  # boundaries y[0], y[-1] are never written -> 0
+    y = numpy.zeros_like(x)  # the two boundaries stay 0
     y[1:-1] = W0 * x[:-2] + W1 * x[1:-1] + W2 * x[2:]
     return {"y": y}
 

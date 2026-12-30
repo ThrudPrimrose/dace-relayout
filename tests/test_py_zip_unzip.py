@@ -283,16 +283,3 @@ def test_an_unzip_refuses_a_new_axis_before_its_dimension() -> None:
         rewritten(
             species_new_axis, lambda tree: unzip_array(tree, "q", ["a", "b"], 1, {"q": Array(("N", "2"), "float64")})
         )
-
-
-if __name__ == "__main__":
-    test_zipped_fields_are_one_array_in_either_order()
-    test_arrays_of_different_element_types_zip_into_a_struct()
-    test_a_cast_before_a_zip_makes_a_struct_of_the_cast_types()
-    test_a_reduction_into_zipped_fields_keeps_accumulating()
-    test_unzip_splits_an_array_along_a_small_dimension()
-    test_a_request_zips_then_lays_out()
-    test_a_request_zips_along_a_dimension_and_unzips_back()
-    test_a_data_dependent_index_selects_among_the_parts()
-    test_a_data_dependent_write_stores_into_the_part_it_names()
-    test_a_cast_before_an_unzip_makes_parts_of_the_cast_type()

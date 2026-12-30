@@ -30,7 +30,8 @@ __all__ = ["UnblockDimensions"]
 
 @dataclass
 class UnblockDimensions(ppl.Pass):
-    """``unblock_map``: ``{array_name: (masks, factors)}`` -- the same mapping the Block transform used; length equals the original (unblocked) rank."""
+    """``unblock_map``: ``{array_name: (masks, factors)}``, the mapping the Block transform used. Its length is the
+    rank before blocking."""
 
     unblock_map: dict[str, tuple[list[bool], list[int]]]
 
@@ -45,7 +46,11 @@ class UnblockDimensions(ppl.Pass):
         return len(masks) + sum(1 for m in masks[:d] if m)
 
     def recover_extent(self, blocked_dim: SymbolicLike, factor: int) -> sympy.Basic:
-        """Invert Block's per-dimension division to recover the original extent: unwraps ``int_ceil``/``int_floor(E, factor)`` to ``E`` exactly, falling back to ``count * factor`` for a folded integer count."""
+        """Recover the original extent from the blocked one.
+
+        It unwraps ``int_ceil`` or ``int_floor(E, factor)`` to ``E``. A folded integer count gives ``count *
+        factor``.
+        """
         expr = dace.symbolic.pystr_to_symbolic(blocked_dim)
         if (
             type(expr).__name__ in ("int_ceil", "int_floor")
@@ -74,7 +79,7 @@ class UnblockDimensions(ppl.Pass):
                 f"UnblockDimensions: subset rank {len(ranges)} != expected blocked rank {expected} for masks {masks}"
             )
 
-        # Merge (outer, inner) -> outer*factor + inner; over-approximates for multi-tile outer ranges (not a form Block emits).
+        # Merge (outer, inner) -> outer*factor + inner. Over-approximates for multi-tile outer ranges (not a form Block emits).
         new_ranges = []
         for d, m in enumerate(masks):
             if not m:
@@ -119,7 +124,7 @@ class UnblockDimensions(ppl.Pass):
                     and edge.data.other_subset is not None
                     and any(isinstance(n, dace.nodes.AccessNode) and n.data == arr_name for n in (edge.src, edge.dst))
                 ):
-                    # The other side of a copy keeps its own subset; one that indexes ``arr_name`` would need unblocking
+                    # The other side of a copy keeps its own subset. One that indexes ``arr_name`` would need unblocking
                     raise NotImplementedError(f"UnblockDimensions: a copy into '{arr_name}' named after its source.")
                 if edge.data is not None and edge.data.data == arr_name:
                     new_subset = self.unblocked_subset(as_range(edge.data.subset), masks, factors)

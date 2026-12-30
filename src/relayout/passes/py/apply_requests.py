@@ -1,16 +1,15 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A request's operations carried out on a Python function: ``cast``, ``zip`` and ``unzip`` in program order, then
-every array a digit operation touched laid out
-(:func:`~relayout.passes.py.relayout_array.relayout_array`) and the MPI buffers packed once all are; the
-counterpart of :mod:`relayout.passes.sdfg.apply_requests`.
+"""Carry out a request on a Python function.
 
-The request's boundary fields read as on an SDFG, with a called function in place of a nested SDFG or library node:
+``cast``, ``zip`` and ``unzip`` run in program order. Then every array that a digit operation touched gets its
+layout. The MPI buffers are packed last. :mod:`relayout.passes.sdfg.apply_requests` does the same on an SDFG.
 
-- ``resident`` names the arguments the caller passes laid out (and cast): the function works on them in place, with
-  no conversion in or out;
-- ``keep_layout`` names the functions whose calls keep the original layout and element type: each requested array
-  a call takes goes in as a row-major copy of its original element type, copied back after the call;
+The boundary fields of a request mean:
+
+- ``resident`` names arguments that the caller passes laid out and cast. The function works on them in place.
+- ``keep_layout`` names functions that keep the original layout and element type. Their calls get row-major copies
+  of the requested arrays. The copies go back after the call.
 - ``schedule_cleanup`` runs :func:`~relayout.passes.py.canonicalize_schedule.canonicalize_schedule` at the end.
 """
 
@@ -52,16 +51,15 @@ __all__ = ["apply_requests"]
 def apply_requests(
     tree: ast.Module, requests: Requests, arrays: Mapping[str, Array], function: str | None = None
 ) -> dict[str, str]:
-    """Apply single-node layout, cast, zip, and unzip ``requests`` to a Python AST module in place.
+    """Apply single-node layout, cast, zip and unzip ``requests`` to a module in place.
 
     :param tree: Parsed Python AST containing the target function.
-    :param requests: Validated :class:`~relayout.ops.Requests`, with ``resident``, ``keep_layout`` and
-        ``schedule_cleanup`` read as the module docstring says.
+    :param requests: Validated :class:`~relayout.ops.Requests`. The module docstring explains its boundary fields.
     :param arrays: Mapping from array name to logical :class:`~relayout.passes.py.common.Array` descriptor.
     :param function: Optional function name in ``tree`` (defaults to the sole function definition).
     :return: Mapping from each requested array name to its active working variable name.
-    :raises LayoutError: If ``requests`` contains unsupported operations, a ``resident`` name is no laid-out argument
-        the request leaves whole, or a ``keep_layout`` name is called nowhere or where its copy cannot wrap the call.
+    :raises LayoutError: For an unsupported operation. Also for a ``resident`` name that is no whole laid-out
+        argument. Also for a ``keep_layout`` name that nothing calls or that a copy cannot wrap.
     """
     refusal = unapplied(requests)
     if refusal is not None:
@@ -127,14 +125,16 @@ SIMPLE_STATEMENTS = (ast.Assign, ast.AugAssign, ast.AnnAssign, ast.Expr)
 
 
 def own_calls(stmt: ast.stmt, keep: Sequence[str]) -> list[ast.Call]:
-    """The calls of the functions ``keep`` in ``stmt`` itself, not in the statements of its body."""
+    """The calls to the functions ``keep`` in ``stmt`` itself. Statements of its body do not count."""
     parts = [part for part in ast.iter_child_nodes(stmt) if not isinstance(part, ast.stmt)]
     return [n for part in parts for n in ast.walk(part) if isinstance(n, ast.Call) and ast.unparse(n.func) in keep]
 
 
 def cells_of(node: ast.AST, arrays: Mapping[str, Array]) -> set[str]:
-    """The arrays of ``arrays`` whose cells ``node`` reads other than one element at a time: their metadata
-    (``A.shape``) and single elements (``A[i, j]``) are values, which no layout changes."""
+    """The arrays that ``node`` reads other than one element at a time.
+
+    Metadata (``A.shape``) and single elements (``A[i, j]``) are values. No layout changes them.
+    """
     if isinstance(node, ast.Name):
         return {node.id} & arrays.keys()
     if isinstance(node, ast.Attribute) and node.attr in METADATA and isinstance(node.value, ast.Name):
@@ -147,11 +147,13 @@ def cells_of(node: ast.AST, arrays: Mapping[str, Array]) -> set[str]:
 
 
 def keep_calls(tree: ast.Module, func: ast.FunctionDef, keep: Sequence[str], arrays: Mapping[str, Array]) -> None:
-    """Each call in ``func`` to a function named in ``keep`` takes the original of every array of ``arrays`` it is
-    passed: a local row-major copy in the original element type, filled before the statement and copied back
-    after it (the callee may write it). An array the statement also uses outside those calls is refused, as that
-    use would miss what a callee writes. The copies are element loops, which the later passes rewrite like every other
-    access."""
+    """Give each call to a ``keep`` function the original of every array it takes.
+
+    The original is a local row-major copy in the original element type. It is filled before the statement and
+    copied back after it, because the callee may write it. The copies are element loops, so later passes rewrite
+    them like other accesses. An array that the statement also uses outside these calls is refused. That use would
+    miss what the callee writes.
+    """
     if not keep:
         return
     calls: list[tuple[ast.stmt, list[ast.Call]]] = [

@@ -184,10 +184,6 @@ def test_a_cast_that_reaches_a_kept_node_is_refused() -> None:
         apply_requests(outer("keep_cast_refused"), request, cast=everywhere)
 
 
-if __name__ == "__main__":
-    raise SystemExit(pytest.main([__file__]))
-
-
 def test_zip_honours_keep_layout() -> None:
     # Reproducer (never remove): the kept nested SDFG got the zipped array, its interior rewritten.
     sdfg = outer("keep_zipped")

@@ -2,35 +2,17 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""icon_one_loop -- ICON velocity one-loop vertical block stencil (multi-output, vertical backref).
-
-A single ICON velocity ``one_loop`` sweep over a 3D field ``[NB, NLEV, NPROMA]`` (block index ``jb``,
-vertical level ``jk``, in-block cell ``je``) writes two tendencies per interior level. It is the
-DIRECT structured sibling of k07: a fixed vertical ``jk-1`` backward reference (a level-column
-dependence), but with TWO independent outputs instead of one::
+"""ICON velocity loop on ``[NB, NLEV, NPROMA]`` fields with two outputs.
 
     vn_ie[jb, jk, je] = vn[jb, jk, je] - vn[jb, jk - 1, je]
     zkh[jb, jk, je]   = vt[jb, jk, je] - wgtfac_e[jb, jk, je]
 
-The sweep runs over ``jk in [1, NLEV)`` so level ``jk = 0`` is never written and stays zero (ICON's
-top-half-level tendency is undefined). The first output differences the field ``vn`` against the level
-below it (the semi-structured vertical stencil); the second is a pure elementwise level difference of
-``vt`` and ``wgtfac_e``.
+``jk`` runs from 1, so level 0 stays zero.
+The sweep permutes each field.
+``NPROMA`` last is horizontal-first, as in ICON's Fortran order.
+``NLEV`` last makes each level column contiguous, which suits the ``jk - 1`` read of ``vn``.
 
-The layout decision is the dimension order of the fields -- one global Permute per field. In C-order
-the last axis is unit-stride, so the identity ``[0,1,2]`` (NPROMA last) is the C-order listing of
-ICON's blocked Fortran ``(nproma, nlev, nblocks)`` order, where each contiguous run is one horizontal
-cell-row of a level (HORIZONTAL-first for the in-block index); a permutation putting ``NLEV`` last makes each level column
-contiguous (VERTICAL-first), which is what the ``jk``/``jk-1`` backward reference streams. ``vn`` is
-the vertical-stride-sensitive field (it is the one read at both ``jk`` and ``jk-1``), so its
-permutation is the primary lever, exactly as ``A`` is in k07; ``vt`` and ``wgtfac_e`` are also swept
-because their level-difference read is layout-sensitive too. Every permute is transparent,
-so every candidate reproduces the oracle -- the sweep only picks the fastest physical layout.
-
-Source: G. Zaengl, D. Reinert, P. Ripodas, M. Baldauf, "The ICON modelling framework of DWD and
-MPI-M," QJRMS 141, 2015 (velocity tendencies, vertical half-level stencil); M. Giorgetta et al., "The
-ICON-A model for direct QBO simulations on GPUs," GMD 2022 (blocked Fortran ``(nproma, nlev, nblocks)``
-storage order, nproma unit-stride); SC26 layout paper SS IV-D.
+Source: Zaengl et al., QJRMS 141, 2015. Giorgetta et al., GMD 2022.
 """
 
 from collections.abc import Callable
@@ -53,9 +35,7 @@ def one_loop(
     vn_ie: dace.float64[NB, NLEV, NPROMA],
     zkh: dace.float64[NB, NLEV, NPROMA],
 ) -> None:
-    """One velocity one-loop sweep over interior levels ``jk in [1, NLEV)``: difference ``vn`` against
-    the level below it into ``vn_ie`` and difference ``vt``/``wgtfac_e`` into ``zkh``. Pure
-    elementwise per ``(jb, jk, je)`` (no reduction); ``jk = 0`` is never written and stays 0."""
+    """Write ``vn_ie`` and ``zkh`` for the levels ``1`` to ``NLEV - 1``."""
     for jb, jk, je in dace.map[0:NB, 1:NLEV, 0:NPROMA] @ dace.ScheduleType.Sequential:
         vn_ie[jb, jk, je] = vn[jb, jk, je] - vn[jb, jk - 1, je]
         zkh[jb, jk, je] = vt[jb, jk, je] - wgtfac_e[jb, jk, je]
@@ -64,8 +44,7 @@ def one_loop(
 def oracle(
     vn: npt.NDArray[numpy.float64], wgtfac_e: npt.NDArray[numpy.float64], vt: npt.NDArray[numpy.float64]
 ) -> dict[str, npt.NDArray[numpy.float64]]:
-    """Pure-numpy reference: both outputs start at zero (level 0 never written), the interior levels
-    are the vertical backward difference of ``vn`` and the level difference of ``vt``/``wgtfac_e``."""
+    """The same loop in numpy."""
     vn_ie = numpy.zeros_like(vn)
     zkh = numpy.zeros_like(vt)
     vn_ie[:, 1:, :] = vn[:, 1:, :] - vn[:, :-1, :]
@@ -74,7 +53,7 @@ def oracle(
 
 
 def make_inputs(nb: int = 2, nlev: int = 16, nproma: int = 8, seed: int = 0) -> dict[str, npt.NDArray[numpy.float64]]:
-    """Small synthetic ICON-shaped fields: ``vn``, ``wgtfac_e``, ``vt`` random ``[NB, NLEV, NPROMA]``."""
+    """Random ``vn``, ``wgtfac_e`` and ``vt``."""
     rng = numpy.random.default_rng(seed)
     return {
         "vn": rng.random((nb, nlev, nproma)),
@@ -86,7 +65,7 @@ def make_inputs(nb: int = 2, nlev: int = 16, nproma: int = 8, seed: int = 0) -> 
 def run_closure(
     inputs: Arrays, nb: int = 2, nlev: int = 16, nproma: int = 8
 ) -> Callable[[dace.SDFG], dict[str, npt.NDArray[numpy.generic]]]:
-    """A ``run(sdfg) -> outputs`` closure for the sweep: binds copies of the inputs and fresh outputs each call."""
+    """Return a runner that binds input copies and fresh outputs."""
 
     def run(sdfg: dace.SDFG) -> dict[str, npt.NDArray[numpy.generic]]:
         args = {name: arr.copy() for name, arr in inputs.items()}

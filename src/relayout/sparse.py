@@ -2,13 +2,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Sparse formats as layouts of one canonical CSR matrix.
 
-A format conversion splits into its structure and its values. :func:`plan` builds the structure once
-from the CSR pattern: the format's index buffers, its scalars, and a ``table`` the shape of its value
-buffer naming, for every slot, the CSR entry it holds (-1 = padding). Converting values is then the
-gather ``values[k] = csr_data[table[k]]`` (0 where padding), and back the scatter
-``csr_data[table[k]] = values[k]``: the same kernels for every format (:class:`relayout.convert.Gather`),
-fused with a cast like a dense conversion. The canonical CSR has int64 indices, no duplicates and
-columns ascending within a row.
+A conversion splits into structure and values. :func:`plan` builds the structure once from the CSR pattern. It gives
+index buffers, scalars and a ``table`` of the value buffer's shape. Each slot holds its CSR entry, -1 for padding.
+Values then gather ``values[k] = csr_data[table[k]]`` and scatter back. The same kernels serve every format
+(:class:`relayout.convert.Gather`) and fuse with a cast. Canonical CSR has int64 indices, no duplicates and
+ascending columns per row.
 """
 
 from collections.abc import Callable, Mapping
@@ -55,7 +53,7 @@ class SparseFormat:
         return f"{self.name}:{self.block}" if self.block else self.name
 
     def refusal(self, shape: tuple[int, int]) -> str | None:
-        """Why this format cannot hold a ``shape`` matrix (a bsr block edge that does not tile it), or None."""
+        """Why this format cannot hold a ``shape`` matrix, or None."""
         if self.block and (shape[0] % self.block or shape[1] % self.block):
             return f"bsr:{self.block} does not tile the {shape[0]} x {shape[1]} matrix"
         return None
@@ -92,8 +90,7 @@ class Csr:
 
 @dataclass(frozen=True, slots=True)
 class SparsePlan:
-    """One pattern in one format: its index ``buffers`` by role, its ``scalars``, and the value buffer's
-    ``table`` (the CSR entry each slot holds, -1 = padding)."""
+    """One pattern in one format: index ``buffers``, ``scalars`` and the value ``table``."""
 
     format: SparseFormat
     buffers: dict[str, Index]
@@ -106,7 +103,7 @@ def counts_to_indptr(counts: Index) -> Index:
 
 
 def plan(csr: Csr, fmt: SparseFormat) -> SparsePlan:
-    """``csr`` in the format ``fmt``; a bsr block that does not tile the matrix is refused."""
+    """``csr`` in the format ``fmt``. A bsr block that does not tile the matrix is refused."""
     rows, cols = csr.shape
     entry = np.arange(csr.nnz, dtype=np.int64)
     row, col = csr.rows(), csr.indices
@@ -165,9 +162,11 @@ def scatter(scheme: SparsePlan, stored: npt.NDArray[np.generic], nnz: int) -> np
 def coordinates(
     fmt: SparseFormat, buffers: Mapping[str, Index], shape: tuple[int, int], cells: int
 ) -> tuple[Index, Index, Index]:
-    """``(row, col, slot)`` of every value slot ``fmt``'s ``buffers`` hold for a ``shape`` matrix whose value
-    buffer has ``cells`` slots: a slot outside the matrix (ell's -1, dia's overhang) is left out. A dia buffer may be
-    narrower or wider than the matrix, as scipy's; any other size the index buffers do not imply is refused."""
+    """``(row, col, slot)`` of every value slot in the matrix.
+
+    Slots outside the matrix (ell padding, dia overhang) are left out. A dia buffer may be narrower or wider, as in
+    scipy. Any other size that the index buffers do not imply is refused.
+    """
     rows, cols = shape
 
     def check(slots: int) -> None:
@@ -245,9 +244,11 @@ def encode_into(
     values: npt.NDArray[np.generic],
     out: npt.NDArray[np.generic],
 ) -> None:
-    """Write ``values`` (one per entry of ``csr``) into ``out``, the value buffer ``fmt``'s ``buffers`` index:
-    every slot of an entry takes its value (the first slot of a duplicated entry, the later ones zero, so the
-    sum :func:`decode` reads is kept) and a slot outside the matrix keeps what it held."""
+    """Write ``values``, one per CSR entry, into the value buffer ``out``.
+
+    The first slot of a duplicated entry takes the value and the others zero, so :func:`decode` keeps the sum. Slots
+    outside the matrix keep their values.
+    """
     flat = out.reshape(-1).copy()
     row, col, slot = coordinates(fmt, buffers, shape, flat.size)
     cols = shape[1]
@@ -267,9 +268,11 @@ def boundary(
     shape: tuple[str, str],
     written: bool = False,
 ) -> Callable[..., object]:
-    """``program``, which takes sparse array ``name`` in ``wanted``, wrapped to take it in ``given``: the keyword
-    arguments ``<name>_<role>`` and ``<name>_data`` are converted, the scalars of ``wanted`` added, and when ``written``
-    the values stored back. ``shape`` names the ``(rows, cols)`` arguments."""
+    """Wrap ``program`` so that it takes sparse array ``name`` in format ``given``.
+
+    It converts ``<name>_<role>`` and ``<name>_data`` to ``wanted``, adds the scalars and stores written values
+    back. ``shape`` names the ``(rows, cols)`` arguments.
+    """
 
     def call(**arguments: object) -> object:
         roles = FORMATS[given.name]

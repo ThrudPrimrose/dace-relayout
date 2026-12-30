@@ -404,16 +404,3 @@ def test_a_nonblocking_collective_unpacks_after_its_wait() -> None:
         relayout_array(sdfg, name, laid([Permute("A", ("i1", "i0"))]))
     assert isinstance(unpacks_after(sdfg), Wait)
     check_exchange(sdfg, 3)
-
-
-if __name__ == "__main__":
-    test_a_transfer_of_a_laid_out_array_goes_through_a_packed_buffer()
-    test_one_layout_on_both_buffers_with_rows_outermost_moves_without_a_pack()
-    test_a_strided_box_in_logical_order_packs_through_a_copy_node()
-    try:
-        test_the_exchange_moves_the_logical_rows()
-        for name in LAYOUT_CASES:
-            test_every_layout_case_moves_the_logical_rows(name, True)
-            test_every_layout_case_moves_the_logical_rows(name, False)
-    except pytest.skip.Exception as skipped:
-        print(f"skipped: {skipped}")

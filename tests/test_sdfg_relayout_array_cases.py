@@ -113,12 +113,3 @@ def test_an_interstate_subscript_follows_the_layout() -> None:
     box = dace.subsets.Range.from_string("0:N")
     blocks = dace.symbolic.pystr_to_symbolic("(N + 3) // 4")
     assert str(physical_subset(box, blocked)) == f"0:{blocks}, 0:4"
-
-
-if __name__ == "__main__":
-    for program in (reduce_collapsed, reduce_nested):
-        for case in sorted(REDUCTION_LAYOUTS):
-            test_a_reduction_keeps_accumulating(program, case)
-    test_a_nested_read_write_array_is_laid_out_once()
-    test_a_nested_argument_blocked_in_place_takes_the_new_rank()
-    test_an_interstate_subscript_follows_the_layout()

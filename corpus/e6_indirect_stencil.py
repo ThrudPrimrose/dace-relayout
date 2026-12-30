@@ -1,42 +1,22 @@
 # Copyright 2019-2026 ETH Zurich and the DaCe authors. All rights reserved.
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""e6 ICON indirect (connectivity-table) stencil -- the data-dependent-gather Permute witness.
+"""ICON indirect stencil: an edge tendency gathered through connectivity tables.
 
-E6_VelocityTendencies loopnest_1, the ICON semi-structured *indirect* stencil (paper Listing 2). k07
-is the DIRECT structured sibling (a fixed +/-1 neighbour stencil); this one gathers its neighbours
-through unstructured connectivity tables, so the layout question is different in kind.
+Each edge and level reads two cell columns of ``w`` and two vertex columns of ``z_w_v``::
 
-For every edge ``je`` and level ``jk`` the tendency reads its two incident cell columns of ``w`` and
-its two incident vertex columns of ``z_w_v`` through edge->cell / edge->vertex connectivity tables::
-
-    w0 = w[cell_idx[je,0], jk]   ; w1 = w[cell_idx[je,1], jk]
+    w0 = w[cell_idx[je,0], jk]      ; w1 = w[cell_idx[je,1], jk]
     zw0 = z_w_v[vert_idx[je,0], jk] ; zw1 = z_w_v[vert_idx[je,1], jk]
     out[je,jk] = vn_ie[je,jk]*inv_dual[je]*(w0 - w1)
                + z_vt_ie[je,jk]*inv_primal[je]*tangent[je]*(zw0 - zw1)
 
-It is pure elementwise per ``(je, jk)`` -- no reduction. The gathers ``w[cell_idx[je,c], jk]`` lower
-through ``add_indirection_subgraph`` (an Indirection tasklet reading the whole field via a dynamic
-memlet, with the connectivity entries fed in as index memlets); the index tables ``cell_idx`` /
-``vert_idx`` are int64 inputs.
+There is no reduction. The gathers are indirection subgraphs.
+The sweep permutes two groups:
 
-Two families of global layout decision are exposed, both transparent (the permute reaches into the
-indirection's nested SDFG, so every candidate reproduces the oracle -- the sweep only picks the
-physical layout):
+* the gathered fields ``w`` and ``z_w_v``: ``[N, NL]`` or ``[NL, N]``
+* the tables ``cell_idx`` and ``vert_idx``: ``[NE, 2]`` (AoS) or ``[2, NE]`` (SoA)
 
-  * the GATHERED fields ``w`` / ``z_w_v`` -- ``[N, NL]`` (horizontal-first logical shape; the
-    physical Fortran ``(nproma, nlev)`` default reverses to level-contiguous ``[NL, N]``) vs
-    ``[NL, N]`` (vertical-first / level-contiguous). The indirection carries the permute because the
-    whole gather lives in a nested SDFG whose memlets are permuted with the field.
-  * the CONNECTIVITY tables ``cell_idx`` / ``vert_idx`` -- ``[NE, 2]`` (AoS: each edge's two neighbours
-    adjacent) vs ``[2, NE]`` (SoA: neighbour-0 and neighbour-1 in separate contiguous streams). This
-    is the classic connectivity-table storage decision for unstructured codes.
-
-
-Source: G. Zaengl, D. Reinert, P. Ripodas, M. Baldauf, "The ICON modelling framework of DWD and
-MPI-M," QJRMS 141, 2015 (dynamical core, edge/cell/vertex connectivity); M. Giorgetta et al., "The
-ICON-A model for direct QBO simulations on GPUs," GMD 2022 ((nproma, nlev) vs level-contiguous order);
-SC26 layout paper Listing 2 (E6_VelocityTendencies indirect stencil), connectivity AoS/SoA decision.
+Source: Zaengl et al., QJRMS 141, 2015. Giorgetta et al., GMD 2022.
 """
 
 from collections.abc import Callable
@@ -65,8 +45,7 @@ def indirect_stencil(
     tangent: dace.float64[NE],
     out: dace.float64[NE, NL],
 ) -> None:
-    """One velocity-tendency edge stencil: gather two cell columns of ``w`` and two vertex columns of
-    ``z_w_v`` through the connectivity tables, combine per (edge, level). Pure elementwise (no WCR)."""
+    """Gather two cell columns and two vertex columns, then combine them per edge and level."""
     for je, jk in dace.map[0:NE, 0:NL] @ dace.ScheduleType.Sequential:
         out[je, jk] = vn_ie[je, jk] * inv_dual[je] * (w[cell_idx[je, 0], jk] - w[cell_idx[je, 1], jk]) + z_vt_ie[
             je, jk
@@ -84,8 +63,7 @@ def oracle(
     inv_primal: npt.NDArray[numpy.float64],
     tangent: npt.NDArray[numpy.float64],
 ) -> dict[str, npt.NDArray[numpy.float64]]:
-    """Pure-numpy vectorization of the indirect stencil: fancy-index the gathers, broadcast the
-    per-edge scalars over the level axis, elementwise combine."""
+    """The same stencil in numpy."""
     w0, w1 = w[cell_idx[:, 0], :], w[cell_idx[:, 1], :]
     zw0, zw1 = z_w_v[vert_idx[:, 0], :], z_w_v[vert_idx[:, 1], :]
     out = vn_ie * inv_dual[:, None] * (w0 - w1) + z_vt_ie * inv_primal[:, None] * tangent[:, None] * (zw0 - zw1)
@@ -93,8 +71,7 @@ def oracle(
 
 
 def make_inputs(nc: int, nv: int, ne: int, nl: int, seed: int = 0) -> dict[str, npt.NDArray[Any]]:
-    """Small synthetic ICON-shaped inputs: random fields plus random-but-valid int64 connectivity
-    (each edge points at two in-range cells / vertices)."""
+    """Random fields and random valid connectivity tables."""
     rng = numpy.random.default_rng(seed)
     return {
         "w": rng.random((nc, nl)),
@@ -112,7 +89,7 @@ def make_inputs(nc: int, nv: int, ne: int, nl: int, seed: int = 0) -> dict[str, 
 def run_closure(
     inputs: Arrays, nc: int, nv: int, ne: int, nl: int
 ) -> Callable[[dace.SDFG], dict[str, npt.NDArray[numpy.generic]]]:
-    """A ``run(sdfg) -> outputs`` closure for the sweep: binds copies of the inputs and fresh outputs each call."""
+    """Return a runner that binds input copies and fresh outputs."""
 
     def run(sdfg: dace.SDFG) -> dict[str, npt.NDArray[numpy.generic]]:
         args = {name: arr.copy() for name, arr in inputs.items()}

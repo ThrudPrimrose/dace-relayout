@@ -1,6 +1,6 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""SSE as written in OMEN: the eight-deep loop nest the SC19 sequence starts from."""
+"""SSE as OMEN writes it: eight nested loops."""
 
 import dace
 

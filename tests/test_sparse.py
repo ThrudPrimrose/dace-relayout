@@ -8,7 +8,6 @@ the numpy gather does."""
 import ctypes
 import os
 import pathlib
-import tempfile
 
 import numpy as np
 import pytest
@@ -190,15 +189,3 @@ def test_decoding_keeps_the_element_type(dtype: type) -> None:
     _, values = decode_csr(SparseFormat.parse("coo"), buffers, np.ones(3, dtype), (2, 2))
     assert values.dtype == dtype
     np.testing.assert_array_equal(values, np.array([1 if dtype is np.bool_ else 2, 1], dtype))
-
-
-if __name__ == "__main__":
-    for label in LABELS:
-        test_every_format_holds_the_csr_matrix(label)
-    test_a_malformed_pattern_or_label_is_refused()
-    with tempfile.TemporaryDirectory() as tmp:
-        test_the_gather_kernels_cast_and_pad_like_numpy(pathlib.Path(tmp))
-    for given in LABELS:
-        for wanted in LABELS:
-            test_every_format_converts_to_every_other(given, wanted)
-    test_a_program_written_for_one_format_is_called_with_another()

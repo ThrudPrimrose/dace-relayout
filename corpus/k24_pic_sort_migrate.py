@@ -1,20 +1,11 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""k24 PIC sort-migrate isolate (K4) -- cell sort plus migration.
+"""Particle-in-cell deposit and migration.
 
-Minimal particle-in-cell layout kernel: ``N`` particles with positions
-``pos[N]`` in ``[0, cells)`` and weights ``w[N]`` deposit charge onto a grid
-``grid[cells]`` (atomic-add analogue via numpy add-at), then migrate
-particles across two simulated ranks by cell split.
-
-Layout decisions: AoS versus SoA versus AoSoA-32 particle storage (all
-touched at the same index, so packing is transparent), plus periodic
-cell/SFC sorting amortized over steps and MPI migration by spatial boxes.
-Unsorted particles scatter atomics randomly; sorted ones reuse cache lines.
-
-Fortran mapping: Fortran ``pos(N)``, ``w(N)`` column-major vectors match
-numpy ``pos[N]`` row-major vectors elementwise; the 2D AoSoA view Fortran
-``P(V, N/V)`` mirrors numpy ``P[N/V, V]``.
+``N`` particles deposit charge on ``grid[cells]``. Then they move between two ranks by cell.
+The layout decisions are the particle storage (AoS, SoA or AoSoA) and the particle order.
+Sorted particles reuse cache lines.
+A Fortran ``P(V, N/V)`` holds the numpy ``P[N/V, V]``.
 """
 
 from collections.abc import Callable
@@ -57,5 +48,5 @@ def make_inputs(n: int, cells: int, seed: int = 0) -> dict[str, numpy.ndarray]:
 
 
 def run_closure(inputs: Arrays, n: int, cells: int) -> Callable[[dace.SDFG], dict[str, npt.NDArray[numpy.generic]]]:
-    """Bind a fresh zeroed grid each call (deposit only; migration is a host helper)."""
+    """Return a runner that binds a zeroed grid. It runs the deposit only."""
     return bind_run(inputs, {"grid": lambda: numpy.zeros(cells, dtype=numpy.float64)}, {"N": n, "Cells": cells})

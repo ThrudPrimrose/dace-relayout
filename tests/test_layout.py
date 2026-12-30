@@ -131,14 +131,3 @@ def test_every_layout_case_is_a_bijection_its_inverses_undo(case: str) -> None:
     placed = placement(layout_of(ops, LAYOUT_SHAPE), LAYOUT_SHAPE)
     assert sorted(placed[placed >= 0]) == list(range(np.prod(LAYOUT_SHAPE)))
     assert layout_of([*ops, *inverse_sequence(ops, len(LAYOUT_SHAPE))], LAYOUT_SHAPE).is_identity()
-
-
-if __name__ == "__main__":
-    test_permute_and_block_are_numpys_transpose_and_reshape()
-    test_a_ragged_block_and_a_pad_leave_dead_cells()
-    test_shuffles_renumber_their_digits_and_come_back()
-    test_the_pad_of_a_shuffled_digit_is_dead_wherever_the_shuffle_points()
-    test_a_shuffle_that_is_not_a_bijection_is_refused()
-    test_a_distributed_digit_leaves_the_rank_local_layout()
-    for name in LAYOUT_CASES:
-        test_every_layout_case_is_a_bijection_its_inverses_undo(name)

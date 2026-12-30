@@ -1,12 +1,13 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""``zip``: arrays of one shape fused into one new transient, stacked along a new dimension (one element
-type) or as an array of structs with one member per array (different element types).
+"""``zip`` fuses arrays of one shape into one new transient.
 
-With an outer rank, a block record: sources of one common outer shape fused into one
-:class:`~dace.data.ContainerArray` of :class:`~dace.data.Structure`, an array member per source with a shape
-beyond the outer rank and a scalar member per source without one. In both struct forms a tasklet reads and
-writes one member of one element, never a whole element.
+One element type stacks along a new dimension. Otherwise the result is an array of structs with one member per
+array.
+
+With an outer rank, the result is a block record. It is a ``ContainerArray`` of ``Structure``. A source with a shape
+past the outer rank is an array member. Any other source is a scalar member. In both struct forms a tasklet accesses
+one member of one element.
 """
 
 import copy
@@ -53,12 +54,12 @@ def zip_arrays(
     outer_rank: int | None = None,
     keep: Collection[str] = (),
 ) -> str:
-    """Fuse ``sdfg``'s arrays ``fields`` (one shape, one element type) into the new transient ``into``,
-    stacked along a new dimension at ``dim`` (None: last; ``into[..., k]`` is ``fields[k]``), the inverse of
-    :func:`unzip_array`. Arguments keep their descriptors and are converted in and out (:func:`move_array`).
-    Different element types make a struct array instead, ``outer_rank`` a block record (see the module). The
-    nested SDFGs and library nodes in ``keep`` keep the field's own array
-    (:func:`~relayout.passes.sdfg.rewrite_accesses.bridge`), which only the stacked form has a boundary for."""
+    """Fuse ``fields`` of one shape into the new transient ``into``. :func:`unzip_array` is the inverse.
+
+    One element type stacks at ``dim``, so ``into[..., k]`` is ``fields[k]``. None means last. Arguments convert in
+    and out (:func:`move_array`). Different types give a struct array, and ``outer_rank`` a block record. ``keep``
+    nodes keep the own array of the field, which only the stacked form supports.
+    """
     named = kept_uses(sdfg, fields, keep)
     if named and (outer_rank is not None or len({sdfg.arrays[field].dtype for field in fields}) != 1):
         raise LayoutError(
@@ -89,9 +90,11 @@ def zip_arrays(
 
 
 def zip_scalar_struct(sdfg: dace.SDFG, fields: Sequence[str], into: str) -> str:
-    """The struct array ``into`` of the struct ``relayout_zip_<into>``, one member per field, named after it.
-    Two members written in one state are refused, as DaCe sees two unordered writes of one element, and so is
-    a reduction into a member."""
+    """Build the struct array ``into``, one member per field.
+
+    Two member writes in one state are refused, as DaCe sees unordered writes of one element. A reduction into a
+    member is refused too.
+    """
     descs = {field: array_desc(sdfg, field) for field in fields}
     struct = dace.struct(f"relayout_zip_{into}", **{field: desc.dtype for field, desc in descs.items()})
     zipped = copy.deepcopy(descs[fields[0]])
@@ -132,9 +135,11 @@ def zip_scalar_struct(sdfg: dace.SDFG, fields: Sequence[str], into: str) -> str:
 
 
 def member_access(state: SDFGState, node: nodes.AccessNode, into: str, member: str, outer_rank: int) -> None:
-    """Every point access of a tasklet through ``node`` moved to member ``member`` of the element of ``into`` at
-    the first ``outer_rank`` indices, the rest indexing the member. ``node`` becomes one access node of
-    ``into``, so a write still runs before the reads of it."""
+    """Move every tasklet point access through ``node`` to ``member`` of ``into``.
+
+    The first ``outer_rank`` indices pick the element and the rest index the member. ``node`` becomes one access
+    node, so a write still runs before its reads.
+    """
     record = isinstance(state.sdfg.arrays[into], data.ContainerArray)
     ctype = state.sdfg.arrays[node.data].dtype.ctype
     access = state.add_access(into)
@@ -182,8 +187,7 @@ def member_access(state: SDFGState, node: nodes.AccessNode, into: str, member: s
 
 
 def zip_in(state: SDFGState, fields: Sequence[str], into: str, shape: Sequence[str]) -> None:
-    """A map over ``shape`` copying the arguments ``fields`` into their members of ``into``: one tasklet
-    writes each whole struct element, so no element of the fresh ``into`` is read before it is written."""
+    """A map that copies ``fields`` into the members of ``into``. One tasklet writes each whole element."""
     params = [f"__r{d}" for d in range(len(shape))]
     at = ", ".join(params)
     state.add_mapped_tasklet(
@@ -197,8 +201,7 @@ def zip_in(state: SDFGState, fields: Sequence[str], into: str, shape: Sequence[s
 
 
 def zip_record(sdfg: dace.SDFG, fields: Sequence[str], into: str, outer_rank: int) -> str:
-    """The block record ``into`` (see the module), refused before anything changes where an access has no
-    record form (:func:`check_record_uses`)."""
+    """The block record ``into``. An access without a record form refuses it before any change."""
     descs = {field: array_desc(sdfg, field) for field in fields}
     if not fields or len(set(fields)) != len(fields) or not into.isidentifier() or into in sdfg.arrays:
         raise LayoutError(f"zip of {list(fields)} into {into!r}: name one new record array")
@@ -253,7 +256,7 @@ def zip_record(sdfg: dace.SDFG, fields: Sequence[str], into: str, outer_rank: in
 
 
 def check_record_uses(sdfg: dace.SDFG, fields: Sequence[str], outer_rank: int) -> None:
-    """Refuse every access of a source that is no exact point access of a tasklet."""
+    """Refuse every source access that is not a tasklet point access."""
     for field in fields:
         if any(True for _ in nested_uses(sdfg, field)):
             raise LayoutError(f"zip of {list(fields)}: {field!r} flows into a nested SDFG; inline it first")

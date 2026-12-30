@@ -1,44 +1,15 @@
 # Copyright 2019-2026 ETH Zurich and the DaCe authors. All rights reserved.
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""k14 eytzinger search -- the Shuffle (value-permutation) layout witness.
+"""A pass over a sorted key array that the sweep shuffles.
 
-Eytzinger / BFS-heap layout of a sorted key set for cache-friendly, branch-free
-predecessor search: the sorted keys are stored in heap order (root at the front,
-then its two children, ...), so the hot upper tree levels sit contiguously and a
-descent touches far fewer cache lines than a classic sorted binary search.
+The Eytzinger layout stores sorted keys in heap order, so a search touches few cache lines.
+Its index has no closed form. A shuffle needs one.
+This kernel uses the median-to-front shift ``sigma(i) = (i + N//2) % N`` as a stand-in,
+next to a unit shift and a reversal.
+The search itself depends on the layout, so the kernel only reads each key once.
 
-Source / attribution:
-  * P.-V. Khuong, P. Morin, "Array Layouts for Comparison-Based Searching," ACM
-    J. Exp. Algorithmics 22, 2017 (arXiv:1509.05053) -- the Eytzinger/BFS layout,
-    branch-free + prefetch descent as the fastest general search layout.
-  * S. Slotin, "Eytzinger Binary Search" (algorithmica.org/en/eytzinger).
-
-Primitive: Shuffle. The layout decision is *which value-permutation sigma* to
-store the key array ``A`` in. A shuffle is TRANSPARENT (the physical reorder
-``A'[j] = A[sigma(j)]`` plus the inverse-composed body access
-``A[e] -> A'[sigma^{-1}(e)]`` preserve the result), so -- exactly like a
-dimension permutation -- every registered shuffle candidate must reproduce the
-oracle. The sweep picks the layout; the shuffle algebra guarantees correctness.
-
-SIMPLIFICATION (noted honestly): the true Eytzinger BFS index is defined by an
-in-order tree traversal and is NOT a closed-form arithmetic function of the
-element index over a RUNTIME symbol ``N`` -- it needs ``N`` (and the tree depth)
-concretely to expand. A Shuffle takes a closed-form
-forward/inverse pair over the dimension's digit ``i0`` (+ SDFG symbols), so we model
-the Eytzinger decision with a closed-form *affine stand-in*: a median-to-front
-cyclic renumbering ``sigma(i) = (i + N//2) % N`` that, like Eytzinger, pulls the
-median (the BST root) to the front of the array. Alongside it we register two
-more closed-form reorderings (a unit cyclic shift and a reversal) so the sweep
-explores a real family of element layouts. Every one is a bijection on ``[0, N)``
-for any ``N``, hence transparent.
-
-Also a transparent-kernel simplification: the real Eytzinger win is a
-data-dependent branch-free descent over a query batch, whose control flow depends
-on the layout and is therefore NOT layout-transparent. The transparent witness of
-the *layout* is a plain elementwise pass over the key array; we keep that -- a
-per-key touch of ``A`` -- and drop the descent (it is a compute detail, not a
-layout decision).
+Source: Khuong and Morin, ACM J. Exp. Algorithmics 22, 2017.
 """
 
 from collections.abc import Callable
@@ -55,22 +26,18 @@ N = dace.symbol("N")
 
 @dace.program
 def eytzinger_search(A: dace.float64[N], out: dace.float64[N]) -> None:
-    # A per-key elementwise pass: read every key point-wise and write a monotone
-    # transform of it. The point access on ``A`` is what the shuffle composes
-    # ``sigma^{-1}`` into; the multiply keeps a genuine per-element tasklet so the
-    # read stays point-wise (a bare copy could fold to a full-extent bulk memlet).
+    # The tasklet keeps the read point-wise. A bare copy can fold to one bulk memlet.
     for i in dace.map[0:N] @ dace.ScheduleType.Sequential:
         out[i] = A[i] * A[i]
 
 
 def oracle(A: npt.NDArray[numpy.float64]) -> dict[str, npt.NDArray[numpy.float64]]:
-    """Pure-numpy reference. Layout-independent: the shuffle is transparent, so the
-    reordered key array reproduces the same per-key result."""
+    """The same result for every shuffle."""
     return {"out": A * A}
 
 
 def make_inputs(n: int, seed: int = 0) -> dict[str, npt.NDArray[numpy.float64]]:
-    """A sorted key set of length ``n`` (Eytzinger operates on sorted keys)."""
+    """A sorted key set of length ``n``."""
     rng = numpy.random.default_rng(seed)
     return {"A": numpy.sort(rng.random(n))}
 

@@ -76,7 +76,7 @@ class Lowering:
         self.count = 0
 
     def temporary(self, value: Pair) -> Pair:
-        """``value`` stored in fresh locals, so a later use reads it instead of computing it again."""
+        """Store ``value`` in fresh locals, so later uses do not compute it again."""
         names = []
         for k, part in enumerate((value.re, value.im)):
             if part is None or isinstance(part, (ast.Name, ast.Constant)):
@@ -116,8 +116,10 @@ class Lowering:
             self.body.append(ast.Assign([ast.Name(target, ast.Store())], value.re or zero(), lineno=0))
 
     def before_assigning(self, target: str, value: Pair) -> Pair:
-        """``value`` with its imaginary part computed ahead of the two assignments to ``target``, when it reads the
-        real part that the first of them overwrites."""
+        """``value`` with its imaginary part computed early.
+
+        This happens when it reads the real part of ``target``, which the first assignment overwrites.
+        """
         overwritten = part_name(target, 0)
         if value.im is None or not any(isinstance(n, ast.Name) and n.id == overwritten for n in ast.walk(value.im)):
             return value
@@ -224,8 +226,10 @@ class Lowering:
 
 
 def lower_complex(code: str, inputs: Collection[str], outputs: Collection[str]) -> str:
-    """``code`` with the complex inputs ``inputs`` read as their parts (``x__re``, ``x__im``) and the complex
-    outputs ``outputs`` written as theirs, all complex arithmetic in between real."""
+    """Write the complex arithmetic of ``code`` as real arithmetic.
+
+    Inputs read as ``x__re`` and ``x__im``. Outputs write their parts.
+    """
     lowering = Lowering(inputs, outputs)
     for statement in ast.parse(code).body:
         lowering.statement(statement)
@@ -262,16 +266,18 @@ class Expand(ast.NodeTransformer):
 
 
 class Raising:
-    """Real arithmetic recognized as complex: each real local expanded into an expression tree over the
-    parts of the complex names (:class:`Part` leaves), and the pair of trees a builder joins matched
-    against the real forms :class:`Lowering` gives each complex operation."""
+    """Recognize real arithmetic as complex arithmetic.
+
+    It expands each real local into a tree over the parts (:class:`Part` leaves). It then matches each pair of trees
+    against the forms :class:`Lowering` emits.
+    """
 
     def __init__(self) -> None:
         self.parts: dict[str, Part] = {}
         self.locals: dict[str, ast.expr] = {}
 
     def tree(self, node: ast.expr) -> ast.expr:
-        """``node`` with every real local replaced by its definition and every part read as its :class:`Part`."""
+        """``node`` with real locals replaced by their definitions and parts read as :class:`Part`."""
 
         result: ast.expr = Expand(self.parts, self.locals).visit(ast.parse(ast.unparse(node), mode="eval").body)
         return result
@@ -301,8 +307,7 @@ class Raising:
         return self.real_term(re, im)
 
     def real_term(self, re: ast.expr, im: ast.expr) -> ast.expr | None:
-        """``z + r``, ``r + z`` or ``z - r`` from ``re = zr + r`` (or ``r + zr``, ``zr - r``) and ``im = zi``: ``r``
-        is real, its parts of complex names read through ``real`` and ``imag``."""
+        """``z + r``, ``r + z`` or ``z - r`` from ``re = zr + r`` and ``im = zi``, with real ``r``."""
         if not (isinstance(re, ast.BinOp) and isinstance(re.op, (ast.Add, ast.Sub))):
             return None
         inner = self.match(re.left, im)
@@ -336,7 +341,7 @@ class Raising:
         return None
 
     def quotient(self, re: ast.BinOp, im: ast.BinOp) -> ast.expr | None:
-        """``x / y`` from ``re = (xr yr + xi yi) / d`` and ``im = (xi yr - xr yi) / d`` with ``d = yr yr + yi yi``."""
+        """``x / y`` from ``re = (xr yr + xi yi) / d``, ``im = (xi yr - xr yi) / d``, ``d = yr yr + yi yi``."""
         d, top, bottom = re.right, re.left, im.left
         if not (isinstance(d, ast.BinOp) and isinstance(d.op, ast.Add)):
             return None
@@ -366,7 +371,7 @@ class Raising:
         return None
 
     def product(self, re: ast.BinOp, im: ast.BinOp) -> ast.expr | None:
-        """``x y`` from ``re = xr yr - xi yi`` and ``im = xr yi + xi yr`` (the terms of ``im`` in either order)."""
+        """``x y`` from ``re = xr yr - xi yi`` and ``im = xr yi + xi yr``, in either term order."""
         terms = [re.left, re.right, im.left, im.right]
         if not all(isinstance(t, ast.BinOp) and isinstance(t.op, ast.Mult) for t in terms):
             return None
@@ -431,11 +436,12 @@ def with_parts(node: ast.expr) -> ast.expr:
 
 
 def raise_complex(code: str, real_outputs: Collection[str] = ()) -> str:
-    """``code`` with its complex arithmetic recognized: when every statement either reads a part of a complex
-    name (``x = real(z)``, ``y = imag(z)``), defines a real local, or builds a complex output from two real
-    values (``c = dace.complex128(r, i)``), and each built pair is the real form of a complex expression
-    (:func:`lower_complex`), the code becomes one complex assignment per output (and one per real output in
-    ``real_outputs``). Otherwise ``code`` unchanged: the real form computes the same."""
+    """Turn ``code`` back into complex arithmetic, or return it unchanged.
+
+    Every statement must read a part of a complex name, define a real local, or build a complex output from two
+    reals. Each built pair must match a form of :func:`lower_complex`. The result has one complex assignment per
+    output, and one per output in ``real_outputs``.
+    """
     raising = Raising()
     outputs: list[tuple[str, ast.expr]] = []
     body = ast.parse(code).body

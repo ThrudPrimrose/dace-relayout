@@ -279,27 +279,3 @@ def test_k18_scattering_self_energies_permute() -> None:
         k18_scattering_self_energies.run_closure(inp, 6, 4),
         k18_scattering_self_energies.oracle(inp["neigh_idx"], inp["dH"], inp["G"], inp["D"]),
     )
-
-
-if __name__ == "__main__":
-    test_atax_permute()
-    test_bicg_permute()
-    test_icon_zekinh_double_indirect_permute()
-    test_icon_one_loop_vertical_permute()
-    test_e1_matrix_add_permute_and_block()
-    test_k05_spmv_ell_pad_block_permute()
-    test_k08_mesh_scatter_pad_permute_shuffle()
-    test_e6_indirect_stencil_permute()
-    test_k01_stream_triad_block()
-    test_k02_transpose_block_and_permute()
-    test_k03_complex_conjugate_zip()
-    test_k06_gather_accumulate_scatter_shuffle()
-    test_k07_icon_stencil_permute()
-    test_k09_particle_field_affinity_aosoa()
-    test_k10_omen_windowed_contraction_permute()
-    test_k13_conv1x1_channel_layouts()
-    test_k14_eytzinger_search_shuffle()
-    test_k16_nbody_force_permute()
-    test_k17_knn_bruteforce_permute()
-    test_k18_scattering_self_energies_permute()
-    print("kernel ports tests PASS")

@@ -355,7 +355,6 @@ class CellDocument(Frozen):
     kind: Literal["measured"]
     pattern: str
     scope: str
-    source_revision: str
     ranks: int
     cells: int
     levels: int
@@ -455,7 +454,6 @@ def main() -> None:
             kind="measured",
             pattern="ICON-inspired",
             scope="synthetic degree-three cell-neighbor exchange and consuming stencil; not full ICON",
-            source_revision="7de853356c97db40d9f57105c58e72c3bf822cb0",
             ranks=comm.Get_size(),
             cells=args.cells,
             levels=args.levels,

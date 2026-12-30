@@ -2,24 +2,15 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""k09 particle field affinity -- the Zip/Block AoSoA witness (SoA <-> AoS <-> AoSoA).
+"""One particle step over eight fields (position, velocity, charge, mass).
 
-A per-particle drift+kick+decay update over F=8 fields (x,y,z, vx,vy,vz, q, m). The state starts
-fully unzipped (SoA: one contiguous ``[N]`` array per field). The global layout decision is how the
-fields are packed together:
+Every field is read at the same index, so the sweep is free to pack them:
 
-    SoA      : F separate ``[N]`` arrays                         (identity -- keep unzipped)
-    AoS      : one ``[N, F]`` array, each particle's F fields contiguous in a row  (Zip all fields)
-    AoSoA-V  : one ``[N/V, F, V]`` array                         (Block particle axis + Zip)
+* SoA: one ``[N]`` array per field
+* AoS: one ``[N, F]`` array (zip)
+* AoSoA: one ``[N/V, F, V]`` array (block and zip)
 
-Every field is touched at the same particle index ``i`` per iteration, so the packing is transparent:
-Zip rewrites each ``field[i]`` memlet to ``P[i, f]`` (AoS) or ``P[i//V, f, i%V]`` (AoSoA), the
-tasklets are untouched, and every candidate must reproduce the SoA oracle. The sweep picks the layout;
-the Zip/Block algebra guarantees correctness.
-
-Source: Slattery et al., Cabana (JOSS'22, AoSoA vector length V); Zhong et al., array regrouping via
-reference affinity (PLDI'04); Chilimbi et al., cache-conscious structure definition (PLDI'99);
-Sung et al., in-place AoS->AoSoA (InPar'12).
+Source: Slattery et al., Cabana, JOSS 2022. Zhong et al., PLDI'04. Sung et al., InPar 2012.
 """
 
 from collections.abc import Callable
@@ -33,7 +24,7 @@ from relayout.corpus import Arrays
 
 N = dace.symbol("N")
 
-FIELDS = ["x", "y", "z", "vx", "vy", "vz", "q", "m"]  # F = 8
+FIELDS = ["x", "y", "z", "vx", "vy", "vz", "q", "m"]
 DT = 1e-3
 
 
@@ -48,16 +39,16 @@ def particle_step(
     q: dace.float64[N],
     m: dace.float64[N],
 ) -> None:
-    """One drift+kick+decay step per particle, in place on every field (all reads use old values)."""
+    """Update every particle in place. All reads use the old values."""
     for i in dace.map[0:N] @ dace.ScheduleType.Sequential:
-        x[i] = x[i] + DT * vx[i]  # drift: positions from (old) velocities
+        x[i] = x[i] + DT * vx[i]
         y[i] = y[i] + DT * vy[i]
         z[i] = z[i] + DT * vz[i]
-        vx[i] = vx[i] + DT * 0.1 * q[i]  # kick: velocities from (old) charge
+        vx[i] = vx[i] + DT * 0.1 * q[i]
         vy[i] = vy[i] + DT * 0.2 * q[i]
         vz[i] = vz[i] + DT * 0.3 * q[i]
-        m[i] = m[i] + DT * q[i]  # mass accretion from (old) charge
-        q[i] = q[i] * 0.999  # tag: charge decay (written last)
+        m[i] = m[i] + DT * q[i]
+        q[i] = q[i] * 0.999
 
 
 def oracle(
@@ -70,7 +61,7 @@ def oracle(
     q: npt.NDArray[numpy.float64],
     m: npt.NDArray[numpy.float64],
 ) -> dict[str, npt.NDArray[numpy.float64]]:
-    """Pure-numpy reference in particle order; every output is a function of the ORIGINAL inputs."""
+    """The same step in numpy, computed from the original inputs."""
     return {
         "x": x + DT * vx,
         "y": y + DT * vy,
@@ -89,8 +80,7 @@ def make_inputs(n: int, seed: int = 0) -> dict[str, npt.NDArray[numpy.float64]]:
 
 
 def run_closure(inputs: Arrays, n: int) -> Callable[[dace.SDFG], dict[str, npt.NDArray[numpy.generic]]]:
-    """A ``run(sdfg) -> outputs`` closure for the sweep: the fields are updated in place, so each call
-    binds fresh copies."""
+    """Return a runner that binds fresh copies of the fields."""
 
     def run(sdfg: dace.SDFG) -> dict[str, npt.NDArray[numpy.generic]]:
         fields = {f: inputs[f].copy() for f in FIELDS}

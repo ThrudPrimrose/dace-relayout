@@ -213,8 +213,6 @@ def test_real_mpi_typed_exchange_reference_and_timings() -> None:
     problem = build_local(mesh, comm.Get_size(), comm.Get_rank())
     bench.check_steps(comm, problem, list(KINDS), steps=2)
     records = [bench.measure(comm, problem, kind, repeats=2) for kind in KINDS]
-    for kind in KINDS:
-        markers = [record for record in records if record.layout == kind]
-        assert len(markers) == 1
+    assert [record.layout for record in records] == list(KINDS)
     logical_bytes = [record.entities for record in records]
     assert all(entry == logical_bytes[0] for entry in logical_bytes)

@@ -246,16 +246,3 @@ def test_a_tiled_loop_runs_the_iterations_of_the_original(function: Any) -> None
     function(a, want, 16)
     rewritten(function, canonicalize_schedule).function(a, out, 16)
     np.testing.assert_array_equal(out, want)
-
-
-if __name__ == "__main__":
-    test_a_blocked_array_tiles_its_loop()
-    test_a_permuted_array_puts_its_unit_stride_loop_innermost()
-    test_a_tiled_loop_merges_over_flat_arrays_and_keeps_its_tiles_over_blocked_ones()
-    test_a_loop_not_starting_at_zero_keeps_its_blocked_accesses()
-    test_a_nest_carrying_a_reduction_keeps_its_order()
-    test_a_tile_that_breaks_is_not_merged()
-    test_a_nest_storing_through_chained_subscripts_keeps_its_order()
-    test_a_blocked_loop_that_breaks_is_not_tiled()
-    test_a_blocked_loop_that_rebinds_its_bound_is_not_tiled()
-    test_a_loop_whose_variable_is_read_after_it_is_not_tiled()

@@ -1,13 +1,11 @@
 # Copyright 2026 ETH Zurich and the relayout authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The JSON form of a relayout request, mapped one to one onto :mod:`relayout.ops`.
+"""The JSON form of a relayout request, one to one with :mod:`relayout.ops`.
 
 ``{"startup": {"load": [...], "grid": [...]}, "operations": [{"action": ..., ...}, ...]}`` is a
-:class:`~relayout.ops.Requests`: ``startup`` is its :class:`~relayout.ops.Startup`, and each operation
-object is the operation class registered under its ``action``, with the same field names. The optional name
-lists ``resident`` and ``keep_layout`` and the flag ``schedule_cleanup`` are the same-named fields of :class:`~relayout.ops.Requests`. Every
-field type validates itself (:mod:`relayout.ops`), so parsing, writing back and the JSON Schema
-(:func:`requests_schema`) all come from the pydantic models. A malformed request is a ``ValueError`` naming the entry.
+:class:`~relayout.ops.Requests`. Each operation object is the class registered under its ``action``, with the same
+fields. ``resident``, ``keep_layout`` and ``schedule_cleanup`` are optional. The pydantic models give parsing,
+writing and the JSON Schema (:func:`requests_schema`). A malformed request is a ``ValueError`` that names the entry.
 """
 
 from typing import Any

@@ -74,11 +74,3 @@ def test_k12_dlt_stencil_lifted_sweep_all_verify() -> None:
     results = sweep(candidates, k12_dlt_stencil.run_closure(inputs, n), reference, timer=time_call, reps=1, warmup=0)
     assert all(r.correct for r in results), [(r.name, r.error) for r in results]
     assert best(results) is not None
-
-
-if __name__ == "__main__":
-    test_k04_mvt_layout_sweep_all_verify()
-    test_k15_colstore_layout_sweep_all_verify()
-    test_k11_thomas_layout_sweep_timed()
-    test_k12_dlt_stencil_lifted_sweep_all_verify()
-    print("kernel sweep tests PASS")
