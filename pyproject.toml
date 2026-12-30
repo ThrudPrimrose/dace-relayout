@@ -31,7 +31,7 @@ Changelog = "https://github.com/ThrudPrimrose/dace-relayout/blob/main/CHANGELOG.
 
 [project.optional-dependencies]
 dace = ["dace>=2.0.0b2"]
-dace-extended = ["dace-extended>=1.2.0"]
+dace-extended = ["dace-extended>=1.2.1"]
 mpi = ["mpi4py>=4.1.2"]
 
 # Groups are for a checkout and never published.
@@ -40,7 +40,7 @@ mpi = ["mpi4py>=4.1.2"]
 dev = ["pytest", "pytest-timeout", "pytest-xdist", "ruff", "pre-commit", "mypy", "pyright[nodejs]", "scipy"]
 docs = ["sphinx>=7", "sphinx-rtd-theme", "sphinx-autodoc-typehints"]
 # The Fortran kernels, on DaCe extended only.
-fortran = ["dace-fortran[dace-extended]>=2.0.0a9"]
+fortran = ["dace-fortran[dace-extended]>=2.0.0a11"]
 
 [tool.uv]
 # `dace` and `dace-extended` both install the `dace` package: never both. The Fortran group brings dace-extended.
